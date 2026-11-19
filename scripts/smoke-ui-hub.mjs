@@ -377,10 +377,18 @@ try {
     const dt = new DataTransfer()
     elA.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
     await new Promise((r) => setTimeout(r, 60))
-    elB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
+
+    // 落点要给真实坐标：构造出来的 DragEvent 不带 clientY 时它是 0，
+    // 于是永远被判成「落在目标的上边缘」。按「拖到第二张偏下」= 插到它后面。
+    const bRect = elB.getBoundingClientRect()
+    const at = {
+      clientX: Math.round(bRect.left + 20),
+      clientY: Math.round(bRect.top + bRect.height * 0.85),
+    }
+    elB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }))
     await new Promise((r) => setTimeout(r, 60))
     const highlighted = !!document.querySelector('.rnv-card[data-dragover="1"], .rnv-row[data-dragover="1"]')
-    elB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    elB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }))
     await new Promise((r) => setTimeout(r, 500))
 
     const st2 = await (await fetch('resource-nav/state')).json()

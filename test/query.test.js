@@ -5,7 +5,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildIndex, compareItems, filterItems, ITEM_TYPES, searchTextOf, tagStats, TYPE_LABEL } from '../src/core/query.js'
+import { buildIndex, compareItems, compareRecent, dupKeyOf, filterItems, findDuplicate, ITEM_TYPES, searchTextOf, tagStats, TYPE_LABEL } from '../src/core/query.js'
 
 const it = (id, over = {}) => ({
   id,
@@ -125,4 +125,69 @@ test('空库/缺字段不会炸', () => {
   // 缺 title/target 的脏条目：搜不到是正常的（normalizeState 会补标题），但不能抛错
   assert.doesNotThrow(() => filterItems([{ id: 'a', type: 'url' }], { q: 'a' }))
   assert.doesNotThrow(() => filterItems([{ id: 'a' }], { tags: ['x'], types: ['url'], nodes: [] }))
+})
+
+/* -------- 查重 -------- */
+
+test('dupKeyOf：同类型同目标算一条，类型不同不算', () => {
+  assert.equal(dupKeyOf('folder', 'D:\\work\\proj'), dupKeyOf('folder', 'd:\\WORK\\proj\\'))
+  assert.notEqual(dupKeyOf('folder', 'D:\\work'), dupKeyOf('file', 'D:\\work'))
+})
+
+test('dupKeyOf：网址不折大小写 —— 免得把两个不同页面并成一个', () => {
+  // 路径大小写在很多站点上是不同的页面（GitHub 的 /Doc 和 /doc 是两个）
+  assert.notEqual(dupKeyOf('url', 'https://a.com/Doc'), dupKeyOf('url', 'https://a.com/doc'))
+  // 但首尾空白还是要削的，粘贴时常带空格
+  assert.equal(dupKeyOf('url', '  https://a.com/x  '), dupKeyOf('url', 'https://a.com/x'))
+})
+
+test('dupKeyOf：只削末尾分隔符，中间不碰（UNC 路径不能被削坏）', () => {
+  assert.equal(dupKeyOf('folder', '\\\\server\\share\\'), dupKeyOf('folder', '\\\\server\\share'))
+  assert.notEqual(dupKeyOf('folder', '\\\\server\\share\\a'), dupKeyOf('folder', '\\\\server\\share'))
+  // 根目录 / 只有一个字符，削完就空了 —— 得保住
+  assert.equal(dupKeyOf('folder', '/'), 'folder\u0000/')
+})
+
+test('findDuplicate：空目标不查（库里允许几条草稿），ignoreId 跳过自己', () => {
+  const items = [it('a', { type: 'folder', target: 'D:\\w' }), it('b', { type: 'folder', target: 'D:\\w' })]
+  assert.equal(findDuplicate(items, { type: 'folder', target: '' }), null)
+  assert.equal(findDuplicate(items, { type: '', target: 'D:\\w' }), null)
+  assert.equal(findDuplicate(items, { type: 'folder', target: 'D:\\w' }).id, 'a')
+  // 编辑自己时不能撞自己
+  assert.equal(findDuplicate(items, { type: 'folder', target: 'D:\\w' }, { ignoreId: 'a' }).id, 'b')
+  assert.equal(findDuplicate(items, { type: 'folder', target: 'D:\\w' }, { ignoreId: 'b' }).id, 'a')
+  assert.equal(findDuplicate(items, { type: 'folder', target: 'D:\\other' }), null)
+})
+
+/* -------- 最近打开 -------- */
+
+test('compareRecent：置顶永远最前，然后按打开次数', () => {
+  const a = { id: 'a', pinned: false, openCount: 5, lastOpenedAt: '2026-01-01', order: 9 }
+  const b = { id: 'b', pinned: false, openCount: 1, lastOpenedAt: '2026-09-01', order: 0 }
+  assert.ok(compareRecent(a, b) < 0, '打开过 5 次的排在打开 1 次的前面，哪怕更早打开')
+  const p = { id: 'p', pinned: true, openCount: 0, order: 99 }
+  assert.ok(compareRecent(p, a) < 0, '一次没打开过但置顶的也排最前')
+})
+
+test('compareRecent：次数相同再看最后打开时间，从没打开过的沉底', () => {
+  const a = { id: 'a', openCount: 2, lastOpenedAt: '2026-01-02', order: 0 }
+  const b = { id: 'b', openCount: 2, lastOpenedAt: '2026-01-09', order: 1 }
+  assert.ok(compareRecent(b, a) < 0, '最近打开的在前')
+  const never = { id: 'n', order: 99 }
+  assert.ok(compareRecent(a, never) < 0, '有记录的比没记录的靠前')
+  // 都没打开过：回落手动顺序，第一次切「最近打开」不会看到一堆乱序
+  const x = { id: 'x', order: 3 }
+  const y = { id: 'y', order: 1 }
+  assert.ok(compareRecent(y, x) < 0)
+})
+
+test('filterItems 支持 sort=recent', () => {
+  const items = [
+    it('old', { openCount: 1, lastOpenedAt: '2026-01-01' }),
+    it('hot', { openCount: 9, lastOpenedAt: '2026-01-01' }),
+    it('never'),
+  ]
+  assert.deepEqual(filterItems(items, { sort: 'recent' }).map((x) => x.id), ['hot', 'old', 'never'])
+  // 不传 sort 还是老行为（order 全相同就按 id），别把默认顺序改掉
+  assert.deepEqual(filterItems(items, {}).map((x) => x.id), ['hot', 'never', 'old'])
 })

@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
-import { buildIndex, compareItems, filterItems, tagStats, ITEM_TYPES } from './core/query.js'
+import { buildIndex, compareItems, filterItems, findDuplicate, tagStats, ITEM_TYPES } from './core/query.js'
 import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { candidatesFor } from './host/openers.js'
@@ -274,6 +274,22 @@ export default {
           if (body.id) {
             const i = list.findIndex((it) => it.id === body.id)
             if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            // 编辑也要查重：把 B 的目标改成和 A 一样，同样会长出两条一样的。
+            // 排除自己 —— 只改个标题不该被自己拦下来。
+            //
+            // 注意查重用的是「合并之后的样子」而不是 body：编辑请求是增量
+            // （只传改动的字段），body 里可能只有 title，没有 type/target。
+            // 直接拿 body 查，类型是空的 → findDuplicate 一律返回 null →
+            // 这里的拦阻形同虚设。
+            if (!body.force) {
+              const dup = findDuplicate(list, { ...list[i], ...body }, { ignoreId: body.id })
+              if (dup) {
+                return sendJson(res, 409, {
+                  error: `「${dup.title}」已经在库里了`,
+                  duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
+                })
+              }
+            }
             const merged = makeItem(
               { ...list[i], ...body, id: list[i].id, createdAt: list[i].createdAt },
               { now: new Date().toISOString() },
@@ -281,6 +297,28 @@ export default {
             list[i] = merged
             store.save({ ...cur, items: list })
             return sendJson(res, 200, state())
+          }
+
+          /**
+           * 查重：同一个「类型 + 目标」不该能存两遍。
+           *
+           * 为什么必须在后端拦，而不是只在界面上提示：
+           * 界面上提示是「体验」，后端拦是「数据正确」。用户从快照/备份导入、
+           * 或者手写 json 进来的时候根本没有界面参与，不拦的话库里就会长出
+           * 两条一模一样的条目 —— 那之后再想「点一下就打开」就变成两个按钮，
+           * 整理目录的意义直接没了。
+           *
+           * 用 409 而不是 400：这不是「请求不对」，是「和现有数据冲突」，
+           * 前端要拿这个码去弹「已经在库里了，要去看看吗」。
+           */
+          if (!body.force) {
+            const dup = findDuplicate(list, body)
+            if (dup) {
+              return sendJson(res, 409, {
+                error: `「${dup.title}」已经在库里了`,
+                duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
+              })
+            }
           }
 
           const created = makeItem(
@@ -521,7 +559,7 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
@@ -532,6 +570,11 @@ export default {
               // 同理：形状校验交给 normalizeState。这里放开的好处是
               // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。
               settings.learned = body.learned && typeof body.learned === 'object' ? body.learned : { openers: {}, icons: [] }
+            } else if (k === 'sort') {
+              // 枚举值就地夹住，别指望 normalizeState —— 它只在读盘时跑，
+              // 而这里是先存再回读缓存，界面会立刻拿到 'whatever' 这种值，
+              // 然后排序按钮上显示一堆问号。
+              settings.sort = body.sort === 'recent' ? 'recent' : 'order'
             } else settings[k] = body[k]
           }
           store.save({ ...cur, settings })

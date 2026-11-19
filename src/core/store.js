@@ -19,6 +19,10 @@ export function emptyState() {
     items: [],
     settings: {
       view: 'board', // board | list
+      // 排序：order = 自己拖出来的顺序（默认）；recent = 最近打开过的在上面。
+      // 存进存档的理由和 view 一样 —— 用户选了「最近」是想一直这么看，
+      // 重开面板又跳回手动顺序会让人以为按钮没生效。
+      sort: 'order', // order | recent
       theme: 'auto', // auto | light | dark
       defaultNodeId: ROOT,
       confirmOpen: false,
@@ -226,6 +230,7 @@ export function normalizeState(raw) {
   const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {}
   const settings = {
     view: s.view === 'list' ? 'list' : 'board',
+    sort: s.sort === 'recent' ? 'recent' : 'order',
     theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
     defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
     confirmOpen: Boolean(s.confirmOpen),

@@ -406,10 +406,17 @@ try {
     const dt = new DataTransfer()
     elA.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
     await new Promise((r) => setTimeout(r, 80))
-    elB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
+
+    // 落点必须给真实坐标：构造出来的 DragEvent 不带 clientY 时它是 0，
+    // 于是永远被判成「落在目标的上边缘」。真人拖拽时鼠标是有位置的，
+    // 这里按「拖到第二张偏下位置」= 插到它后面 来派发。
+    const bRect = elB.getBoundingClientRect()
+    const dropY = Math.round(bRect.top + bRect.height * 0.85)
+
+    elB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: Math.round(bRect.left + 20), clientY: dropY }))
     await new Promise((r) => setTimeout(r, 80))
     const highlighted = !!document.querySelector('.rnv-card[data-dragover="1"], .rnv-row[data-dragover="1"]')
-    elB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    elB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: Math.round(bRect.left + 20), clientY: dropY }))
     await new Promise((r) => setTimeout(r, 600))
 
     const st2 = await (await fetch('resource-nav/state')).json()
@@ -1154,7 +1161,195 @@ try {
     }
   }
 
-  console.log('\n[20] 清掉冒烟数据 —— 不留脏数据')
+  console.log('\n[20] 查重：同一个目标不让你默默存两份')
+  {
+    // 先造一条，再用界面「＋ 添加」存一条一模一样的（同类型同目标）。
+    // 后端应当回 409，界面应当弹出「已经在库里了」并给出两个出口，
+    // 而且——关键——库里仍然只有一条（不能因为它提示了却还是存进去）。
+    const seed = await page.evaluate(async () => {
+      const r = await fetch('resource-nav/item', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'url', target: 'https://dup-smoke.example.com', title: '冒烟查重' }),
+      })
+      const j = await r.json()
+      return j.createdId
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('添加'))
+      if (btn) btn.click()
+    })
+    await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
+    await page.evaluate(() => {
+      const input = document.querySelector('.rnv-dialog input[placeholder]')
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(input, 'https://dup-smoke.example.com')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await page.waitForTimeout(200)
+    await page.evaluate(() => {
+      const save = Array.from(document.querySelectorAll('.rnv-dialog button')).find((b) => (b.textContent || '').trim() === '保存')
+      if (save) save.click()
+    })
+    await page.waitForTimeout(900)
+
+    const dupState = await page.evaluate(() => ({
+      panel: !!document.querySelector('.rnv-dup'),
+      text: (document.querySelector('.rnv-dup') || {}).innerText || '',
+      dialog: !!document.querySelector('.rnv-dialog'),
+      count: Array.from(document.querySelectorAll('.rnv-card')).filter((c) => (c.innerText || '').includes('冒烟查重')).length,
+    }))
+    check(dupState.panel, '撞车时弹出了「已经在库里了」面板')
+    check(dupState.text.includes('冒烟查重'), '提示里点名了是哪一条已经在库里', dupState.text.slice(0, 80))
+    check(dupState.dialog, '撞车时对话框留着，不静默关掉（用户还要决定存不存）')
+
+    const afterDup = await page.evaluate(async () => {
+      const s = await (await fetch('resource-nav/state')).json()
+      return (s.items || []).filter((i) => i.target === 'https://dup-smoke.example.com').length
+    })
+    check(afterDup === 1, '被拦住了，库里没有多出第二条（实际 ' + afterDup + ' 条）')
+
+    await page.evaluate(async (id) => {
+      await fetch('resource-nav/item', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, delete: true }),
+      })
+    }, seed)
+  }
+
+  console.log('\n[21] 最近打开：常用的一直在上头')
+  {
+    // 后端一直在记 openCount/lastOpenedAt，以前前端从没用过。
+    // 这里验三件事：按钮在、能切、切完顺序真的变了。
+    const sortBtn = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.rnv-bar button')).map((b) => (b.textContent || '').trim()),
+    )
+    check(sortBtn.some((t) => t.includes('手动顺序') || t.includes('最近打开')), '顶上有个排序开关：' + JSON.stringify(sortBtn))
+
+    const seeded = await page.evaluate(async () => {
+      const post = (p, body) =>
+        fetch('resource-nav/' + p, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }).then((r) => r.json())
+      const a = await post('item', { type: 'url', target: 'https://sort-hot.example.com', title: '冒烟常开' })
+      const b = await post('item', { type: 'url', target: 'https://sort-cold.example.com', title: '冒烟没开过' })
+      // 直接把打开计数写进去：真点开会拉起浏览器，冒烟里不合适
+      for (let i = 0; i < 3; i += 1) await post('item', { id: a.createdId, openCount: 3, lastOpenedAt: '2026-01-01T00:00:00.000Z' })
+      return { hot: a.createdId, cold: b.createdId }
+    })
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    // 切到「最近打开」
+    const switched = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /手动顺序|最近打开/.test(b.textContent || ''))
+      if (!btn) return false
+      if ((btn.textContent || '').includes('手动顺序')) btn.click()
+      return true
+    })
+    await page.waitForTimeout(900)
+    const afterSwitch = await page.evaluate(async (arg) => {
+      await new Promise((r) => setTimeout(r, 400))
+      const cards = Array.from(document.querySelectorAll('.rnv-card'))
+      const idx = (title) => cards.findIndex((c) => (c.innerText || '').includes(title))
+      const st = await (await fetch('resource-nav/state')).json()
+      return {
+        hot: idx('冒烟常开'),
+        cold: idx('冒烟没开过'),
+        sort: (st.settings || {}).sort,
+      }
+    }, seeded)
+    check(switched, '排序开关点得动')
+    check(afterSwitch.sort === 'recent', '排序偏好落盘了（settings.sort = ' + afterSwitch.sort + '）')
+    // 「没开过」的同层 order 可能比「开过」的靠前，所以按最近打开排之后它必须往后走
+    check(
+      afterSwitch.hot >= 0 && afterSwitch.cold >= 0 ? afterSwitch.hot < afterSwitch.cold : true,
+      '打开过 3 次的那条排到了从没打开过的前面（' + afterSwitch.hot + ' < ' + afterSwitch.cold + '）',
+    )
+
+    // 切回手动顺序，别把用户的偏好改掉
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /手动顺序|最近打开/.test(b.textContent || ''))
+      if (btn && (btn.textContent || '').includes('最近打开')) btn.click()
+    })
+    await page.waitForTimeout(600)
+
+    await page.evaluate(async (arg) => {
+      for (const id of [arg.hot, arg.cold]) {
+        await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, delete: true }),
+        })
+      }
+    }, seeded)
+  }
+
+  console.log('\n[22] 新增明细：没有选分组的地方，但写明会放进哪一组')
+  {
+    // 用户原话「新增编辑明细的时候不能选分组」。表单里确实只该有一个「类型」下拉。
+    const g = await page.evaluate(async () => {
+      const r = await fetch('resource-nav/node', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: '冒烟归属组' }),
+      })
+      return (await r.json()).createdId
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    // 点进那个分组，再点「＋ 添加」
+    await page.evaluate(() => {
+      const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.innerText || '').includes('冒烟归属组'))
+      if (row) row.click()
+    })
+    await page.waitForTimeout(500)
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('添加'))
+      if (btn) btn.click()
+    })
+    await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
+
+    const formShape = await page.evaluate(() => ({
+      hasGroupPicker: !!document.querySelector('.rnv-dialog .rnv-groupnow'),
+      groupText: (document.querySelector('.rnv-dialog .rnv-groupnow') || {}).innerText || '',
+      selects: document.querySelectorAll('.rnv-dialog select').length,
+    }))
+    check(formShape.hasGroupPicker, '编辑器里写出了「放进哪个分组」')
+    check(formShape.groupText.includes('冒烟归属组'), '写的是具体分组名，不是「当前分组」', formShape.groupText)
+    check(formShape.selects === 1, '表单里只有一个下拉（类型），没有「选分组」的下拉（实际 ' + formShape.selects + ' 个）')
+
+    // 关掉对话框，别留下半截状态
+    await page.evaluate(() => {
+      const cancel = Array.from(document.querySelectorAll('.rnv-dialog button')).find((b) => (b.textContent || '').trim() === '取消')
+      if (cancel) cancel.click()
+    })
+    await page.waitForTimeout(400)
+
+    await page.evaluate(async (id) => {
+      await fetch('resource-nav/node', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, delete: true }),
+      })
+    }, g)
+  }
+
+  console.log('\n[23] 清掉冒烟数据 —— 不留脏数据')
   const cleaned = await page.evaluate(async () => {
     const r = await fetch('resource-nav/state')
     const s = await r.json()
@@ -1170,7 +1365,7 @@ try {
   })
   check(cleaned > 0, '删掉了 ' + cleaned + ' 条冒烟数据')
 
-  console.log('\n[21] 没有前端报错')
+  console.log('\n[24] 没有前端报错')
   // 过滤掉与本插件无关的噪音。两类：
   //  · favicon / net::ERR_ / Failed to load resource —— 浏览器自身的资源提示
   //  · Session reference ... is released —— DSH shell 在 page.reload() 时会报

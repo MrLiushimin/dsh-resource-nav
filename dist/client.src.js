@@ -40,6 +40,20 @@ window.__ModuleLoader__.load({
     function glyphOf(t) { return (TYPE_MAP[t] || {}).glyph || '•' }
     function labelOf(t) { return (TYPE_MAP[t] || {}).label || t }
 
+    // 分组名，给「这条已经在哪里」这种提示用。
+    // 编辑器只拿得到 props.state，所以从那份 state 里现查 —— 不额外存一份
+    // 名字快照，省得分组改名之后提示还显示旧名。
+    function nodeNameOf(state, nodeId) {
+      if (nodeId === null || nodeId === undefined || nodeId === 'ROOT') return '最外层'
+      var nodes = (state && state.nodes) || []
+      for (var i = 0; i < nodes.length; i += 1) {
+        if (nodes[i].id === nodeId) return nodes[i].name
+      }
+      // 目标是「已经删掉的分组」：分组删掉时条目会被挪走，正常走不到这里，
+      // 但手改过的 json 可能留下悬空 nodeId，如实说一句比显示空白好。
+      return '（已删除的分组）'
+    }
+
     /* ---------------- HTTP ---------------- */
 
     function req(path, opt) {
@@ -159,6 +173,15 @@ window.__ModuleLoader__.load({
       '.rnv-confirm p{margin:0;font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary,#666)}',
       '.rnv-confirm-foot{display:flex;justify-content:flex-end;gap:6px;margin-top:2px}',
       '.rnv-btn[data-danger="1"]{background:#e5484d;border-color:transparent;color:#fff}',
+      // 撞车提示：一块浅黄底的小卡片，比一行红字更显眼但不至于像报错
+      '.rnv-dup{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border:1px solid rgba(214,158,46,.45);border-radius:7px;background:rgba(214,158,46,.1)}',
+      '.rnv-dup-h{font-size:11px;font-weight:600}',
+      '.rnv-dup-body{font-size:11px;line-height:1.5;word-break:break-all;opacity:.85}',
+      '.rnv-dup-actions{display:flex;gap:6px;flex-wrap:wrap}',
+      // 只读的「放进哪个分组」：一眼看到，但不给点（换组走拖拽）
+      '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
+      '.rnv-groupnow-name{font-weight:600}',
+      '.rnv-groupnow-hint{font-size:10px;opacity:.55}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -355,6 +378,13 @@ window.__ModuleLoader__.load({
       var apps = useState({ loading: false, list: [] })
       var appList = apps[0]
       var setApps = apps[1]
+      // 409 撞车时的那份信息：{id, title, where, error}
+      //
+      // 单独立一个 state 而不是复用 err：撞车要带「去看看」这种操作按钮，
+      // 普通错误只有一行红字，两者在界面上分量不一样。
+      var dupSt = useState(null)
+      var dup = dupSt[0]
+      var setDup = dupSt[1]
       var iconUse = useState(init.icon || '')
       var icon = iconUse[0]
       var setIcon = iconUse[1]
@@ -437,7 +467,8 @@ window.__ModuleLoader__.load({
           .catch(function () { setCands({ loading: false, list: [] }) })
       }
 
-      function save() {
+      // force=true 是「我知道，还是再存一条」—— 撞车面板上那个按钮走这里。
+      function save(force) {
         if (!form.target.trim() && form.type !== 'text') { setErr('目标不能为空'); return }
         var body = {
           type: form.type,
@@ -449,6 +480,7 @@ window.__ModuleLoader__.load({
           icon: icon,
           nodeId: props.nodeId,
         }
+        if (force) body.force = true
         if (opener) {
           body.openers = [opener]
           body.openerIndex = 0
@@ -457,7 +489,21 @@ window.__ModuleLoader__.load({
         p.then(function (next) {
           if (icon) req('learn', { method: 'POST', body: { kind: 'icon', icon: icon } }).catch(function () {})
           props.onSaved(next)
-        }).catch(function (e) { setErr(e.message) })
+        }).catch(function (e) {
+          // 409 = 库里已经有一条「类型 + 目标」相同的。
+          //
+          // 这里刻意**不**自动合并、也不自动覆盖：用户可能是想给同一个目录
+          // 建第二个入口（比如在两处各放一份），也可能只是手滑。猜错任何一种
+          // 都会让数据变得不是他想要的，所以把选择交回去 —— 但要给足信息：
+          // 已经在哪个分组、标题叫什么。
+          if (e && e.status === 409) {
+            var dup = (e.data && e.data.duplicate) || null
+            var where = dup ? nodeNameOf(props.state, dup.nodeId) : ''
+            setDup({ id: dup && dup.id, title: (dup && dup.title) || '', where: where, error: e.message })
+            return
+          }
+          setErr(e.message)
+        })
       }
 
       return h(
@@ -484,6 +530,18 @@ window.__ModuleLoader__.load({
           }),
         ),
         h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
+        // 分组只读显示，不给选。
+        //
+        // 为什么不做成下拉：条目归组是「整理目录」这件事本身，靠左侧树拖拽比
+        // 在一个弹窗里选更直观（也才能一次挪一批）。但完全不显示又更糟 ——
+        // 在「开发」分组里点「＋ 添加」，新条目会默默进这一组，用户看不出来，
+        // 回头在「全部资源」里又找得到，就会以为分组随机。
+        h(Field, { label: '放进哪个分组（要换分组请直接拖）' },
+          h('div', { className: 'rnv-groupnow' },
+            h('span', { className: 'rnv-groupnow-name' }, nodeNameOf(props.state, props.nodeId)),
+            h('span', { className: 'rnv-groupnow-hint' }, '保存后在列表里拖着卡片就能换组'),
+          ),
+        ),
         h(Field, { label: '图标' }, h(IconPicker, {
           value: icon,
           recent: recentIcons.map(function (x) { return x.icon }),
@@ -556,12 +614,32 @@ window.__ModuleLoader__.load({
             )
           : null,
         opener ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary,#999)' } }, '将用 ' + opener.label + ' 打开') : null,
+        // 撞车提示：库里已经有一条「同类型 + 同目标」的。
+        // 给两个出口而不是替用户决定，理由见 save() 里的注释。
+        dup
+          ? h(
+              'div',
+              { className: 'rnv-dup' },
+              h('div', { className: 'rnv-dup-h' }, '库里已经有一条一样的了'),
+              h('div', { className: 'rnv-dup-body' }, (dup.title || '(没有标题)') + (dup.where ? '　在「' + dup.where + '」' : '')),
+              h(
+                'div',
+                { className: 'rnv-dup-actions' },
+                dup.id
+                  ? h('button', { className: 'rnv-btn', onClick: function () { props.onShowDup(dup.id) } }, '去看看那条')
+                  : null,
+                h('button', { className: 'rnv-btn', onClick: function () { save(true) } }, '还是再存一条'),
+              ),
+            )
+          : null,
         err[0] ? h('div', { style: { color: '#e5484d', fontSize: 11 } }, err[0]) : null,
         h(
           'div',
           { className: 'rnv-dialog-foot' },
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
-          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: save }, '保存'),
+          // 注意不能直接写 onClick: save —— 事件对象会当成 force 传进去，
+          // 那第一次保存就永远跳过了查重。
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { save(false) } }, '保存'),
         ),
       )
     }
@@ -705,6 +783,10 @@ window.__ModuleLoader__.load({
         setTimeout(function () { setToast('') }, 1800)
       }
 
+      // 排序偏好跟着存档走（和 view 一样）：用户选了「最近」就是想一直这么看，
+      // 重开面板又跳回手动顺序会让人以为按钮没生效。
+      var sortMode = (s && s.settings && s.settings.sort) || 'order'
+
       var visible = useMemo(function () {
         if (!s) return []
         var needle = q.trim().toLowerCase()
@@ -745,31 +827,59 @@ window.__ModuleLoader__.load({
           .sort(function (a, b) {
             var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
             if (pa !== pb) return pb - pa
+            if (sortMode === 'recent') {
+              // 置顶永远最前，然后打开次数多的在前，次数相同看最后打开时间。
+              //
+              // 为什么不纯按 lastOpenedAt：今天随手点开的 10 个一次性链接会把
+              // 常驻的「项目目录」挤到第二屏去 —— 那正好和这张面板的用途相反。
+              // 次数相同才看时间；从没打开过的（0 次）自然沉底，
+              // 而且仍然按手动顺序排，第一次切过来不会看到一堆乱序。
+              var ca = typeof a.openCount === 'number' ? a.openCount : 0
+              var cb = typeof b.openCount === 'number' ? b.openCount : 0
+              if (ca !== cb) return cb - ca
+              var ta = String(a.lastOpenedAt || ''), tb = String(b.lastOpenedAt || '')
+              if (ta !== tb) return ta < tb ? 1 : -1
+            }
             return (a.order || 0) - (b.order || 0)
           })
-      }, [s, q, selNode, selTags, selTypes])
+      }, [s, q, selNode, selTags, selTypes, sortMode])
 
-      // 拖拽排序只对「当前列表恰好属于同一个分组」的情况开放。
+      // 每条资源属于哪个分组，统一成一个字符串 key（根层 == 'ROOT'）。
+      // 存档里 null / undefined / 'ROOT' 三种写法都见过，直接比较会漏判。
+      function groupKeyOfIt(it) {
+        var k = it && it.nodeId
+        return k === null || k === undefined || k === '' ? 'ROOT' : String(k)
+      }
+
+      function nodeIdOfKey(k) { return k === 'ROOT' ? null : k }
+
+      // 每个分组的**完整**顺序，不受搜索 / 标签 / 类型筛选影响。
       //
-      // 原因：reorder 接口按分组重写 order，如果视图里混着几个分组的条目
-      // （比如「全部资源」或选中了带子分组的分组），把 A 组的东西拖到 B 组位置
-      // 就没有明确语义了 —— 那其实是「移动到别的分组」，是 item/move 的活，
-      // 不该由排序请求偷偷替用户干。
-      var visibleIds = useMemo(function () {
-        return visible.map(function (x) { return x.id })
-      }, [visible])
-
-      var dragGroup = useMemo(function () {
-        if (!visible.length) return undefined
-        var first = visible[0].nodeId == null ? null : visible[0].nodeId
-        for (var i = 1; i < visible.length; i++) {
-          var k = visible[i].nodeId == null ? null : visible[i].nodeId
-          if (k !== first) return undefined // undefined = 混了多个分组，不给拖
+      // 为什么不能用 visible：用户搜了两个字节再拖一下，reorder 会拿「筛过的
+      // 子集」去重写这一层的 order —— 没显示出来的那些全被挤到后面，搜一次就把
+      // 整理好的目录搅乱了。排序必须基于整层。
+      var sibsByGroup = useMemo(function () {
+        var out = {}
+        var all = (s && s.items) || []
+        for (var i = 0; i < all.length; i += 1) {
+          var k = groupKeyOfIt(all[i])
+          if (!out[k]) out[k] = []
+          out[k].push(all[i])
         }
-        return first
-      }, [visible])
+        for (var g in out) {
+          // 只按 order 排（不把置顶提到前面）：后端 reorder 是按「数组下标」
+          // 重写 order 的，拿一个置顶重排过的数组去提交，落盘顺序会和眼前不一致。
+          out[g].sort(function (a, b) { return (a.order || 0) - (b.order || 0) })
+        }
+        return out
+      }, [s])
 
-      var canDragItems = dragGroup !== undefined
+      function sibIdsOf(key) {
+        return (sibsByGroup[key] || []).map(function (x) { return x.id })
+      }
+
+      // 允许拖的条数下限：一条也要能拖 —— 一条也能被拖到别的分组里去。
+      var canDragItems = visible.length > 0
 
       function openItem(item, openerIndex) {
         req('open', { method: 'POST', body: { id: item.id, openerIndex: openerIndex } })
@@ -1044,6 +1154,13 @@ window.__ModuleLoader__.load({
         req('settings', { method: 'POST', body: { view: v } }).then(applyState).catch(function () {})
       }
 
+      // 排序偏好：和 setView 一样走 settings 接口，落进存档。
+      function setSort(v) {
+        req('settings', { method: 'POST', body: { sort: v } })
+          .then(function (j) { applyState(j); flash(v === 'recent' ? '已按最近打开排' : '已按手动顺序排') })
+          .catch(function () {})
+      }
+
       // ---- 拖拽排序 ----
       // 用 HTML5 原生 drag 事件，不引第三方库（这个 bundle 刻意零依赖）。
       // 拖拽期间只记「谁被拖动、放到谁身上了」；真正落盘放在 drop 上，
@@ -1186,6 +1303,55 @@ window.__ModuleLoader__.load({
         })
       }
 
+      /**
+       * 条目拖放的统一落点处理。
+       *
+       * 三种情况必须分开，早期一锅端成「整层 reorder」踩过坑：
+       *   同组 → 一次 item/reorder 把整层重写成 0..n-1；
+       *   跨组 → item/move 带 index（源组和目标组的 order 一起收敛）；
+       *   没落在任何一条上（拖到空白）→ 挪到那个分组末尾。
+       *
+       * before / after 决定插在目标前还是后 —— 用「源在目标前面还是后面」判断，
+       * 不用鼠标落在卡片上下半区：网格布局里半区判断会闹脾气。
+       */
+      function dropItemOn(movingId, targetId, zone) {
+        var moving = null
+        var target = null
+        var all = (s && s.items) || []
+        for (var i = 0; i < all.length; i += 1) {
+          if (all[i].id === movingId) moving = all[i]
+          if (all[i].id === targetId) target = all[i]
+        }
+        if (!moving || !target || movingId === targetId) return
+        var sourceKey = groupKeyOfIt(moving)
+        var targetKey = groupKeyOfIt(target)
+
+        if (sourceKey !== targetKey) {
+          // 跨组：移进目标那条所在的分组，并插到它旁边。
+          // 目标组内的下标要从「不含自己」的整层里算 —— 源不在这一层，
+          // 所以直接用整层下标即可，不用像同组那样补偿。
+          var list = sibsByGroup[targetKey] || []
+          var at = -1
+          for (var j = 0; j < list.length; j += 1) if (list[j].id === targetId) at = j
+          if (at < 0) at = list.length
+          moveItemTo(movingId, nodeIdOfKey(targetKey), zone === 'after' ? at + 1 : at)
+          return
+        }
+
+        var ids = sibIdsOf(sourceKey)
+        var from = ids.indexOf(movingId)
+        var to = ids.indexOf(targetId)
+        if (from < 0 || to < 0 || from === to) return
+        ids.splice(from, 1)
+        // 抽出自己之后目标的下标会往前挪一格（如果自己原来在它前面）
+        var at = from < to ? to - 1 : to
+        // 落中间（'into'）对卡片没有「放进去」的含义，退化成按拖动方向判断：
+        // 往下拖插到目标之后、往上拖插到目标之前 —— 这样相邻两张互拖必然换位。
+        var insertAfter = zone === 'after' || (zone !== 'before' && from < to)
+        ids.splice(at + (insertAfter ? 1 : 0), 0, movingId)
+        reorderItems(nodeIdOfKey(sourceKey), ids)
+      }
+
       function dragProps(kind, id, groupKey, siblings) {
         return {
           draggable: 'true',
@@ -1204,19 +1370,24 @@ window.__ModuleLoader__.load({
             try { e.dataTransfer.dropEffect = 'move' } catch (x) {}
             // groupKey 必须一起带上：后面要靠「源层 !== 目标层」来判断这是移动还是排序。
             // 早期这里重建状态时漏了它，跨层拖入就永远退化成同层排序。
-            if (drag.overId !== id) setDrag({ kind: kind, id: drag.id, overId: id, groupKey: drag.groupKey })
+            var zone = kind === 'item' ? zoneOf(e) : null
+            if (drag.overId !== id || drag.zone !== zone) {
+              setDrag({ kind: kind, id: drag.id, overId: id, groupKey: drag.groupKey, zone: zone })
+            }
           },
           onDragEnd: function () { setDrag(null) },
           onDrop: function (e) {
             e.preventDefault()
             e.stopPropagation()
             var moving = drag && drag.kind === kind ? drag.id : null
+            var zone = (drag && drag.zone) || 'before'
             setDrag(null)
             if (!moving || moving === id) return
             suppressClickUntil.current = Date.now() + 400
+            if (kind === 'item') { dropItemOn(moving, id, zone); return }
+            // 分组走的是「同层重排」那条老路，跨层交给 nodeDropProps（它知道 targetKey）
             var next = moveBefore(siblings, moving, id)
-            if (kind === 'item') reorderItems(groupKey, next)
-            else reorderNodes(groupKey, next)
+            reorderNodes(groupKey, next)
           },
         }
       }
@@ -1683,6 +1854,16 @@ window.__ModuleLoader__.load({
             { className: 'rnv-bar' },
             h('input', { className: 'rnv-input', placeholder: '搜索标题 / 路径 / 标签…', value: q, onChange: function (e) { setQ(e.target.value) } }),
             h('button', { className: 'rnv-btn', title: '切换视图', onClick: function () { setView(view === 'board' ? 'list' : 'board') } }, view === 'board' ? '▤ 列表' : '▦ 看板'),
+            // 排序切换：「手动顺序」是拖出来的顺序，「最近打开」按打开次数 + 时间。
+            // 两态按钮而不是下拉 —— 只有两种排序，下拉要多点一下，不值。
+            h('button', {
+              className: 'rnv-btn',
+              'data-primary': sortMode === 'recent' ? '1' : '0',
+              title: sortMode === 'recent'
+                ? '现在按最近打开排（点一下回到手动拖的顺序）'
+                : '现在按你自己拖的顺序排（点一下换成最近打开的）',
+              onClick: function () { setSort(sortMode === 'recent' ? 'order' : 'recent') },
+            }, sortMode === 'recent' ? '🕘 最近打开' : '⇅ 手动顺序'),
             h(DataMenu, { onExport: exportAll, onImport: importAll, onReplace: replaceAll }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
           ),
@@ -1728,7 +1909,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rnv-stat' },
             s.stats.nodes + ' 个分组 · ' + s.stats.items + ' 条资源 · ' + s.stats.tags + ' 个标签' +
             (visible.length !== s.stats.items ? ' · 当前显示 ' + visible.length + ' 条' : '') +
-            (visible.length > 1 && !canDragItems ? ' · 这个视图混了几个分组，拖拽排序不可用（点进具体分组里拖）' : '') +
+            (visible.length > 1 ? ' · 拖着卡片换位置，拖到别的分组上就移进去' : '') +
             ' · 数据文件 ' + ((meta && meta.dataFile) || 'state.json')),
           h(
             'div',
@@ -1746,7 +1927,7 @@ window.__ModuleLoader__.load({
               : view === 'board'
                 ? h('div', { className: 'rnv-board' }, visible.map(function (item) {
                     var missing = probes[item.id] === false
-                    var dragable = canDragItems ? dragProps('item', item.id, dragGroup, visibleIds) : {}
+                    var dragable = canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}
                     return h(
                       'div',
                       Object.assign({
@@ -1785,7 +1966,7 @@ window.__ModuleLoader__.load({
                         title: item.target,
                         onClick: function (it) { return function () { clickItem(it) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
-                      }, canDragItems ? dragProps('item', item.id, dragGroup, visibleIds) : {}),
+                      }, canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}),
                       h('span', null, (item.icon || glyphOf(item.type))),
                       h('span', { style: { fontWeight: 600, maxWidth: '34%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
                       h('span', { className: 'rnv-row-target' }, item.target),
@@ -1816,6 +1997,19 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setEditor(null) },
               onSaved: function (next) { applyState(next); setEditor(null); flash('已保存') },
+              // 「去看看那条」：关掉编辑器，把视图跳到那条所在的分组并清掉筛选，
+              // 否则它可能正被搜索词/标签筛掉，跳过去还是看不见。
+              onShowDup: function (id) {
+                var target = (s.items || []).filter(function (it) { return it.id === id })[0]
+                setEditor(null)
+                setQ('')
+                setSelTags([])
+                setSelTypes([])
+                if (target) {
+                  setSelNode(target.nodeId === null || target.nodeId === undefined ? null : target.nodeId)
+                  flash('已经在库里：' + (target.title || target.target))
+                }
+              },
             })
           : null,
         nodeEd

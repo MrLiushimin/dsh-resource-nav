@@ -261,6 +261,49 @@ function tagStats(items) {
     .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1))
 }
 
+/**
+ * 查重的比较键。
+ *
+ * 为什么要把 target 归一化：
+ *   · 大小写 —— Windows 路径不区分大小写，`D:\Dev` 和 `d:\dev` 是同一个目录；
+ *   · 末尾斜杠 —— 从资源管理器复制来的路径经常带 `\`，用户手打的没有；
+ *   · 前后空格 —— 粘贴时最常见。
+ * 不做更深的正则（比如展开 `~`、解析相对路径）：那需要碰文件系统，
+ * 而这里必须是纯函数 —— 查重算错会把两条不同的资源判成同一条，
+ * 比漏判更让人恼火。
+ */
+function dupKeyOf(type, target) {
+  const t = String(target == null ? '' : target).trim()
+  // 网址**不**折大小写：`/Doc` 和 `/doc` 是两个页面，折了会把两条不同的
+  // 书签判成重复，然后用户就再也存不进第二个了 —— 漏判比误判好。
+  const body = type === 'url' ? t : t.toLowerCase()
+  // 只削末尾的斜杠，不动中间的：`\\server\share` 这种 UNC 路径不能被削坏
+  const trimmed = body.length > 1 ? body.replace(/[\\/]+$/, '') : body
+  return String(type || '') + '\u0000' + trimmed
+}
+
+/**
+ * 找一条「和它算同一个东西」的已存在条目。
+ *
+ * @param {object[]} items
+ * @param {object} probe   {type, target}
+ * @param {object} [opt]
+ * @param {string} [opt.ignoreId]  编辑场景要排除自己
+ * @returns {object|null}
+ */
+function findDuplicate(items, probe, { ignoreId = null } = {}) {
+  const type = probe?.type
+  const target = String(probe?.target == null ? '' : probe.target).trim()
+  // 空目标（文本类型可以空）不参与查重：库里本来就可能有好几条空文本草稿
+  if (!type || !target) return null
+  const key = dupKeyOf(type, target)
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it || it.id === ignoreId) continue
+    if (dupKeyOf(it.type, it.target) === key) return it
+  }
+  return null
+}
+
 /** 排序：置顶优先 → order → createdAt → id */
 function compareItems(a, b) {
   const pa = a?.pinned ? 1 : 0
@@ -278,6 +321,28 @@ function compareItems(a, b) {
 }
 
 /**
+ * 按「最近打开」排：置顶仍然最前，然后打开次数多的在前，次数相同看最后打开时间。
+ *
+ * 为什么要拿 openCount 当第二关键字而不是纯按时间：
+ * 只按时间的话，今天随手点开的 10 个一次性链接会把常驻的「项目目录」
+ * 挤到第二屏去 —— 那正好和这张面板的用途相反。次数相同才看时间。
+ * 从没打开过的（openCount 0）统一沉底，按原来的手动顺序排 ——
+ * 这样第一次切到「最近」的人不会看到一堆乱序。
+ */
+function compareRecent(a, b) {
+  const pa = a?.pinned ? 1 : 0
+  const pb = b?.pinned ? 1 : 0
+  if (pa !== pb) return pb - pa
+  const ca = Number.isFinite(a?.openCount) ? a.openCount : 0
+  const cb = Number.isFinite(b?.openCount) ? b.openCount : 0
+  if (ca !== cb) return cb - ca
+  const ta = String(a?.lastOpenedAt || '')
+  const tb = String(b?.lastOpenedAt || '')
+  if (ta !== tb) return ta < tb ? 1 : -1
+  return compareItems(a, b)
+}
+
+/**
  * 筛选。所有条件之间是「且」。
  *
  * @param {object[]} items
@@ -289,6 +354,7 @@ function compareItems(a, b) {
  * @param {object[]} [opt.nodes]        分组表（决定 includeChildren 的范围）
  * @param {boolean} [opt.includeChildren] 含子分组（默认 true）
  * @param {boolean} [opt.onlyPinned]    只看置顶
+ * @param {string} [opt.sort]           'order'（默认，手动拖出来的顺序）| 'recent'（最近打开）
  * @param {Map} [opt.index]             buildIndex 的结果（可选，省重复拼串）
  */
 function filterItems(items, opt = {}) {
@@ -300,6 +366,7 @@ function filterItems(items, opt = {}) {
     nodes = [],
     includeChildren = true,
     onlyPinned = false,
+    sort = 'order',
     index = null,
   } = opt
 
@@ -335,7 +402,7 @@ function filterItems(items, opt = {}) {
       }
       return true
     })
-    .sort(compareItems)
+    .sort(sort === 'recent' ? compareRecent : compareItems)
 }
 
 // ─── src/core/store.js ───────────────────────────────────────────
@@ -357,6 +424,10 @@ function emptyState() {
     items: [],
     settings: {
       view: 'board', // board | list
+      // 排序：order = 自己拖出来的顺序（默认）；recent = 最近打开过的在上面。
+      // 存进存档的理由和 view 一样 —— 用户选了「最近」是想一直这么看，
+      // 重开面板又跳回手动顺序会让人以为按钮没生效。
+      sort: 'order', // order | recent
       theme: 'auto', // auto | light | dark
       defaultNodeId: ROOT,
       confirmOpen: false,
@@ -564,6 +635,7 @@ function normalizeState(raw) {
   const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {}
   const settings = {
     view: s.view === 'list' ? 'list' : 'board',
+    sort: s.sort === 'recent' ? 'recent' : 'order',
     theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
     defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
     confirmOpen: Boolean(s.confirmOpen),
@@ -1980,6 +2052,22 @@ const __default__ = {
           if (body.id) {
             const i = list.findIndex((it) => it.id === body.id)
             if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            // 编辑也要查重：把 B 的目标改成和 A 一样，同样会长出两条一样的。
+            // 排除自己 —— 只改个标题不该被自己拦下来。
+            //
+            // 注意查重用的是「合并之后的样子」而不是 body：编辑请求是增量
+            // （只传改动的字段），body 里可能只有 title，没有 type/target。
+            // 直接拿 body 查，类型是空的 → findDuplicate 一律返回 null →
+            // 这里的拦阻形同虚设。
+            if (!body.force) {
+              const dup = findDuplicate(list, { ...list[i], ...body }, { ignoreId: body.id })
+              if (dup) {
+                return sendJson(res, 409, {
+                  error: `「${dup.title}」已经在库里了`,
+                  duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
+                })
+              }
+            }
             const merged = makeItem(
               { ...list[i], ...body, id: list[i].id, createdAt: list[i].createdAt },
               { now: new Date().toISOString() },
@@ -1987,6 +2075,28 @@ const __default__ = {
             list[i] = merged
             store.save({ ...cur, items: list })
             return sendJson(res, 200, state())
+          }
+
+          /**
+           * 查重：同一个「类型 + 目标」不该能存两遍。
+           *
+           * 为什么必须在后端拦，而不是只在界面上提示：
+           * 界面上提示是「体验」，后端拦是「数据正确」。用户从快照/备份导入、
+           * 或者手写 json 进来的时候根本没有界面参与，不拦的话库里就会长出
+           * 两条一模一样的条目 —— 那之后再想「点一下就打开」就变成两个按钮，
+           * 整理目录的意义直接没了。
+           *
+           * 用 409 而不是 400：这不是「请求不对」，是「和现有数据冲突」，
+           * 前端要拿这个码去弹「已经在库里了，要去看看吗」。
+           */
+          if (!body.force) {
+            const dup = findDuplicate(list, body)
+            if (dup) {
+              return sendJson(res, 409, {
+                error: `「${dup.title}」已经在库里了`,
+                duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
+              })
+            }
           }
 
           const created = makeItem(
@@ -2227,7 +2337,7 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
@@ -2238,6 +2348,11 @@ const __default__ = {
               // 同理：形状校验交给 normalizeState。这里放开的好处是
               // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。
               settings.learned = body.learned && typeof body.learned === 'object' ? body.learned : { openers: {}, icons: [] }
+            } else if (k === 'sort') {
+              // 枚举值就地夹住，别指望 normalizeState —— 它只在读盘时跑，
+              // 而这里是先存再回读缓存，界面会立刻拿到 'whatever' 这种值，
+              // 然后排序按钮上显示一堆问号。
+              settings.sort = body.sort === 'recent' ? 'recent' : 'order'
             } else settings[k] = body[k]
           }
           store.save({ ...cur, settings })

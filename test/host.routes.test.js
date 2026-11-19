@@ -585,3 +585,76 @@ test('settings 写 learned 时形状不对也不炸（交给 normalizeState 兜�
   assert.equal(r.status, 200)
   assert.deepEqual((await call('state')).json.settings.learned, { openers: {}, icons: [] })
 })
+
+/* -------- 查重（409） -------- */
+
+test('新增条目：同类型同目标再来一条 → 409，并说清已经在哪', async () => {
+  const { call } = await fresh()
+  const g = await call('node', { method: 'POST', body: { name: '项目' } })
+  const nodeId = g.json.nodes[0].id
+  const a = await call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\work\\proj', title: '工程', nodeId } })
+  assert.equal(a.status, 200)
+  const b = await call('item', { method: 'POST', body: { type: 'folder', target: 'd:\\WORK\\proj\\' } })
+  assert.equal(b.status, 409, '大小写和末尾斜杠不同也算同一条')
+  assert.ok(/已经/.test(b.json.error), b.json.error)
+  assert.equal(b.json.duplicate.id, a.json.createdId)
+  assert.equal(b.json.duplicate.title, '工程')
+  assert.equal(b.json.duplicate.nodeId, nodeId, '要能告诉用户它在哪个分组')
+  // 库里仍然只有一条 —— 被拦住了而不是进去了
+  assert.equal((await call('state')).json.items.length, 1)
+})
+
+test('新增条目：force 能硬塞进去（用户就是想放两份）', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  const r = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', force: true } })
+  assert.equal(r.status, 200)
+  assert.equal((await call('state')).json.items.length, 2)
+})
+
+test('新增条目：类型不同不算重复（同一个路径既可以是文件也可以是文件夹入口）', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\work' } })
+  const r = await call('item', { method: 'POST', body: { type: 'file', target: 'D:\\work' } })
+  assert.equal(r.status, 200)
+})
+
+test('改条目：改成和另一条一样 → 409；改自己不算撞自己', async () => {
+  const { call } = await fresh()
+  const a = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })
+  const b = await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'B' } })
+  const idA = a.json.createdId
+  const idB = b.json.createdId
+  // 只改标题（target 没动）：不能因为「自己和自己重复」被拦
+  const ok = await call('item', { method: 'POST', body: { id: idA, title: 'A2' } })
+  assert.equal(ok.status, 200)
+  // 把 B 改成和 A 同一个地址：拦
+  const bad = await call('item', { method: 'POST', body: { id: idB, target: 'https://a.com' } })
+  assert.equal(bad.status, 409)
+  assert.equal(bad.json.duplicate.id, idA)
+  // force 也能改过去
+  const forced = await call('item', { method: 'POST', body: { id: idB, target: 'https://a.com', force: true } })
+  assert.equal(forced.status, 200)
+})
+
+test('网址查重不折大小写，路径查重折（两条不同页面要能各存一份）', async () => {
+  const { call } = await fresh()
+  const a = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com/Doc' } })
+  assert.equal(a.status, 200)
+  const b = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com/doc' } })
+  assert.equal(b.status, 200, 'GitHub 的 /Doc 和 /doc 是两个页面')
+})
+
+/* -------- 排序偏好 -------- */
+
+test('settings 能存排序偏好，非法值回落到手动顺序', async () => {
+  const { call } = await fresh()
+  assert.equal((await call('state')).json.settings.sort, 'order')
+  const r = await call('settings', { method: 'POST', body: { sort: 'recent' } })
+  assert.equal(r.status, 200)
+  assert.equal((await call('state')).json.settings.sort, 'recent')
+  // 存档里被手写了个不认识的值：读出来要回落成 order，不能让界面拿到 undefined
+  const bad = await call('settings', { method: 'POST', body: { sort: 'whatever' } })
+  assert.equal(bad.status, 200)
+  assert.equal((await call('state')).json.settings.sort, 'order')
+})

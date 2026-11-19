@@ -27,6 +27,16 @@ window.__ModuleLoader__.load({
     function glyphOf(t) { return (TYPE_MAP[t] || {}).glyph || '•' }
     function labelOf(t) { return (TYPE_MAP[t] || {}).label || t }
 
+    function nodeNameOf(state, nodeId) {
+      if (nodeId === null || nodeId === undefined || nodeId === 'ROOT') return '最外层'
+      var nodes = (state && state.nodes) || []
+      for (var i = 0; i < nodes.length; i += 1) {
+        if (nodes[i].id === nodeId) return nodes[i].name
+      }
+
+      return '（已删除的分组）'
+    }
+
     
 
     function req(path, opt) {
@@ -145,6 +155,15 @@ window.__ModuleLoader__.load({
       '.rnv-confirm p{margin:0;font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary,#666)}',
       '.rnv-confirm-foot{display:flex;justify-content:flex-end;gap:6px;margin-top:2px}',
       '.rnv-btn[data-danger="1"]{background:#e5484d;border-color:transparent;color:#fff}',
+
+      '.rnv-dup{display:flex;flex-direction:column;gap:5px;padding:7px 9px;border:1px solid rgba(214,158,46,.45);border-radius:7px;background:rgba(214,158,46,.1)}',
+      '.rnv-dup-h{font-size:11px;font-weight:600}',
+      '.rnv-dup-body{font-size:11px;line-height:1.5;word-break:break-all;opacity:.85}',
+      '.rnv-dup-actions{display:flex;gap:6px;flex-wrap:wrap}',
+
+      '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
+      '.rnv-groupnow-name{font-weight:600}',
+      '.rnv-groupnow-hint{font-size:10px;opacity:.55}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -327,6 +346,10 @@ window.__ModuleLoader__.load({
       var apps = useState({ loading: false, list: [] })
       var appList = apps[0]
       var setApps = apps[1]
+
+      var dupSt = useState(null)
+      var dup = dupSt[0]
+      var setDup = dupSt[1]
       var iconUse = useState(init.icon || '')
       var icon = iconUse[0]
       var setIcon = iconUse[1]
@@ -404,7 +427,7 @@ window.__ModuleLoader__.load({
           .catch(function () { setCands({ loading: false, list: [] }) })
       }
 
-      function save() {
+      function save(force) {
         if (!form.target.trim() && form.type !== 'text') { setErr('目标不能为空'); return }
         var body = {
           type: form.type,
@@ -416,6 +439,7 @@ window.__ModuleLoader__.load({
           icon: icon,
           nodeId: props.nodeId,
         }
+        if (force) body.force = true
         if (opener) {
           body.openers = [opener]
           body.openerIndex = 0
@@ -424,7 +448,16 @@ window.__ModuleLoader__.load({
         p.then(function (next) {
           if (icon) req('learn', { method: 'POST', body: { kind: 'icon', icon: icon } }).catch(function () {})
           props.onSaved(next)
-        }).catch(function (e) { setErr(e.message) })
+        }).catch(function (e) {
+
+          if (e && e.status === 409) {
+            var dup = (e.data && e.data.duplicate) || null
+            var where = dup ? nodeNameOf(props.state, dup.nodeId) : ''
+            setDup({ id: dup && dup.id, title: (dup && dup.title) || '', where: where, error: e.message })
+            return
+          }
+          setErr(e.message)
+        })
       }
 
       return h(
@@ -451,6 +484,13 @@ window.__ModuleLoader__.load({
           }),
         ),
         h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
+
+        h(Field, { label: '放进哪个分组（要换分组请直接拖）' },
+          h('div', { className: 'rnv-groupnow' },
+            h('span', { className: 'rnv-groupnow-name' }, nodeNameOf(props.state, props.nodeId)),
+            h('span', { className: 'rnv-groupnow-hint' }, '保存后在列表里拖着卡片就能换组'),
+          ),
+        ),
         h(Field, { label: '图标' }, h(IconPicker, {
           value: icon,
           recent: recentIcons.map(function (x) { return x.icon }),
@@ -521,12 +561,30 @@ window.__ModuleLoader__.load({
             )
           : null,
         opener ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary,#999)' } }, '将用 ' + opener.label + ' 打开') : null,
+
+        dup
+          ? h(
+              'div',
+              { className: 'rnv-dup' },
+              h('div', { className: 'rnv-dup-h' }, '库里已经有一条一样的了'),
+              h('div', { className: 'rnv-dup-body' }, (dup.title || '(没有标题)') + (dup.where ? '　在「' + dup.where + '」' : '')),
+              h(
+                'div',
+                { className: 'rnv-dup-actions' },
+                dup.id
+                  ? h('button', { className: 'rnv-btn', onClick: function () { props.onShowDup(dup.id) } }, '去看看那条')
+                  : null,
+                h('button', { className: 'rnv-btn', onClick: function () { save(true) } }, '还是再存一条'),
+              ),
+            )
+          : null,
         err[0] ? h('div', { style: { color: '#e5484d', fontSize: 11 } }, err[0]) : null,
         h(
           'div',
           { className: 'rnv-dialog-foot' },
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
-          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: save }, '保存'),
+
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { save(false) } }, '保存'),
         ),
       )
     }
@@ -664,6 +722,8 @@ window.__ModuleLoader__.load({
         setTimeout(function () { setToast('') }, 1800)
       }
 
+      var sortMode = (s && s.settings && s.settings.sort) || 'order'
+
       var visible = useMemo(function () {
         if (!s) return []
         var needle = q.trim().toLowerCase()
@@ -704,25 +764,45 @@ window.__ModuleLoader__.load({
           .sort(function (a, b) {
             var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
             if (pa !== pb) return pb - pa
+            if (sortMode === 'recent') {
+
+              var ca = typeof a.openCount === 'number' ? a.openCount : 0
+              var cb = typeof b.openCount === 'number' ? b.openCount : 0
+              if (ca !== cb) return cb - ca
+              var ta = String(a.lastOpenedAt || ''), tb = String(b.lastOpenedAt || '')
+              if (ta !== tb) return ta < tb ? 1 : -1
+            }
             return (a.order || 0) - (b.order || 0)
           })
-      }, [s, q, selNode, selTags, selTypes])
+      }, [s, q, selNode, selTags, selTypes, sortMode])
 
-      var visibleIds = useMemo(function () {
-        return visible.map(function (x) { return x.id })
-      }, [visible])
+      function groupKeyOfIt(it) {
+        var k = it && it.nodeId
+        return k === null || k === undefined || k === '' ? 'ROOT' : String(k)
+      }
 
-      var dragGroup = useMemo(function () {
-        if (!visible.length) return undefined
-        var first = visible[0].nodeId == null ? null : visible[0].nodeId
-        for (var i = 1; i < visible.length; i++) {
-          var k = visible[i].nodeId == null ? null : visible[i].nodeId
-          if (k !== first) return undefined // undefined = 混了多个分组，不给拖
+      function nodeIdOfKey(k) { return k === 'ROOT' ? null : k }
+
+      var sibsByGroup = useMemo(function () {
+        var out = {}
+        var all = (s && s.items) || []
+        for (var i = 0; i < all.length; i += 1) {
+          var k = groupKeyOfIt(all[i])
+          if (!out[k]) out[k] = []
+          out[k].push(all[i])
         }
-        return first
-      }, [visible])
+        for (var g in out) {
 
-      var canDragItems = dragGroup !== undefined
+          out[g].sort(function (a, b) { return (a.order || 0) - (b.order || 0) })
+        }
+        return out
+      }, [s])
+
+      function sibIdsOf(key) {
+        return (sibsByGroup[key] || []).map(function (x) { return x.id })
+      }
+
+      var canDragItems = visible.length > 0
 
       function openItem(item, openerIndex) {
         req('open', { method: 'POST', body: { id: item.id, openerIndex: openerIndex } })
@@ -973,6 +1053,12 @@ window.__ModuleLoader__.load({
         req('settings', { method: 'POST', body: { view: v } }).then(applyState).catch(function () {})
       }
 
+      function setSort(v) {
+        req('settings', { method: 'POST', body: { sort: v } })
+          .then(function (j) { applyState(j); flash(v === 'recent' ? '已按最近打开排' : '已按手动顺序排') })
+          .catch(function () {})
+      }
+
       var dragSt = useState(null) // {kind:'item'|'node', id, overId}
       var drag = dragSt[0]
       var setDrag = dragSt[1]
@@ -1083,6 +1169,42 @@ window.__ModuleLoader__.load({
         })
       }
 
+      
+      function dropItemOn(movingId, targetId, zone) {
+        var moving = null
+        var target = null
+        var all = (s && s.items) || []
+        for (var i = 0; i < all.length; i += 1) {
+          if (all[i].id === movingId) moving = all[i]
+          if (all[i].id === targetId) target = all[i]
+        }
+        if (!moving || !target || movingId === targetId) return
+        var sourceKey = groupKeyOfIt(moving)
+        var targetKey = groupKeyOfIt(target)
+
+        if (sourceKey !== targetKey) {
+
+          var list = sibsByGroup[targetKey] || []
+          var at = -1
+          for (var j = 0; j < list.length; j += 1) if (list[j].id === targetId) at = j
+          if (at < 0) at = list.length
+          moveItemTo(movingId, nodeIdOfKey(targetKey), zone === 'after' ? at + 1 : at)
+          return
+        }
+
+        var ids = sibIdsOf(sourceKey)
+        var from = ids.indexOf(movingId)
+        var to = ids.indexOf(targetId)
+        if (from < 0 || to < 0 || from === to) return
+        ids.splice(from, 1)
+
+        var at = from < to ? to - 1 : to
+
+        var insertAfter = zone === 'after' || (zone !== 'before' && from < to)
+        ids.splice(at + (insertAfter ? 1 : 0), 0, movingId)
+        reorderItems(nodeIdOfKey(sourceKey), ids)
+      }
+
       function dragProps(kind, id, groupKey, siblings) {
         return {
           draggable: 'true',
@@ -1100,19 +1222,24 @@ window.__ModuleLoader__.load({
             e.preventDefault()
             try { e.dataTransfer.dropEffect = 'move' } catch (x) {}
 
-            if (drag.overId !== id) setDrag({ kind: kind, id: drag.id, overId: id, groupKey: drag.groupKey })
+            var zone = kind === 'item' ? zoneOf(e) : null
+            if (drag.overId !== id || drag.zone !== zone) {
+              setDrag({ kind: kind, id: drag.id, overId: id, groupKey: drag.groupKey, zone: zone })
+            }
           },
           onDragEnd: function () { setDrag(null) },
           onDrop: function (e) {
             e.preventDefault()
             e.stopPropagation()
             var moving = drag && drag.kind === kind ? drag.id : null
+            var zone = (drag && drag.zone) || 'before'
             setDrag(null)
             if (!moving || moving === id) return
             suppressClickUntil.current = Date.now() + 400
+            if (kind === 'item') { dropItemOn(moving, id, zone); return }
+
             var next = moveBefore(siblings, moving, id)
-            if (kind === 'item') reorderItems(groupKey, next)
-            else reorderNodes(groupKey, next)
+            reorderNodes(groupKey, next)
           },
         }
       }
@@ -1531,6 +1658,15 @@ window.__ModuleLoader__.load({
             { className: 'rnv-bar' },
             h('input', { className: 'rnv-input', placeholder: '搜索标题 / 路径 / 标签…', value: q, onChange: function (e) { setQ(e.target.value) } }),
             h('button', { className: 'rnv-btn', title: '切换视图', onClick: function () { setView(view === 'board' ? 'list' : 'board') } }, view === 'board' ? '▤ 列表' : '▦ 看板'),
+
+            h('button', {
+              className: 'rnv-btn',
+              'data-primary': sortMode === 'recent' ? '1' : '0',
+              title: sortMode === 'recent'
+                ? '现在按最近打开排（点一下回到手动拖的顺序）'
+                : '现在按你自己拖的顺序排（点一下换成最近打开的）',
+              onClick: function () { setSort(sortMode === 'recent' ? 'order' : 'recent') },
+            }, sortMode === 'recent' ? '🕘 最近打开' : '⇅ 手动顺序'),
             h(DataMenu, { onExport: exportAll, onImport: importAll, onReplace: replaceAll }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
           ),
@@ -1575,7 +1711,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rnv-stat' },
             s.stats.nodes + ' 个分组 · ' + s.stats.items + ' 条资源 · ' + s.stats.tags + ' 个标签' +
             (visible.length !== s.stats.items ? ' · 当前显示 ' + visible.length + ' 条' : '') +
-            (visible.length > 1 && !canDragItems ? ' · 这个视图混了几个分组，拖拽排序不可用（点进具体分组里拖）' : '') +
+            (visible.length > 1 ? ' · 拖着卡片换位置，拖到别的分组上就移进去' : '') +
             ' · 数据文件 ' + ((meta && meta.dataFile) || 'state.json')),
           h(
             'div',
@@ -1593,7 +1729,7 @@ window.__ModuleLoader__.load({
               : view === 'board'
                 ? h('div', { className: 'rnv-board' }, visible.map(function (item) {
                     var missing = probes[item.id] === false
-                    var dragable = canDragItems ? dragProps('item', item.id, dragGroup, visibleIds) : {}
+                    var dragable = canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}
                     return h(
                       'div',
                       Object.assign({
@@ -1632,7 +1768,7 @@ window.__ModuleLoader__.load({
                         title: item.target,
                         onClick: function (it) { return function () { clickItem(it) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
-                      }, canDragItems ? dragProps('item', item.id, dragGroup, visibleIds) : {}),
+                      }, canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}),
                       h('span', null, (item.icon || glyphOf(item.type))),
                       h('span', { style: { fontWeight: 600, maxWidth: '34%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
                       h('span', { className: 'rnv-row-target' }, item.target),
@@ -1657,6 +1793,18 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setEditor(null) },
               onSaved: function (next) { applyState(next); setEditor(null); flash('已保存') },
+
+              onShowDup: function (id) {
+                var target = (s.items || []).filter(function (it) { return it.id === id })[0]
+                setEditor(null)
+                setQ('')
+                setSelTags([])
+                setSelTypes([])
+                if (target) {
+                  setSelNode(target.nodeId === null || target.nodeId === undefined ? null : target.nodeId)
+                  flash('已经在库里：' + (target.title || target.target))
+                }
+              },
             })
           : null,
         nodeEd

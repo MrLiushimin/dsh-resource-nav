@@ -1570,3 +1570,266 @@ test('标签也能点已用过的：不用背拼写，和图标/打开程序是�
 
   view.unmount()
 })
+
+/* -------- 排序：手动顺序 / 最近打开 -------- */
+
+test('排序按钮：切到「最近打开」后打开次数多的排前面，切回来又按手动顺序', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'text', target: '常驻目录', title: '常驻' } })
+  const b = await host.call('item', { method: 'POST', body: { type: 'text', target: '临时链接', title: '临时' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  const before = MR.byClass(view.tree, 'rnv-card').map((c) => MR.textOf(c))
+  assert.ok(before[0].includes('常驻'), '默认按手动顺序：先加的在前面，实际：' + before.join(' | '))
+
+  // 让「临时」被打开过 3 次（直接改存档，绕开真去启动进程）
+  const st = await host.call('state')
+  const temp = st.json.items.find((x) => x.target === '临时链接')
+  await host.call('item', {
+    method: 'POST',
+    body: { id: temp.id, openCount: 3, lastOpenedAt: new Date().toISOString() },
+  })
+  void b
+
+  const sortBtn = MR.byText(view.tree, '⇅ 手动顺序')[0]
+  assert.ok(sortBtn, '顶栏要有排序按钮')
+  MR.fire(sortBtn, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = MR.byClass(view.tree, 'rnv-card').map((c) => MR.textOf(c))
+  assert.ok(after[0].includes('临时'), '打开过 3 次的那条要排到最前，实际：' + after.join(' | '))
+  assert.ok(MR.byText(view.tree, '🕘 最近打开').length > 0, '按钮文字要跟着变')
+
+  MR.fire(MR.byText(view.tree, '🕘 最近打开')[0], 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+  const back = MR.byClass(view.tree, 'rnv-card').map((c) => MR.textOf(c))
+  assert.ok(back[0].includes('常驻'), '切回来又该按手动顺序，实际：' + back.join(' | '))
+  view.unmount()
+})
+
+test('排序偏好写进存档：重开面板还是「最近打开」', async () => {
+  const { Panel, host } = await boot()
+  await host.call('settings', { method: 'POST', body: { sort: 'recent' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(MR.byText(view.tree, '🕘 最近打开').length > 0, '读档时排序按钮就该是「最近打开」态')
+  view.unmount()
+})
+
+/* -------- 查重 -------- */
+
+/** 打开「＋ 添加」并填好类型和目标 */
+async function openAddDialog(view, target, type) {
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  if (type) {
+    // 默认类型是「网址」，测文件夹/文件撞车得先把下拉切过去
+    const sel = MR.byTag(MR.byClass(view.tree, 'rnv-dialog')[0], 'select')[0]
+    MR.fire(sel, 'change', { value: type })
+    await settle()
+    view.rerender()
+    await settle()
+  }
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const inputs = MR.byTag(dialog, 'input')
+  MR.typeInto(inputs[0], target)
+  await settle()
+  view.rerender()
+  await settle()
+}
+
+async function clickSave(view) {
+  const d = MR.byClass(view.tree, 'rnv-dialog')[0]
+  MR.fire(MR.byText(d, '保存')[0], 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+}
+
+test('撞车：同一个文件夹再存一次 → 弹出提示，库里仍是 1 条', async () => {
+  const { Panel, host } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '项目' } })
+  const nodeId = g.json.nodes[0].id
+  await host.call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\work\\proj', title: '工程目录', nodeId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  await openAddDialog(view, 'D:\\work\\proj', 'folder')
+  await clickSave(view)
+
+  const dup = MR.byClass(view.tree, 'rnv-dup')[0]
+  assert.ok(dup, '要出现撞车提示，而不是默默存下去或者只报一行红字')
+  const text = MR.textOf(dup)
+  assert.ok(/已经有一条/.test(text), '文案要说明是重复，实际：' + text)
+  assert.ok(text.includes('工程目录'), '要告诉用户撞的是哪条，实际：' + text)
+  assert.ok(text.includes('项目'), '要告诉用户它已经在哪个分组，实际：' + text)
+
+  assert.ok(MR.byClass(view.tree, 'rnv-dialog').length > 0, '撞车时对话框要留着，别替用户决定')
+  assert.equal((await host.call('state')).json.items.length, 1, '被拦住了，库里不能多一条')
+  view.unmount()
+})
+
+test('撞车提示里点「还是再存一条」：这次真的存进去，变成两条', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\work\\proj', title: '工程目录' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  await openAddDialog(view, 'D:\\work\\proj', 'folder')
+  await clickSave(view)
+
+  const again = MR.byText(MR.byClass(view.tree, 'rnv-dup')[0], '还是再存一条')[0]
+  assert.ok(again, '撞车面板上要有「还是再存一条」这个出口')
+  MR.fire(again, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal((await host.call('state')).json.items.length, 2, '用户明确要存第二份，就该存进去')
+  assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 0, '存成功后对话框关掉')
+  view.unmount()
+})
+
+test('撞车提示里点「去看看那条」：关掉编辑器并跳到它所在的分组', async () => {
+  const { Panel, host } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '协议' } })
+  const nodeId = g.json.nodes[0].id
+  await host.call('item', { method: 'POST', body: { type: 'file', target: 'D:\\a.pdf', title: '合同', nodeId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  await openAddDialog(view, 'D:\\a.pdf', 'file')
+  await clickSave(view)
+
+  const go = MR.byText(MR.byClass(view.tree, 'rnv-dup')[0], '去看看那条')[0]
+  assert.ok(go, '撞车面板上要有「去看看那条」')
+  MR.fire(go, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 0, '点「去看看」要关掉编辑器')
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards.length, 1, '跳过去之后只看得到那一条（分组筛选生效了）')
+  assert.ok(MR.textOf(cards[0]).includes('合同'))
+  view.unmount()
+})
+
+/**
+ * 「全部资源」视图里混了好几组，以前直接禁用拖拽（连 draggable 都不挂），
+ * 用户看到状态行那句「拖拽排序不可用」就以为明细分根本不能排序。
+ * 现在任何视图都能拖：同层换位置走 reorder，落到别的组的条目上就移过去。
+ */
+test('混了多个分组的「全部资源」里，明细也能拖，而且落到别组的条目上就移过去', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '乙组' } })
+  const nodeId = g.json.nodes[0].id
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://top.com', title: '散落的' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://in.com', title: '组内的', nodeId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const cardOf = (title) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-card') >= 0 && MR.textOf(n).includes(title)
+    })[0]
+
+  assert.equal(cardOf('散落的').props.draggable, 'true', '混多组的视图里也要能拖')
+  assert.equal(cardOf('组内的').props.draggable, 'true')
+
+  const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData: () => '' }
+  MR.fire(cardOf('散落的'), 'dragstart', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(cardOf('组内的'), 'dragover', { dataTransfer: dt })
+  await settle()
+  MR.fire(cardOf('组内的'), 'drop', { dataTransfer: dt })
+  await settle()
+
+  const moved = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/move')
+  const reordered = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/reorder')
+  assert.equal(moved.length, 1, '跨组拖动要走 item/move')
+  assert.equal(reordered.length, 0, '跨组拖动不能当成同层排序')
+  assert.equal(moved[0].body.nodeId, nodeId, '移到了目标条目所在的分组')
+  view.unmount()
+})
+
+/**
+ * 用户原话：「新增编辑明细的时候不能选分组」。
+ * 表单里确实不给选（只有一句只读的「放进哪个分组」），
+ * 但得把「会进哪一组」显式写出来，否则在某个分组里点「＋ 添加」
+ * 新条目会默默归到那一组，用户看不出来还以为分组是随机的。
+ */
+test('新增明细：没有分组选择器，但会写明将放进哪个分组', async () => {
+  const { Panel, host } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '开发' } })
+  const nodeId = g.json.nodes[0].id
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 点左栏「开发」分组，再点「＋ 添加」：新条目会进这一组
+  const row = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('开发')
+  })[0]
+  MR.fire(row, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  const addBtn = MR.byText(view.tree, '＋ 添加')[0]
+  MR.fire(addBtn, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dialog, '要弹出编辑器')
+  const now = MR.byClass(view.tree, 'rnv-groupnow')[0]
+  assert.ok(now, '要显示「放进哪个分组」那一行')
+  assert.ok(MR.textOf(now).includes('开发'), '要写出具体是哪个分组，不能只说「当前分组」')
+
+  // 关键：不能有 select 形式的「选分组」
+  const selects = MR.findAll(dialog, (n) => n.type === 'select')
+  assert.equal(selects.length, 1, '表单里只该有「类型」这一个下拉，不能多出个选分组的')
+  view.unmount()
+})
