@@ -37,6 +37,11 @@ window.__ModuleLoader__.load({
     var TYPE_MAP = {}
     TYPES.forEach(function (t) { TYPE_MAP[t.v] = t })
 
+    // 「没归到任何分组」的条目在存档里是 nodeId: null。
+    // 筛选时不能拿 null 当对象键（会被转成字符串 'null'，还容易和数组下标混），
+    // 统一用这个字符串占位。
+    var ROOTKEY = '__root__'
+
     function glyphOf(t) { return (TYPE_MAP[t] || {}).glyph || '•' }
     function labelOf(t) { return (TYPE_MAP[t] || {}).label || t }
 
@@ -180,8 +185,8 @@ window.__ModuleLoader__.load({
       '.rnv-dup-actions{display:flex;gap:6px;flex-wrap:wrap}',
       // 只读的「放进哪个分组」：一眼看到，但不给点（换组走拖拽）
       '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
-      '.rnv-groupnow-name{font-weight:600}',
-      '.rnv-groupnow-hint{font-size:10px;opacity:.55}',
+      '.rnv-groupsel{flex:1;min-width:0;padding:3px 4px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px}',
+      '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -388,7 +393,43 @@ window.__ModuleLoader__.load({
       var iconUse = useState(init.icon || '')
       var icon = iconUse[0]
       var setIcon = iconUse[1]
+      // 归到哪个分组。新建时用调用点给的 nodeId（在哪一组点「＋ 添加」就进哪一组），
+      // 编辑时用条目自己的 nodeId。
+      //
+      // 为什么这次做成可选：上一版是只读显示，理由是「归组靠左树拖拽更直观」。
+      // 但用户拿到的实际反馈是「我只想改一下归组还得先把卡片拖过去」——
+      // 尤其条目多的时候，找那张卡本身就要翻半天。所以两条路都留着：
+      // 这里能直接选，列表里也照样能拖。默认值不变，不会「默默换组」。
+      var groupUse = useState(isNew ? (props.nodeId == null ? 'ROOT' : String(props.nodeId)) : (init.nodeId == null ? 'ROOT' : String(init.nodeId)))
+      var groupKey = groupUse[0]
+      var setGroupKey = groupUse[1]
       var recentIcons = (props.state && props.state.settings && props.state.settings.learned && props.state.settings.learned.icons) || []
+
+      // 分组下拉的选项：把树按「父 / 子」铺平，用缩进表示层级。
+      // 不用 optgroup（嵌套层级用不了），也不做一个树形弹窗（这里只是选一个值）。
+      function groupOptions() {
+        var nodes = (props.state && props.state.nodes) || []
+        var rows = [{ key: 'ROOT', label: '（最外层）', depth: 0 }]
+        var kids = {}
+        for (var i = 0; i < nodes.length; i += 1) {
+          var p = nodes[i].parentId == null ? 'ROOT' : String(nodes[i].parentId)
+          if (!kids[p]) kids[p] = []
+          kids[p].push(nodes[i])
+        }
+        for (var g in kids) kids[g].sort(function (a, b) { return (a.order || 0) - (b.order || 0) })
+        var guard = 0
+        ;(function walk(parentKey, depth) {
+          var list = kids[parentKey] || []
+          for (var j = 0; j < list.length; j += 1) {
+            if (guard > 500) return
+            guard += 1
+            var n = list[j]
+            rows.push({ key: String(n.id), label: (n.icon ? n.icon + ' ' : '') + n.name, depth: depth + 1 })
+            walk(String(n.id), depth + 1)
+          }
+        })('ROOT', 0)
+        return rows
+      }
 
       // 「应用」类型不该让人手抄 exe 路径。本机已经枚举好了（App Paths），
       // 这里直接给一份可点的清单，点一下把路径和名字填进来。
@@ -420,23 +461,25 @@ window.__ModuleLoader__.load({
             if (r.status === 'cancelled') return
             if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
             setErr('')
+            // 类型由 host 判（它 stat 过真实路径），这里直接用。
+            // 之前是「点挑文件就保留原类型」，于是「网址类型下挑本地文件 → 还是网址」，
+            // 保存后打开必然失败 —— 这就是用户说的「功能有点定义不明确」。
+            var picked = r.type || (kind === 'folder' ? 'folder' : kind === 'app' ? 'app' : 'file')
             setForm(Object.assign({}, form, {
               target: r.path,
-              // 挑文件夹就是文件夹类型；挑 exe 就是应用；其余按当时选的类型
-              type: kind === 'folder' ? 'folder' : kind === 'app' ? 'app' : form.type,
+              type: picked,
+              // 标题还空着就顺手填上文件名，省得每次手打
+              title: String(form.title || '').trim() ? form.title : (r.path.split(/[\\/]/).pop() || r.path),
             }))
-            // 记住了下次就能直接在候选里点到。
-            req('learn', {
-              method: 'POST',
-              body: kind === 'app'
-                ? { kind: 'opener', type: 'app', cmd: r.path, label: r.path.split(/[\\/]/).pop().replace(/\.exe$/i, '') }
-                : { kind: 'opener', type: 'file', cmd: r.path, label: r.path.split(/[\\/]/).pop() },
-            }).catch(function () {})
+            // 挑文件的路径本身不是「打开程序」，别记进 opener 桶 ——
+            // 那会让下次的「用 XX 打开」候选里冒出一堆文档。
           })
           .catch(function (e) { setBrowseBusy(false); setErr(e.message) })
       }
 
-      // 打开程序也能自己挑：挑完当「用 XX 打开」用，并记住。
+      // 「用哪个程序打开」也能自己挑：挑完当本条资源的打开方式用，并记住。
+      // 注意和上面 browse('app') 的区别：那个是「这条明细本身是个应用」，
+      // 这个是「这条明细用某个应用打开」。混成一个按钮就是用户说的「定义不明确」。
       function browseOpener() {
         if (browseBusy) return
         setBrowseBusy(true)
@@ -478,7 +521,9 @@ window.__ModuleLoader__.load({
           tags: form.tags,
           pinned: form.pinned,
           icon: icon,
-          nodeId: props.nodeId,
+          // 用选择器里的值，不用 props.nodeId —— 用户可能在弹窗里换了组。
+          // 'ROOT' 要还原成 null（后端约定：null = 最外层）。
+          nodeId: groupKey === 'ROOT' ? null : groupKey,
         }
         if (force) body.force = true
         if (opener) {
@@ -532,14 +577,20 @@ window.__ModuleLoader__.load({
         h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
         // 分组只读显示，不给选。
         //
-        // 为什么不做成下拉：条目归组是「整理目录」这件事本身，靠左侧树拖拽比
-        // 在一个弹窗里选更直观（也才能一次挪一批）。但完全不显示又更糟 ——
-        // 在「开发」分组里点「＋ 添加」，新条目会默默进这一组，用户看不出来，
-        // 回头在「全部资源」里又找得到，就会以为分组随机。
-        h(Field, { label: '放进哪个分组（要换分组请直接拖）' },
+        // 归组：可以直接选，也可以保存后在列表里拖着卡片换组 —— 两条路都留着。
+        // 上一版这里只是只读显示（理由：拖拽更直观），但用户的实际反馈是
+        // 「只想改个归组还得先把卡片拖过去」，条目一多就找不到那张卡了。
+        h(Field, { label: '放进哪个分组（也可以在列表里拖）' },
           h('div', { className: 'rnv-groupnow' },
-            h('span', { className: 'rnv-groupnow-name' }, nodeNameOf(props.state, props.nodeId)),
-            h('span', { className: 'rnv-groupnow-hint' }, '保存后在列表里拖着卡片就能换组'),
+            h('select', {
+              className: 'rnv-groupsel',
+              value: groupKey,
+              onChange: function (e) { setGroupKey(e.target.value) },
+            }, groupOptions().map(function (o) {
+              // 用全角空格缩进：select 的 option 里没法用 CSS padding 表达层级
+              return h('option', { key: o.key, value: o.key }, (o.depth ? '　'.repeat(o.depth) : '') + o.label)
+            })),
+            groupKey === 'ROOT' ? null : h('span', { className: 'rnv-groupnow-hint' }, '也可以在列表里拖动卡片换组'),
           ),
         ),
         h(Field, { label: '图标' }, h(IconPicker, {
@@ -594,9 +645,10 @@ window.__ModuleLoader__.load({
             : h(
                 'span',
                 { style: { display: 'inline-flex', gap: 4 } },
-                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: '打开系统文件对话框挑一个文件' }, '📂 挑文件'),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: '打开系统对话框挑一个文件夹' }, '📁 挑文件夹'),
-                h('button', { className: 'rnv-btn', onClick: browseOpener, title: '挑一个程序当作「用 XX 打开」' }, '🔧 挑程序'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: '打开系统文件对话框挑一个文件，类型自动变成「文件」' }, '📂 挑文件'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: '打开系统对话框挑一个文件夹，类型自动变成「文件夹」' }, '📁 挑文件夹'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, title: '挑一个程序/exe 当作这条明细（类型自动变成「应用」）' }, '🚀 挑应用'),
+                h('button', { className: 'rnv-btn', onClick: browseOpener, title: '挑一个程序来「打开」这条明细（不是把明细本身设成应用）' }, '🔧 挑打开程序'),
               ),
         ),
         candList.list.length
@@ -792,7 +844,12 @@ window.__ModuleLoader__.load({
         var needle = q.trim().toLowerCase()
         var scope = null
         if (selNode === '*') scope = null
-        else if (selNode === null) scope = [null]
+        // 「未分组」= nodeId 为 null 的那批。
+        //
+        // 这里曾经写成 scope = [null]，而下面按 scope[owner] 查表 ——
+        // 数组的 [null] 是 arr['null']，永远 undefined，于是点进「未分组」
+        // 一条也看不见，可左栏明明显示着条数。用对象、键固定成 ROOTKEY。
+        else if (selNode === null) { scope = {}; scope[ROOTKEY] = 1 }
         else {
           // 含子分组：把后代 id 也放进来
           var set = { }
@@ -810,7 +867,7 @@ window.__ModuleLoader__.load({
         return s.items
           .filter(function (it) {
             if (selTypes.length && selTypes.indexOf(it.type) < 0) return false
-            if (scope) { var owner = it.nodeId == null ? null : it.nodeId; if (owner === null ? !scope[null] : !scope[owner]) return false }
+            if (scope && !scope[it.nodeId == null ? ROOTKEY : it.nodeId]) return false
             if (selTags.length) {
               var own = it.tags || []
               var hit = false
@@ -825,21 +882,29 @@ window.__ModuleLoader__.load({
             return true
           })
           .sort(function (a, b) {
-            var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
-            if (pa !== pb) return pb - pa
             if (sortMode === 'recent') {
-              // 置顶永远最前，然后打开次数多的在前，次数相同看最后打开时间。
+              // 「最近打开」：置顶最前，然后打开次数多的在前，次数相同看最后打开时间。
               //
               // 为什么不纯按 lastOpenedAt：今天随手点开的 10 个一次性链接会把
               // 常驻的「项目目录」挤到第二屏去 —— 那正好和这张面板的用途相反。
               // 次数相同才看时间；从没打开过的（0 次）自然沉底，
               // 而且仍然按手动顺序排，第一次切过来不会看到一堆乱序。
+              var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
+              if (pa !== pb) return pb - pa
               var ca = typeof a.openCount === 'number' ? a.openCount : 0
               var cb = typeof b.openCount === 'number' ? b.openCount : 0
               if (ca !== cb) return cb - ca
               var ta = String(a.lastOpenedAt || ''), tb = String(b.lastOpenedAt || '')
               if (ta !== tb) return ta < tb ? 1 : -1
             }
+            // 「手动顺序」就是纯 order，**不把置顶提到前面**。
+            //
+            // 之前这里无条件是 pinned 优先，于是置顶的那几条永远浮在最前：
+            // 用户把它们往下拖，屏幕纹丝不动 —— 反馈是「顺序随机、拖了没用」。
+            // 置顶现在的含义只保留在「最近打开」视图和「只看置顶」筛选里，
+            // 手动视图则完全按你拖出来的位置摆，所见即所得。
+            // 这条必须和下面 sibsByGroup 的排序一致，否则「拖到眼前第二张」
+            // 会被算成另一个下标，落盘后又跳回去 —— 那才是真正的随机感。
             return (a.order || 0) - (b.order || 0)
           })
       }, [s, q, selNode, selTags, selTypes, sortMode])
@@ -879,6 +944,10 @@ window.__ModuleLoader__.load({
       }
 
       // 允许拖的条数下限：一条也要能拖 —— 一条也能被拖到别的分组里去。
+      //
+      // 「最近打开」视图下仍然允许拖，但只能拖进别的分组：那里的上下位置是
+      // 打开次数算出来的，不是用户摆的，允许同组换位会让屏幕和落盘立刻打架。
+      // 同组换位在 dropItemOn 里被拦下并给出提示。
       var canDragItems = visible.length > 0
 
       function openItem(item, openerIndex) {
@@ -1342,6 +1411,15 @@ window.__ModuleLoader__.load({
         var from = ids.indexOf(movingId)
         var to = ids.indexOf(targetId)
         if (from < 0 || to < 0 || from === to) return
+
+        // 「最近打开」视图里同组换位没有意义：上下位置是打开次数算出来的，
+        // 不是用户摆的。硬按位置重排会让屏幕和落盘立刻打架（拖完又跳回去）。
+        // 跨组移动仍然照做（上面已返回），这里只是拒绝同组换位并说明原因。
+        if (sortMode === 'recent') {
+          flash('「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」')
+          return
+        }
+
         ids.splice(from, 1)
         // 抽出自己之后目标的下标会往前挪一格（如果自己原来在它前面）
         var at = from < to ? to - 1 : to

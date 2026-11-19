@@ -20,7 +20,7 @@ import { buildIndex, compareItems, filterItems, findDuplicate, tagStats, ITEM_TY
 import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { candidatesFor } from './host/openers.js'
-import { pickPath } from './host/picker.js'
+import { pickPath, typeFromPicked } from './host/picker.js'
 import { installSelfGuard } from './host/self-guard.js'
 import { createStore, dshHome } from './host/store-file.js'
 
@@ -196,6 +196,14 @@ export default {
           picking = true
           try {
             const r = await pickPath({ platform, kind })
+            // 选完立刻把类型判出来：「选了之后明细就是对应类型」。
+            // 判断要不要 stat 必须在这里做 —— 只有 host 能碰文件系统，
+            // 界面里拿到 path 之后没法知道它是不是目录。
+            if (r && r.status === 'picked' && r.path) {
+              let isDir = false
+              try { isDir = fs.statSync(r.path).isDirectory() } catch { isDir = false }
+              r.type = typeFromPicked(r.path, isDir)
+            }
             return sendJson(res, 200, r)
           } finally {
             picking = false
@@ -433,9 +441,13 @@ export default {
           }
 
           // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
+          //
+          // 这里必须用 compareOrder 而不是 compareItems：index 是「屏幕上第几个」，
+          // 而屏幕上（手动顺序模式）是纯 order 排的。compareItems 会把置顶提到最前，
+          // 于是「拖到眼前第二张上」会算成另一个位置 —— 用户看到的就是「顺序随机跳」。
           const sibs = cur.items
             .filter((it) => (it.nodeId ?? ROOT) === nodeId && it.id !== body.id)
-            .sort(compareItems)
+            .sort(compareOrder)
           const at = Math.min(index, sibs.length)
           const moved = { ...target, nodeId, updatedAt: new Date().toISOString() }
           const ordered = sibs.slice(0, at).concat([moved], sibs.slice(at))
@@ -469,7 +481,19 @@ export default {
             return sendJson(res, 400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
           }
 
-          const rank = new Map(ids.map((id, i) => [id, i]))
+          // 整层收敛：ids 可能只列了一部分（比如前端只提交了筛选后可见的那些，
+          // 或者是旧版本客户端）。只给列出来的写 order 会留下两种坏情况：
+          //   ① 没列出的仍是旧 order，和新的 0..n-1 撞号 → 同号时靠 createdAt/id
+          //      兜底，屏幕上看着像「随机跳」；
+          //   ② order 出现空档，下次 nextOrder 又往上加，越拖越乱。
+          // 所以这里把「没列出的」按现有顺序补在后面，整层统一重写成 0..n-1。
+          const listed = new Set(ids)
+          const rest = cur.items
+            .filter((it) => (it.nodeId ?? ROOT) === nodeId && !listed.has(it.id))
+            .sort(compareItems)
+            .map((it) => it.id)
+          const full = ids.concat(rest)
+          const rank = new Map(full.map((id, i) => [id, i]))
           const now = new Date().toISOString()
           const items = cur.items.map((it) => {
             if (!rank.has(it.id)) return it
@@ -494,7 +518,15 @@ export default {
             return sendJson(res, 400, { error: '这些分组不在目标层：' + unknown.join(', ') })
           }
 
-          const rank = new Map(ids.map((id, i) => [id, i]))
+          // 同 item/reorder：整层收敛，没列出的按现有顺序补在后面，
+          // 避免「只改了子集 → 撞号 / 留空档」导致的随机感。
+          const listed = new Set(ids)
+          const rest = cur.nodes
+            .filter((n) => (n.parentId ?? ROOT) === parentId && !listed.has(n.id))
+            .sort(compareOrder)
+            .map((n) => n.id)
+          const full = ids.concat(rest)
+          const rank = new Map(full.map((id, i) => [id, i]))
           const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes })
           return sendJson(res, 200, state())

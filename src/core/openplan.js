@@ -16,7 +16,15 @@
 
 /** 各种类型在「系统默认」下应该走哪个命令 */
 export function defaultOpenerFor(platform, type) {
-  if (platform === 'darwin') return { file: 'open', args: [] }
+  if (platform === 'darwin') {
+    // mac 上 .app 是**目录**，`open <路径>` 能开（LaunchServices 认），
+    // 但如果目标是要传参数的可执行文件，open 就不合适了。
+    // 这里统一用 open：它是 mac 上唯一「按系统关联打开」的入口，
+    // app 类型给 open 加 -a 反而要求传应用名而不是路径，更容易出错。
+    const base = { file: 'open', args: [] }
+    if (type === 'app') base.preferApp = true
+    return base
+  }
   if (platform === 'win32') {
     if (type === 'url') return { file: 'cmd.exe', args: ['/c', 'start', ''] }
     // rundll32 的 FileProtocolHandler 就是 ShellExecute 的命令行入口：
@@ -93,10 +101,21 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
 
   if (type === 'app') {
     // 应用快捷方式：直接跑它自己，不经过「用什么打开」
-    if (!t.toLowerCase().endsWith('.exe') && platform === 'win32') {
+    //
+    // mac：`.app` 是**目录**包，execFile 一个目录必然 EACCES/ENOENT。
+    // 正确做法是 `open -a <路径>`（-a 既认名字也认路径）。这是 mac 上
+    // 「启动这个 app」唯一可靠的方式，所以这里单独分一支。
+    if (platform === 'darwin') {
+      return { ok: true, file: 'open', args: ['-a', t] }
+    }
+    if (platform === 'win32' && !t.toLowerCase().endsWith('.exe')) {
       // 允许非 exe（.lnk / .bat / 应用名），但这几种只能交给系统关联
       const d = defaultOpenerFor(platform, 'app')
       return { ok: true, file: d.file, args: [...d.args, t] }
+    }
+    if (platform !== 'win32' && platform !== 'darwin') {
+      // Linux：.desktop / AppImage 情况太多，交给 xdg-open 更稳
+      return { ok: true, file: 'xdg-open', args: [t] }
     }
     return { ok: true, file: t, args: [] }
   }

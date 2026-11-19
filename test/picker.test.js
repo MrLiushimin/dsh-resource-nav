@@ -9,7 +9,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { buildPickerScript, classifyPickResult, parsePickedPath } from '../src/host/picker.js'
+import {
+  buildMacPickerScript,
+  buildPickerScript,
+  classifyPickResult,
+  isMacCancel,
+  parsePickedPath,
+  typeFromPicked,
+} from '../src/host/picker.js'
 
 test('parsePickedPath 只认 PICKED: 前缀那一行', () => {
   // PowerShell 启动时会往 stdout 打东西（profile 输出、模块警告），
@@ -94,4 +101,77 @@ test('buildPickerScript：必须 -STA / TopMost / 异常走非 0 退出码', () 
   assert.match(s, /catch \{/)
   assert.match(s, /exit 1/)
   assert.match(s, /PICKED:/)
+  // 中文路径靠 base64 那一行兜底（PowerShell 往管道写 GBK，Node 按 utf8 解会乱码）
+  assert.match(s, /PICKED64:/)
+  assert.match(s, /ToBase64String/)
+})
+
+test('typeFromPicked：选什么就是什么类型，不留「还是上次那个类型」', () => {
+  // 用户说的「选了之后明细就是对应类型」。
+  //
+  // 之前「挑文件」会保留 _form.type，于是在「网址」类型下挑了个本地文件，
+  // 保存后类型还是 url，打开必然失败 —— 这就是「功能定义不明确」。
+  const P = (p, isDir) => typeFromPicked(p, isDir)
+
+  // Windows / mac 上语义是「应用」的
+  assert.equal(P('C:\\Windows\\System32\\notepad.exe', false), 'app')
+  assert.equal(P('D:\\tools\\build.cmd', false), 'app')
+  assert.equal(P('D:\\dev\\run.bat', false), 'app')
+  assert.equal(P('C:\\Users\\me\\Desktop\\快捷方式.lnk', false), 'app')
+  assert.equal(P('/Applications/Visual Studio Code.app', true), 'app', 'mac 的 .app 是目录，但语义是应用')
+  assert.equal(P('/usr/local/bin/tool.sh', false), 'app')
+  assert.equal(P('/home/me/app.AppImage', false), 'app')
+
+  // 文件夹靠 isDir（host 侧 stat 过真实路径）
+  assert.equal(P('D:\\workspace', true), 'folder')
+  assert.equal(P('/Users/me/projects', true), 'folder')
+  // 带点的目录名也必须判成文件夹，不能靠后缀猜
+  assert.equal(P('D:\\a.b\\c.d', true), 'folder')
+
+  // 普通文件
+  assert.equal(P('D:\\docs\\笔记.md', false), 'file')
+  assert.equal(P('/tmp/report.pdf', false), 'file')
+
+  // 网址
+  assert.equal(P('https://example.com', false), 'url')
+  assert.equal(P('file:///D:/x.html', false), 'url')
+
+  // 空值
+  assert.equal(P('', false), null)
+  assert.equal(P(null, true), null)
+  assert.equal(P('   ', false), null)
+})
+
+test('中文路径走 base64 往返一个字节都不差', () => {
+  // PowerShell 在中文 Windows 上往管道写的是 GBK，Node 按 utf8 解就是乱码。
+  // 现在的办法是路径本身走 base64（UTF-8 字节），纯 ASCII 传输。
+  const p = 'D:\\项目资料\\中文目录\\说明书.pdf'
+  const b64 = Buffer.from(p, 'utf8').toString('base64')
+  assert.equal(Buffer.from(b64, 'base64').toString('utf8'), p)
+
+  assert.equal(parsePickedPath('PICKED64:' + b64), p)
+  assert.equal(parsePickedPath('  PICKED64:' + b64 + '  \r\n'), p)
+  // base64 行优先于裸 PICKED（裸的那行可能已经是乱码）
+  assert.equal(parsePickedPath('PICKED:D:\\乱码\nPICKED64:' + b64), p)
+  // 坏掉的 base64 不能把整行吞掉，要退回裸 PICKED
+  assert.equal(parsePickedPath('PICKED64:!!!!\nPICKED:D:\\ok'), 'D:\\ok')
+})
+
+test('mac 上「用户取消」不是失败', () => {
+  // osascript 取消时退出码非 0 且 stderr 带 -128。
+  // 不认出来，用户每次点取消都会看到一句红字。
+  assert.equal(isMacCancel('execution error: User canceled. (-128)'), true)
+  assert.equal(isMacCancel('0:27: execution error: User canceled. (-128)'), true)
+  assert.equal(isMacCancel('something else broke'), false)
+  assert.equal(isMacCancel(''), false)
+})
+
+test('mac 的对话框脚本：三种 kind 用对的动词', () => {
+  assert.ok(buildMacPickerScript('app').includes('choose application'))
+  assert.ok(buildMacPickerScript('folder').includes('choose folder'))
+  assert.ok(buildMacPickerScript('file').includes('choose file'))
+  // 认不出来的 kind 退化成选文件，不能崩
+  assert.ok(buildMacPickerScript('weird').includes('choose file'))
+  // 必须取 POSIX path，否则拿到的是 AppleScript 的 file 引用
+  assert.ok(buildMacPickerScript('file').includes('POSIX path of'))
 })

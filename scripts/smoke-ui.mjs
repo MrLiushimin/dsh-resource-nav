@@ -602,6 +602,14 @@ try {
     check(counts.l4 === '1', '叶子层只显示一个数字：' + JSON.stringify(counts.l4))
 
     // 收尾：把四层删掉（删最外层带 cascade 就全没了）
+    //
+    // 断言写成「删前 - 删后」而不是「删后 === 0」：上一轮如果留了残留，
+    // 绝对数会一直红，但删的动作其实是对的 —— 那是脚本误报，不是插件坏了。
+    const beforeDel = await page.evaluate(async () => {
+      const r = await fetch('resource-nav/state')
+      const j = await r.json()
+      return j.nodes.filter((n) => /冒烟[一二三四]层/.test(n.name)).length
+    })
     await page.evaluate(async (id) => {
       await fetch('resource-nav/node', {
         method: 'POST',
@@ -614,7 +622,7 @@ try {
       const j = await r.json()
       return j.nodes.filter((n) => /冒烟[一二三四]层/.test(n.name)).length
     })
-    check(left === 0, '四层嵌套删干净了（级联删）')
+    check(left === 0 && beforeDel === 4, '四层嵌套一次删干净了（级联删：' + beforeDel + ' → ' + left + '）')
   }
 
   console.log('\n[12] 弹窗里按 Enter 能保存 —— 鼠标用户之外的人也得能用')
@@ -1023,7 +1031,10 @@ try {
   })
   check(pickBtns.some((t) => /挑文件/.test(t)), '有「挑文件」按钮')
   check(pickBtns.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」按钮')
-  check(pickBtns.some((t) => /挑程序/.test(t)), '有「挑程序」按钮')
+  // 「这条明细是个应用」和「这条明细用某个应用打开」是两件事。
+  // 原来合成一个「挑程序」，用户原话就是「功能有点定义不明确」，现在拆成两个。
+  check(pickBtns.some((t) => /挑应用/.test(t)), '有「挑应用」按钮（把明细本身设成应用）')
+  check(pickBtns.some((t) => /挑打开程序/.test(t)), '有「挑打开程序」按钮（用它打开这条明细）')
 
   console.log('\n[18] 一级目录拖进二级之后能拖回一级 —— 用户报的那个死路')
   // 这一条是用户原话的验收：「我一个一级目录，拖到二级之后，就拖不回一级目录了」。
@@ -1296,9 +1307,11 @@ try {
     }, seeded)
   }
 
-  console.log('\n[22] 新增明细：没有选分组的地方，但写明会放进哪一组')
+  console.log('\n[22] 新增明细：分组可以直接选，且默认落在当前点进来的那一组')
   {
-    // 用户原话「新增编辑明细的时候不能选分组」。表单里确实只该有一个「类型」下拉。
+    // 用户先说「不能选分组」，后来又改口「也要支持选择分组」。
+    // 所以现在有两个下拉：类型 + 分组。分组的默认值必须是当前点进来的那一组，
+    // 否则在「开发」里点添加、结果存到最外层，一样是「悄悄跑掉」。
     const g = await page.evaluate(async () => {
       const r = await fetch('resource-nav/node', {
         method: 'POST',
@@ -1324,14 +1337,24 @@ try {
     })
     await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
 
-    const formShape = await page.evaluate(() => ({
-      hasGroupPicker: !!document.querySelector('.rnv-dialog .rnv-groupnow'),
-      groupText: (document.querySelector('.rnv-dialog .rnv-groupnow') || {}).innerText || '',
-      selects: document.querySelectorAll('.rnv-dialog select').length,
-    }))
-    check(formShape.hasGroupPicker, '编辑器里写出了「放进哪个分组」')
-    check(formShape.groupText.includes('冒烟归属组'), '写的是具体分组名，不是「当前分组」', formShape.groupText)
-    check(formShape.selects === 1, '表单里只有一个下拉（类型），没有「选分组」的下拉（实际 ' + formShape.selects + ' 个）')
+    const formShape = await page.evaluate(() => {
+      const sels = Array.from(document.querySelectorAll('.rnv-dialog select'))
+      const groupSel = document.querySelector('.rnv-dialog .rnv-groupsel')
+      return {
+        selects: sels.length,
+        hasGroupSel: !!groupSel,
+        groupValue: groupSel ? groupSel.value : '',
+        groupLabel: groupSel && groupSel.selectedIndex >= 0 ? (groupSel.options[groupSel.selectedIndex] || {}).text || '' : '',
+        optionCount: groupSel ? groupSel.options.length : 0,
+        hasHint: !!document.querySelector('.rnv-dialog .rnv-groupnow-hint'),
+      }
+    })
+    check(formShape.hasGroupSel, '编辑器里有「放进哪个分组」的下拉')
+    check(formShape.selects === 2, '表单里有且只有两个下拉（类型 + 分组），实际 ' + formShape.selects + ' 个')
+    check(formShape.groupValue === g, '默认就选着当前点进来的那一组，不用再点一次')
+    check(formShape.groupLabel.includes('冒烟归属组'), '下拉里能看到那个分组的名字', formShape.groupLabel)
+    check(formShape.optionCount >= 2, '下拉里还有「最外层」等其它去处（能换组），实际 ' + formShape.optionCount + ' 项')
+    check(formShape.hasHint, '旁边还有一句提示：也能在列表里拖卡片换组')
 
     // 关掉对话框，别留下半截状态
     await page.evaluate(() => {
@@ -1349,7 +1372,55 @@ try {
     }, g)
   }
 
-  console.log('\n[23] 清掉冒烟数据 —— 不留脏数据')
+  console.log('\n[23] 「未分组」有计数就要能点进去看见明细')
+  {
+    // 用户原话：「未分组里面有条数，但是好像点到未分组看不到明细」。
+    // 根因是筛选时用数组当查表（scope = [null]），scope[null] 恒为 undefined。
+    const made = await page.evaluate(async () => {
+      const r = await fetch('resource-nav/item', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'url', target: 'https://loose-smoke.example', title: '冒烟未分组条目' }),
+      })
+      return (await r.json()).createdId
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    // 先看左栏那个数字，再点进去看列表
+    const counted = await page.evaluate(() => {
+      const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.innerText || '').includes('未分组'))
+      return row ? (row.innerText || '').replace(/\s+/g, ' ').trim() : ''
+    })
+    check(/\d/.test(counted), '左栏「未分组」那行有计数：' + JSON.stringify(counted))
+
+    await page.evaluate(() => {
+      const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.innerText || '').includes('未分组'))
+      if (row) row.click()
+    })
+    await page.waitForTimeout(700)
+
+    const inside = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('.rnv-card, .rnv-row'))
+      const all = cards.map((c) => (c.innerText || '').replace(/\s+/g, ' ').trim())
+      // 新条目 order 最大，会排在最后 —— 只取前几张就会漏掉它。
+      return { n: cards.length, titles: all.slice(0, 6), hit: all.some((t) => t.includes('冒烟未分组条目')) }
+    })
+    check(inside.n > 0, '点进「未分组」看得见明细（不是空白），实际 ' + inside.n + ' 张')
+    check(inside.hit, '刚建的那条就在里面', JSON.stringify(inside.titles))
+
+    await page.evaluate(async (id) => {
+      await fetch('resource-nav/item', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, delete: true }),
+      })
+    }, made)
+  }
+
+  console.log('\n[24] 清掉冒烟数据 —— 不留脏数据')
   const cleaned = await page.evaluate(async () => {
     const r = await fetch('resource-nav/state')
     const s = await r.json()
@@ -1365,7 +1436,7 @@ try {
   })
   check(cleaned > 0, '删掉了 ' + cleaned + ' 条冒烟数据')
 
-  console.log('\n[24] 没有前端报错')
+  console.log('\n[25] 没有前端报错')
   // 过滤掉与本插件无关的噪音。两类：
   //  · favicon / net::ERR_ / Failed to load resource —— 浏览器自身的资源提示
   //  · Session reference ... is released —— DSH shell 在 page.reload() 时会报

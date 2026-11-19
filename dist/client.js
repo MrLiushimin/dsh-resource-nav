@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
     var TYPE_MAP = {}
     TYPES.forEach(function (t) { TYPE_MAP[t.v] = t })
 
+    var ROOTKEY = '__root__'
+
     function glyphOf(t) { return (TYPE_MAP[t] || {}).glyph || '•' }
     function labelOf(t) { return (TYPE_MAP[t] || {}).label || t }
 
@@ -162,8 +164,8 @@ window.__ModuleLoader__.load({
       '.rnv-dup-actions{display:flex;gap:6px;flex-wrap:wrap}',
 
       '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
-      '.rnv-groupnow-name{font-weight:600}',
-      '.rnv-groupnow-hint{font-size:10px;opacity:.55}',
+      '.rnv-groupsel{flex:1;min-width:0;padding:3px 4px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px}',
+      '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -353,7 +355,35 @@ window.__ModuleLoader__.load({
       var iconUse = useState(init.icon || '')
       var icon = iconUse[0]
       var setIcon = iconUse[1]
+
+      var groupUse = useState(isNew ? (props.nodeId == null ? 'ROOT' : String(props.nodeId)) : (init.nodeId == null ? 'ROOT' : String(init.nodeId)))
+      var groupKey = groupUse[0]
+      var setGroupKey = groupUse[1]
       var recentIcons = (props.state && props.state.settings && props.state.settings.learned && props.state.settings.learned.icons) || []
+
+      function groupOptions() {
+        var nodes = (props.state && props.state.nodes) || []
+        var rows = [{ key: 'ROOT', label: '（最外层）', depth: 0 }]
+        var kids = {}
+        for (var i = 0; i < nodes.length; i += 1) {
+          var p = nodes[i].parentId == null ? 'ROOT' : String(nodes[i].parentId)
+          if (!kids[p]) kids[p] = []
+          kids[p].push(nodes[i])
+        }
+        for (var g in kids) kids[g].sort(function (a, b) { return (a.order || 0) - (b.order || 0) })
+        var guard = 0
+        ;(function walk(parentKey, depth) {
+          var list = kids[parentKey] || []
+          for (var j = 0; j < list.length; j += 1) {
+            if (guard > 500) return
+            guard += 1
+            var n = list[j]
+            rows.push({ key: String(n.id), label: (n.icon ? n.icon + ' ' : '') + n.name, depth: depth + 1 })
+            walk(String(n.id), depth + 1)
+          }
+        })('ROOT', 0)
+        return rows
+      }
 
       function loadApps() {
         setApps({ loading: true, list: [] })
@@ -381,18 +411,15 @@ window.__ModuleLoader__.load({
             if (r.status === 'cancelled') return
             if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
             setErr('')
+
+            var picked = r.type || (kind === 'folder' ? 'folder' : kind === 'app' ? 'app' : 'file')
             setForm(Object.assign({}, form, {
               target: r.path,
+              type: picked,
 
-              type: kind === 'folder' ? 'folder' : kind === 'app' ? 'app' : form.type,
+              title: String(form.title || '').trim() ? form.title : (r.path.split(/[\\/]/).pop() || r.path),
             }))
 
-            req('learn', {
-              method: 'POST',
-              body: kind === 'app'
-                ? { kind: 'opener', type: 'app', cmd: r.path, label: r.path.split(/[\\/]/).pop().replace(/\.exe$/i, '') }
-                : { kind: 'opener', type: 'file', cmd: r.path, label: r.path.split(/[\\/]/).pop() },
-            }).catch(function () {})
           })
           .catch(function (e) { setBrowseBusy(false); setErr(e.message) })
       }
@@ -437,7 +464,8 @@ window.__ModuleLoader__.load({
           tags: form.tags,
           pinned: form.pinned,
           icon: icon,
-          nodeId: props.nodeId,
+
+          nodeId: groupKey === 'ROOT' ? null : groupKey,
         }
         if (force) body.force = true
         if (opener) {
@@ -485,10 +513,17 @@ window.__ModuleLoader__.load({
         ),
         h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
 
-        h(Field, { label: '放进哪个分组（要换分组请直接拖）' },
+        h(Field, { label: '放进哪个分组（也可以在列表里拖）' },
           h('div', { className: 'rnv-groupnow' },
-            h('span', { className: 'rnv-groupnow-name' }, nodeNameOf(props.state, props.nodeId)),
-            h('span', { className: 'rnv-groupnow-hint' }, '保存后在列表里拖着卡片就能换组'),
+            h('select', {
+              className: 'rnv-groupsel',
+              value: groupKey,
+              onChange: function (e) { setGroupKey(e.target.value) },
+            }, groupOptions().map(function (o) {
+
+              return h('option', { key: o.key, value: o.key }, (o.depth ? '　'.repeat(o.depth) : '') + o.label)
+            })),
+            groupKey === 'ROOT' ? null : h('span', { className: 'rnv-groupnow-hint' }, '也可以在列表里拖动卡片换组'),
           ),
         ),
         h(Field, { label: '图标' }, h(IconPicker, {
@@ -541,9 +576,10 @@ window.__ModuleLoader__.load({
             : h(
                 'span',
                 { style: { display: 'inline-flex', gap: 4 } },
-                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: '打开系统文件对话框挑一个文件' }, '📂 挑文件'),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: '打开系统对话框挑一个文件夹' }, '📁 挑文件夹'),
-                h('button', { className: 'rnv-btn', onClick: browseOpener, title: '挑一个程序当作「用 XX 打开」' }, '🔧 挑程序'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: '打开系统文件对话框挑一个文件，类型自动变成「文件」' }, '📂 挑文件'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: '打开系统对话框挑一个文件夹，类型自动变成「文件夹」' }, '📁 挑文件夹'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, title: '挑一个程序/exe 当作这条明细（类型自动变成「应用」）' }, '🚀 挑应用'),
+                h('button', { className: 'rnv-btn', onClick: browseOpener, title: '挑一个程序来「打开」这条明细（不是把明细本身设成应用）' }, '🔧 挑打开程序'),
               ),
         ),
         candList.list.length
@@ -729,7 +765,8 @@ window.__ModuleLoader__.load({
         var needle = q.trim().toLowerCase()
         var scope = null
         if (selNode === '*') scope = null
-        else if (selNode === null) scope = [null]
+
+        else if (selNode === null) { scope = {}; scope[ROOTKEY] = 1 }
         else {
 
           var set = { }
@@ -747,7 +784,7 @@ window.__ModuleLoader__.load({
         return s.items
           .filter(function (it) {
             if (selTypes.length && selTypes.indexOf(it.type) < 0) return false
-            if (scope) { var owner = it.nodeId == null ? null : it.nodeId; if (owner === null ? !scope[null] : !scope[owner]) return false }
+            if (scope && !scope[it.nodeId == null ? ROOTKEY : it.nodeId]) return false
             if (selTags.length) {
               var own = it.tags || []
               var hit = false
@@ -762,16 +799,17 @@ window.__ModuleLoader__.load({
             return true
           })
           .sort(function (a, b) {
-            var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
-            if (pa !== pb) return pb - pa
             if (sortMode === 'recent') {
 
+              var pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0
+              if (pa !== pb) return pb - pa
               var ca = typeof a.openCount === 'number' ? a.openCount : 0
               var cb = typeof b.openCount === 'number' ? b.openCount : 0
               if (ca !== cb) return cb - ca
               var ta = String(a.lastOpenedAt || ''), tb = String(b.lastOpenedAt || '')
               if (ta !== tb) return ta < tb ? 1 : -1
             }
+
             return (a.order || 0) - (b.order || 0)
           })
       }, [s, q, selNode, selTags, selTypes, sortMode])
@@ -1196,6 +1234,12 @@ window.__ModuleLoader__.load({
         var from = ids.indexOf(movingId)
         var to = ids.indexOf(targetId)
         if (from < 0 || to < 0 || from === to) return
+
+        if (sortMode === 'recent') {
+          flash('「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」')
+          return
+        }
+
         ids.splice(from, 1)
 
         var at = from < to ? to - 1 : to

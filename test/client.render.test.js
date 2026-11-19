@@ -101,6 +101,48 @@ test('空库时左栏有「全部资源」「未分组」两个伪节点', async
   view.unmount()
 })
 
+test('点「未分组」要真的看得见那些没归组的条目（左栏有计数就得能点进去）', async () => {
+  // 用户报的原话：「未分组里面有条数，但是好像点到未分组看不到明细」。
+  //
+  // 真 bug：筛选时写了 scope = [null]，而下面按 scope[owner] 查表 ——
+  // 数组的 [null] 是 arr['null']，永远 undefined，所以每条都被判成「不在范围内」。
+  // 左栏数字是对的（另算的一条路），点进去却空白。
+  const { Panel, host } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '某个组' } })
+  const nodeId = g.json.nodes[0].id
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://loose.com', title: '没归组的' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://in.com', title: '组里的', nodeId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const cardTitles = () =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-card') >= 0
+    }).map((n) => MR.textOf(n))
+
+  assert.equal(cardTitles().length, 2, '「全部资源」下两条都看得见')
+
+  // 点左栏「未分组」
+  const looseRow = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('未分组')
+  })[0]
+  assert.ok(looseRow, '左栏要有「未分组」这一行')
+  MR.fire(looseRow, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = cardTitles()
+  assert.equal(after.length, 1, '未分组里应该只有那条没归组的')
+  assert.ok(after[0].includes('没归组的'), '而且要是对的那条，不是空列表')
+  view.unmount()
+})
+
 test('点「＋ 添加」弹出编辑器，且表单字段齐全', async () => {
   const { Panel } = await boot()
   const view = render(Panel)
@@ -302,7 +344,7 @@ test('右键菜单分区：打开 / 用其它程序打开（子菜单）/ 置顶
   view.unmount()
 })
 
-test('置顶：菜单里点一下，卡片带上置顶标记并排到最前', async () => {
+test('置顶：菜单里点一下，卡片带上标记，但手动顺序里不改变位置', async () => {
   const { Panel, host } = await boot()
   await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://first.com', title: '第一' } })
   await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://second.com', title: '第二' } })
@@ -329,8 +371,13 @@ test('置顶：菜单里点一下，卡片带上置顶标记并排到最前', as
   await settle()
 
   const after = MR.byClass(view.tree, 'rnv-card')
-  assert.equal(after[0].props['data-pinned'], '1', '置顶的排到第一个且带标记')
-  assert.ok(MR.textOf(after[0]).includes('第二'))
+  // 位置不变：手动顺序就是用户拖出来的顺序，置顶不该偷偷把卡片搬到最前。
+  // 早期这里是无条件 pinned 优先，于是置顶那几条永远浮在最前 ——
+  // 用户把它们往下拖，屏幕纹丝不动，反馈就是「顺序随机、拖了没用」。
+  assert.equal(after[0].props['data-pinned'], '0', '置顶的没有跑到最前')
+  assert.ok(MR.textOf(after[0]).includes('第一'), '第一张仍然是第一张')
+  assert.equal(after[1].props['data-pinned'], '1', '置顶标记打在它自己身上')
+  assert.ok(MR.textOf(after[1]).includes('第二'))
   view.unmount()
 })
 
@@ -1527,8 +1574,94 @@ test('挑文件按钮在（但测试里不真弹对话框 —— 那要真人点
   const labels = MR.findAll(mask, (n) => n.type === 'button').map((b) => MR.textOf(b))
   assert.ok(labels.some((t) => /挑文件/.test(t)), '有「挑文件」')
   assert.ok(labels.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」')
-  assert.ok(labels.some((t) => /挑程序/.test(t)), '有「挑程序」')
+  // 「这条明细是个应用」和「这条明细用某个应用打开」是两件事，必须分成两个按钮 ——
+  // 用户原话「功能有点定义不明确」，根因就是原来这两个合成一个「挑程序」。
+  assert.ok(labels.some((t) => /挑应用/.test(t)), '有「挑应用」（把明细本身设成应用）')
+  assert.ok(labels.some((t) => /挑打开程序/.test(t)), '有「挑打开程序」（用某个程序打开它）')
   view.unmount()
+})
+
+test('挑到文件后类型自动跟着变（不再「选了还是上次那个类型」）', async () => {
+  // 用户原话：「功能有点定义不明确，应该是选了之后明细就是对应类型吧」。
+  //
+  // 旧实现只按按钮改类型：点「挑文件」时保留原类型，于是在「网址」类型下
+  // 挑了个本地 pdf，保存后类型还是 url，打开必然失败。
+  // 现在类型由 host 判（它 stat 过真实路径）并在响应里带回来，界面直接用。
+  const { Panel, host } = await boot()
+  // 打桩 pick 路由：模拟用户在「选文件」对话框里挑了一个本地 pdf
+  const realCall = host.call.bind(host)
+  host.call = async (route, req) => {
+    if (route === 'pick') {
+      return { status: 200, json: { status: 'picked', path: 'D:\\文档\\说明书.pdf', type: 'file' } }
+    }
+    return realCall(route, req)
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 默认类型是「网址」，此时去挑文件
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const typeSel = MR.byTag(dialog, 'select')[0]
+  assert.equal(typeSel.props.value, 'url', '一开始是网址')
+
+  MR.fire(MR.byText(view.tree, '📂 挑文件')[0], 'click')
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const sel2 = MR.byTag(after, 'select')[0]
+  assert.equal(sel2.props.value, 'file', '挑完文件，类型要变成「文件」')
+
+  // 目标路径也跟着填好，标题顺手填上文件名
+  const inputs = MR.byTag(after, 'input')
+  const targetInput = inputs.find((i) => i.props.value === 'D:\\文档\\说明书.pdf')
+  assert.ok(targetInput, '目标要填成挑到的路径')
+  assert.ok(MR.textOf(after).includes('说明书.pdf') || inputs.some((i) => String(i.props.value).includes('说明书.pdf')),
+    '标题顺手填上文件名')
+  view.unmount()
+})
+
+test('挑到文件夹后类型变成「文件夹」，挑到 exe 变成「应用」', async () => {
+  const { Panel, host } = await boot()
+  const cases = [
+    { kind: 'folder', path: 'D:\\workspace', type: 'folder', btn: '📁 挑文件夹', expect: 'folder' },
+    { kind: 'app', path: 'C:\\Windows\\System32\\notepad.exe', type: 'app', btn: '🚀 挑应用', expect: 'app' },
+  ]
+  for (const c of cases) {
+    let want = c
+    const realCall = host.call.bind(host)
+    host.call = async (route, req) => {
+      if (route === 'pick') return { status: 200, json: { status: 'picked', path: want.path, type: want.type } }
+      return realCall(route, req)
+    }
+    const view = render(Panel)
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, c.btn)[0], 'click')
+    await settle()
+    await settle()
+    view.rerender()
+    await settle()
+    const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+    assert.equal(MR.byTag(dialog, 'select')[0].props.value, c.expect, c.btn + ' 之后类型要是 ' + c.expect)
+    view.unmount()
+    host.call = realCall
+  }
 })
 
 test('标签也能点已用过的：不用背拼写，和图标/打开程序是同一套思路', async () => {
@@ -1797,16 +1930,18 @@ test('混了多个分组的「全部资源」里，明细也能拖，而且落�
  * 但得把「会进哪一组」显式写出来，否则在某个分组里点「＋ 添加」
  * 新条目会默默归到那一组，用户看不出来还以为分组是随机的。
  */
-test('新增明细：没有分组选择器，但会写明将放进哪个分组', async () => {
+test('新增明细：分组可以直接选，默认落在当前点进来的那一组', async () => {
   const { Panel, host } = await boot()
   const g = await host.call('node', { method: 'POST', body: { name: '开发' } })
   const nodeId = g.json.nodes[0].id
+  const g2 = await host.call('node', { method: 'POST', body: { name: '资料' } })
+  const nodeId2 = g2.json.nodes[1].id
   const view = render(Panel)
   await settle()
   view.rerender()
   await settle()
 
-  // 点左栏「开发」分组，再点「＋ 添加」：新条目会进这一组
+  // 点左栏「开发」分组，再点「＋ 添加」：默认进这一组
   const row = MR.findAll(view.tree, (n) => {
     const c = n.props && n.props.className
     return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('开发')
@@ -1824,12 +1959,33 @@ test('新增明细：没有分组选择器，但会写明将放进哪个分组',
 
   const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
   assert.ok(dialog, '要弹出编辑器')
-  const now = MR.byClass(view.tree, 'rnv-groupnow')[0]
-  assert.ok(now, '要显示「放进哪个分组」那一行')
-  assert.ok(MR.textOf(now).includes('开发'), '要写出具体是哪个分组，不能只说「当前分组」')
 
-  // 关键：不能有 select 形式的「选分组」
+  // 分组选择器：默认值是「在哪一组添加就进哪一组」
   const selects = MR.findAll(dialog, (n) => n.type === 'select')
-  assert.equal(selects.length, 1, '表单里只该有「类型」这一个下拉，不能多出个选分组的')
+  assert.equal(selects.length, 2, '表单里有两个下拉：类型 + 分组')
+  const groupSel = selects[1]
+  assert.equal(groupSel.props.value, nodeId, '默认应该是点进来的那个分组')
+  // 选项里要有「最外层」和两个真实分组
+  const opts = MR.findAll(groupSel, (n) => n.type === 'option')
+  assert.equal(opts.length, 3, '「最外层」+ 开发 + 资料')
+  assert.equal(opts[0].props.value, 'ROOT', '第一个选项是最外层')
+
+  // 选另一个分组，保存后条目应该真的落在那儿
+  MR.fire(groupSel, 'change', { value: nodeId2 })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const targetInput = MR.findAll(dialog, (n) => n.type === 'input')[0]
+  MR.typeInto(targetInput, 'https://moved.com')
+  await settle()
+  MR.fire(MR.byText(view.tree, '保存')[0], 'click')
+  await settle()
+  await settle()
+
+  const state = (await host.call('state')).json
+  const created = state.items.find((it) => it.target === 'https://moved.com')
+  assert.ok(created, '条目要存下来')
+  assert.equal(created.nodeId, nodeId2, '要进用户选的那个分组，不是点进来时的那个')
   view.unmount()
 })

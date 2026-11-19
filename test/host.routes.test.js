@@ -413,8 +413,94 @@ test('拖拽排序：空 ids 直接拒绝，别把整层顺序清空', async () 
   assert.equal(raw.items.length, 1)
 })
 
-test('分组拖拽排序：同层重排，跨层 id 被拒', async () => {
+test('拖拽排序：只提交一部分 id 时，整层也要收敛成 0..n-1（不留空档、不撞号）', async () => {
+  // 这条是「顺序随机跳」的根因回归。
+  //
+  // 旧实现只给 ids 里列出的条目重写 order，没列出的保持原 order。
+  // 于是「屏幕上看得到的 3 条」和「没在 ids 里的 2 条」会撞号，
+  // 同号时排序回落到 createdAt / id —— 用户看到的就是顺序随机。
   const { call } = await fresh()
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'a' } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'b' } })).json.createdId
+  const c = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://c.com', title: 'c' } })).json.createdId
+  const d = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://d.com', title: 'd' } })).json.createdId
+
+  // 只提交 c、a 两条（模拟「筛选后只看到一部分」的旧客户端行为）
+  const r = await call('item/reorder', { method: 'POST', body: { nodeId: null, ids: [c, a] } })
+  assert.equal(r.status, 200)
+  const byId = new Map(r.json.items.map((x) => [x.id, x]))
+
+  // c 第一、a 第二；没提交的 b、d 按原顺序补在后面
+  assert.equal(byId.get(c).order, 0)
+  assert.equal(byId.get(a).order, 1)
+  assert.equal(byId.get(b).order, 2)
+  assert.equal(byId.get(d).order, 3)
+
+  // 关键：order 必须是连续的 0..3，不能留空档也不能撞号
+  const orders = [a, b, c, d].map((id) => byId.get(id).order).sort((x, y) => x - y)
+  assert.deepEqual(orders, [0, 1, 2, 3], '整层 order 必须收敛成连续整数')
+})
+
+test('拖拽排序：详情里删过条目之后留下空档，下一次排序把它补平', async () => {
+  // 删除不重排 order，所以库里会有 0,2,5 这种空档。再拖一次必须补成 0,1,2，
+  // 否则 nextOrder 一路 max+1 往上加，几千次之后 order 就不再是密集整数。
+  const { call } = await fresh()
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com' } })).json.createdId
+  // 手动把 order 弄成有空档的样子（模拟历史数据）
+  const st = (await call('state')).json
+  const items = st.items.map((it, i) => ({ ...it, order: i * 3 + (it.id === a ? 5 : 0) }))
+  await call('item', { method: 'POST', body: { id: a, order: 7 } })
+  await call('item', { method: 'POST', body: { id: b, order: 9 } })
+
+  const r = await call('item/reorder', { method: 'POST', body: { nodeId: null, ids: [b, a] } })
+  assert.equal(r.status, 200)
+  const byId = new Map(r.json.items.map((x) => [x.id, x]))
+  assert.equal(byId.get(b).order, 0)
+  assert.equal(byId.get(a).order, 1)
+})
+
+test('跨组移动条目：插入位置按纯 order 算，不被置顶带偏', async () => {
+  // node/move 与 item/move 的 index 语义是「屏幕上第几个」。界面上手动顺序
+  // 是纯 order 排的，所以这里也必须按纯 order 找位置。
+  //
+  // 旧实现用 compareItems（置顶优先）算 sibs，于是置顶那条会被当成「第 0 个」，
+  // index=1 实际插到了别人后面 —— 用户拖到眼前第二张上，顺序却随机跳。
+  const { call } = await fresh()
+  const n1 = (await call('node', { method: 'POST', body: { name: '目标组' } })).json.createdId
+  // 目标组里放三条：a、b（b 置顶但 order 更大）、c
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'a', nodeId: n1 } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'b', nodeId: n1 } })).json.createdId
+  const c = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://c.com', title: 'c', nodeId: n1 } })).json.createdId
+  const moving = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://m.com', title: 'm' } })).json.createdId
+
+  // b 置顶。屏幕上（手动顺序）仍然是 a、b、c —— 纯 order。
+  await call('item', { method: 'POST', body: { id: b, pinned: true } })
+
+  // 插到第 1 位。纯 order 视角：sibs = [a, b, c]，at=1 → 结果 [a, moving, b, c]。
+  // 若用 compareItems，sibs = [b(置顶), a, c]，at=1 → 结果 [b, moving, a, c] —— 明显不同。
+  const r = await call('item/move', { method: 'POST', body: { id: moving, nodeId: n1, index: 1 } })
+  assert.equal(r.status, 200)
+  const inGroup = r.json.items.filter((it) => it.nodeId === n1).sort((x, y) => x.order - y.order)
+  assert.deepEqual(inGroup.map((it) => it.id), [a, moving, b, c], '要按纯 order 算位置，不看置顶')
+})
+
+test('分组拖拽排序：只提交一部分 id 时，整层也要收敛（不留空档）', async () => {
+  const { call } = await fresh()
+  const n1 = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  const n2 = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
+  const n3 = (await call('node', { method: 'POST', body: { name: '丙' } })).json.createdId
+
+  // 只提交 n3、n1 两条，n2 不提交
+  const r = await call('node/reorder', { method: 'POST', body: { parentId: null, ids: [n3, n1] } })
+  assert.equal(r.status, 200)
+  const byId = new Map(r.json.nodes.map((x) => [x.id, x]))
+  assert.equal(byId.get(n3).order, 0)
+  assert.equal(byId.get(n1).order, 1)
+  assert.equal(byId.get(n2).order, 2, '没提交的分组补在后面，不能留着旧 order 撞号')
+})
+
+test('分组拖拽排序：同层重排，跨层 id 被拒', async () => {  const { call } = await fresh()
   const n1 = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
   const n2 = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
   const kid = (await call('node', { method: 'POST', body: { name: '乙的子', parentId: n2 } })).json.createdId
