@@ -1742,7 +1742,8 @@ window.__ModuleLoader__.load({
             if (!moving || moving === n.id) { setDrag(null); return }
             suppressClickUntil.current = Date.now() + 400
             var kind = drag.kind
-            var zone = kind === 'item' ? 'into' : (drag.zone || 'into')
+
+            var zone = kind === 'item' ? 'into' : zoneOf(e)
             setDrag(null)
             if (kind === 'item') { moveItemInto(moving, n.id); return }
             if (zone === 'into') { moveNodeInto(moving, n.id); return }
@@ -1828,7 +1829,8 @@ window.__ModuleLoader__.load({
             e.preventDefault()
             e.stopPropagation()
             var moving = drag && drag.kind === kind ? drag.id : null
-            var zone = (drag && drag.zone) || 'before'
+
+            var zone = zoneOf(e)
             setDrag(null)
             if (!moving || moving === id) return
             suppressClickUntil.current = Date.now() + 400

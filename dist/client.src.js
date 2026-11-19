@@ -1945,7 +1945,14 @@ window.__ModuleLoader__.load({
             if (!moving || moving === n.id) { setDrag(null); return }
             suppressClickUntil.current = Date.now() + 400
             var kind = drag.kind
-            var zone = kind === 'item' ? 'into' : (drag.zone || 'into')
+            // 落点**用 drop 事件自己算**，不读 dragover 时写进 state 的 drag.zone。
+            //
+            // 为什么：dragover 里 setDrag({zone}) 要等一次重渲才生效，而 React 不保证
+            // 在 drop 之前渲染完。读旧闭包会拿到 undefined，一路退化到 'into'（放进去）——
+            // 表现就是「明明拖到上边缘想换位置，结果变成塞进这个分组」。
+            // 集合宿主里重渲更慢，这个时序问题尤其明显（同一个动作时对时错）。
+            // drop 事件的 clientY 和 currentTarget 都在手上，现算既准确又不依赖渲染时序。
+            var zone = kind === 'item' ? 'into' : zoneOf(e)
             setDrag(null)
             if (kind === 'item') { moveItemInto(moving, n.id); return }
             if (zone === 'into') { moveNodeInto(moving, n.id); return }
@@ -2058,7 +2065,8 @@ window.__ModuleLoader__.load({
             e.preventDefault()
             e.stopPropagation()
             var moving = drag && drag.kind === kind ? drag.id : null
-            var zone = (drag && drag.zone) || 'before'
+            // 和 nodeDropProps 同理：落点现算，不读 dragover 写进 state 的那个 zone。
+            var zone = zoneOf(e)
             setDrag(null)
             if (!moving || moving === id) return
             suppressClickUntil.current = Date.now() + 400

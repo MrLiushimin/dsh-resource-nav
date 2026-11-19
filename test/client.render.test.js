@@ -1225,6 +1225,45 @@ test('分组拖到另一行的上下边缘 = 同层换位置（和落中间放�
   view.unmount()
 })
 
+test('不先 dragover 直接 drop 到上边缘，也要按边缘算（不能退化成「放进去」）', async () => {
+  // 真机上的时序：dragover 里 setDrag({zone}) 要等一次重渲才生效，
+  // 而 React 不保证在 drop 之前渲染完（集合宿主里更慢）。若 drop 时读
+  // 「dragover 写进 state 的 zone」，就会拿到 undefined，一路退化到 'into'。
+  // 用户看到的是「拖到上边缘想换位置，结果塞进了这个分组」，且时对时错。
+  // 所以 drop 必须用事件自己现算落点 —— 这条测试不给 dragover 也能判对。
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('node', { method: 'POST', body: { name: '甲组' } })
+  await host.call('node', { method: 'POST', body: { name: '乙组' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData: () => '' }
+  MR.fire(rowOf('甲组'), 'dragstart', { dataTransfer: dt })
+  await settle()
+
+  // 只发 drop，不发 dragover
+  MR.fire(rowOf('乙组'), 'drop', {
+    dataTransfer: dt,
+    clientY: 102,
+    rect: { top: 100, height: 24 },
+  })
+  await settle()
+
+  const reordered = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/reorder')
+  const moved = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/move')
+  assert.equal(reordered.length, 1, '上边缘 = 同层排序，不该因为没 dragover 就变成移动/塞进去')
+  assert.equal(moved.length, 0, '没 dragover 也不能退化到 node/move')
+  view.unmount()
+})
+
 test('条目拖到分组上 = 移进那个分组（而不是把条目当成分组去移动）', async () => {
   const { Panel, host, fetchStub } = await boot()
   const g = await host.call('node', { method: 'POST', body: { name: '收纳组' } })
