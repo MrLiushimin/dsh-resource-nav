@@ -113,6 +113,8 @@ window.__ModuleLoader__.load({
       '.rnv-card-top{display:flex;align-items:center;gap:5px}',
       '.rnv-card-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}',
       '.rnv-card-target{font-size:11px;color:var(--dsw-alias-label-tertiary,#999);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-tagpick{display:flex;flex-wrap:wrap;gap:3px;align-items:center;margin-top:4px}',
+      '.rnv-tagpick-h{font-size:10px;opacity:.55}',
       '.rnv-card-tags{display:flex;gap:3px;flex-wrap:wrap;margin-top:auto}',
       '.rnv-card-tag{font-size:10px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));color:var(--dsw-alias-label-secondary,#666)}',
       '.rnv-list{display:flex;flex-direction:column;gap:2px}',
@@ -469,7 +471,27 @@ window.__ModuleLoader__.load({
               }),
             )
           : null,
-        h(Field, { label: '标签（逗号分隔）' }, h('input', { value: form.tags, placeholder: '开发, 参考', onChange: function (e) { upd('tags', e.target.value) } })),
+        // 标签：能直接打（逗号分隔），也能从「库里已经用过的」里点一下加进来。
+        // 和图标/打开程序同一套思路 —— 用户自己的东西应该能点，不该背拼写。
+        h(Field, { label: '标签（逗号分隔，也可以点下面已用过的）' },
+          h('input', { value: form.tags, placeholder: '开发, 参考', onChange: function (e) { upd('tags', e.target.value) } }),
+          (function () {
+            var used = ((props.state && props.state.tags) || []).map(function (t) { return t.tag })
+            var mine = String(form.tags || '').split(',').map(function (x) { return x.trim() }).filter(Boolean)
+            var rest = used.filter(function (t) { return mine.indexOf(t) < 0 })
+            if (!rest.length) return null
+            return h('div', { className: 'rnv-tagpick' },
+              h('span', { className: 'rnv-tagpick-h' }, '库里用过的：'),
+              rest.slice(0, 20).map(function (t) {
+                return h('button', {
+                  key: t, className: 'rnv-chip', 'data-kind': 'tag',
+                  title: '点一下加进这条资源的标签',
+                  onClick: function () { upd('tags', mine.concat([t]).join(', ')) },
+                }, '#' + t)
+              }),
+            )
+          })(),
+        ),
         h(Field, { label: '备注' }, h('textarea', { value: form.note, onChange: function (e) { upd('note', e.target.value) } })),
         h(
           'div',

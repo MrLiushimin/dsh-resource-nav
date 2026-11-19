@@ -1382,3 +1382,43 @@ test('挑文件按钮在（但测试里不真弹对话框 —— 那要真人点
   assert.ok(labels.some((t) => /挑程序/.test(t)), '有「挑程序」')
   view.unmount()
 })
+
+test('标签也能点已用过的：不用背拼写，和图标/打开程序是同一套思路', async () => {
+  const { Panel, host } = await boot()
+  // 先造两条带标签的，让库里「已用过」有东西
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: '甲', tags: ['开发', '参考'] } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: '乙', tags: ['工作区'] } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 打开「添加」对话框
+  const addBtn = MR.byText(view.tree, '＋ 添加')[0]
+  assert.ok(addBtn, '找不到「＋ 添加」按钮')
+  MR.fire(addBtn, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  const chips = MR.byClass(view.tree, 'rnv-tagpick')[0]
+  assert.ok(chips, '编辑对话框里该有「库里用过的」标签区')
+  const labels = MR.textOf(chips)
+  assert.ok(/开发/.test(labels) && /参考/.test(labels) && /工作区/.test(labels), '三个已用过的标签都要列出来，实际：' + labels)
+
+  // 点「开发」一下，标签框里就该多一个
+  const devChip = MR.byText(chips, '#开发')[0]
+  assert.ok(devChip, '找不到「#开发」这个可点的标签')
+  MR.fire(devChip, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 点过的从候选里消失（已经在用的不用再列一遍）
+  const chips2 = MR.byClass(view.tree, 'rnv-tagpick')[0]
+  const labels2 = chips2 ? MR.textOf(chips2) : ''
+  assert.ok(!/#开发/.test(labels2), '已经加进来的标签不该还挂在候选里，实际：' + labels2)
+
+  view.unmount()
+})

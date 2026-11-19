@@ -933,7 +933,74 @@ try {
     }
   })
 
-  console.log('\n[16] 挑文件的按钮在（不真弹对话框 —— 那要真人点）')
+  console.log('\n[16] 标签也能点已用过的 —— 和图标、打开程序是同一套思路')
+  // 不要让用户背拼写：库里已经用过的标签，在编辑框里应该能点一下加进去。
+  const tagPick = await page.evaluate(async () => {
+    const out = { listed: 0, added: '', stillListed: true, label: '' }
+    const post = async (body) => {
+      const r = await fetch('resource-nav/item', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      return r.json()
+    }
+    await post({ type: 'url', target: 'https://example.com/tag-a', title: '标签冒烟甲', tags: ['冒烟标签A', '冒烟标签B'] })
+    await post({ type: 'url', target: 'https://example.com/tag-b', title: '标签冒烟乙', tags: ['冒烟标签C'] })
+
+    return out
+  })
+
+  // 造完要重新加载：面板里的 tags 是它自己那份 state 的派生值，
+  // 用裸 fetch 造数据不会触发面板刷新（界面上正常操作会，因为保存后 applyState）。
+  // 不刷新就会看到「候选里没有刚造的那个标签」——这是脚本的时序问题，不是插件的。
+  await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {})
+  await waitForShellQuiet(page)
+  await clickSidebarEntry(page, SLOT_LABEL)
+  await page.waitForSelector('.rnv-stat', { timeout: 20000 }).catch(() => {})
+
+  const tagPick2 = await page.evaluate(async () => {
+    const out = { listed: 0, added: '', stillListed: true, label: '' }
+    const addBtn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /添加/.test(b.innerText || ''))
+    if (!addBtn) return out
+    addBtn.click()
+    for (let i = 0; i < 40; i += 1) {
+      await new Promise((r) => setTimeout(r, 100))
+      if (document.querySelector('.rnv-tagpick')) break
+    }
+    const pick = document.querySelector('.rnv-tagpick')
+    if (!pick) return out
+    out.label = (pick.innerText || '').trim()
+    const chips = Array.from(pick.querySelectorAll('button'))
+    out.listed = chips.length
+    const want = chips.find((c) => /冒烟标签A/.test(c.innerText || ''))
+    if (!want) return out
+    want.click()
+    await new Promise((r) => setTimeout(r, 350))
+    const pick2 = document.querySelector('.rnv-tagpick')
+    out.stillListed = !!(pick2 && /冒烟标签A/.test(pick2.innerText || ''))
+    const inputs = Array.from(document.querySelectorAll('.rnv-dialog input'))
+    const tagInput = inputs.find((i) => /冒烟标签A/.test(i.value || ''))
+    out.added = tagInput ? tagInput.value : ''
+    const cancel = Array.from(document.querySelectorAll('.rnv-dialog-foot button')).find((b) => /取消/.test(b.innerText || ''))
+    if (cancel) cancel.click()
+    return out
+  })
+  Object.assign(tagPick, tagPick2)
+  check(tagPick.listed > 0, '编辑框里列出了库里用过的标签（' + tagPick.listed + ' 个）', tagPick.label)
+  check(/冒烟标签A/.test(tagPick.added || ''), '点一下就加进标签框：' + (tagPick.added || '空'))
+  check(!tagPick.stillListed, '已经加进去的标签不会还挂在候选里')
+
+  // 清掉这两条冒烟资源
+  await page.evaluate(async () => {
+    const st = await (await fetch('resource-nav/state')).json()
+    for (const it of (st.items || []).filter((x) => /^标签冒烟/.test(x.title || ''))) {
+      await fetch('resource-nav/item', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: it.id, delete: true }),
+      })
+    }
+  })
+
+  console.log('\n[17] 挑文件的按钮在（不真弹对话框 —— 那要真人点）')
   const pickBtns = await page.evaluate(async () => {
     const addBtn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /添加/.test(b.innerText || ''))
     if (!addBtn) return []
@@ -951,7 +1018,7 @@ try {
   check(pickBtns.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」按钮')
   check(pickBtns.some((t) => /挑程序/.test(t)), '有「挑程序」按钮')
 
-  console.log('\n[19] 一级目录拖进二级之后能拖回一级 —— 用户报的那个死路')
+  console.log('\n[18] 一级目录拖进二级之后能拖回一级 —— 用户报的那个死路')
   // 这一条是用户原话的验收：「我一个一级目录，拖到二级之后，就拖不回一级目录了」。
   // 做法：建 甲 > 乙 两层，把乙拖到「甲」这一行的上边缘（= 移到甲所在那一层），
   // 然后断言 乙 的 parentId 变成了 null。
@@ -1036,7 +1103,7 @@ try {
     check(left === 0, '拖回冒烟的临时分组清干净了')
   }
 
-  console.log('\n[17] 清掉冒烟数据 —— 不留脏数据')
+  console.log('\n[19] 清掉冒烟数据 —— 不留脏数据')
   const cleaned = await page.evaluate(async () => {
     const r = await fetch('resource-nav/state')
     const s = await r.json()
