@@ -340,6 +340,20 @@ node scripts/alive-check.mjs
 - **空文件夹也建**。空分组也是一种组织方式，你以为它会消失、结果没消失，比多一个空目录更奇怪。
 - 导入同样走那套「预览 + 逐条决策」：书签里某条网址库里已经有了，一样会让你选跳过/覆盖/改名。
 
+这四步光靠单元测试证不了：`pickFile()` 造的那个 `<input type="file">`
+**从头到尾没被 append 到文档里**。如果浏览器不肯为游离的 input 弹选择框，
+整个导入功能就是死的 —— 而所有测试（包括断言「我们调用了 input.click()」的那种）
+照样会绿。所以有一条专门开真 Edge 的脚本把这条链路走一遍：
+
+```bash
+node scripts/smoke-import.mjs
+```
+
+它还会验一件容易漏的事：**导入完成后能清干净**。第一版的清理按「标题里带标记」
+匹配节点，结果书签文件的顶层容器（叫「书签栏」）不带你设的标记，
+静悄悄挂在你选的父分组下变成了永久垃圾。现在改成「导入前后各拍一次快照，删差集」，
+跟名字无关。这个 bug 是真的留在过你库里一次，所以写成了回归项。
+
 ### 数据安全上的几个刻意设计
 
 - **目标只从库里取**。`POST open` 只接受条目 id，绝不接受请求里传来的路径。
@@ -420,6 +434,7 @@ node scripts/test.mjs         # 只跑逻辑测试
 node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀 /resource-nav）
 node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（26 节，约 65 秒）
 node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 40 秒）
+node scripts/smoke-import.mjs # 真浏览器验导入：文件选择框、逐条决策、书签目录变分组（约 30 秒）
 node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空；非空库会先备份并要求 --allow-clear）
 node scripts/shots.mjs        # 重生成预览图（--keep 拍真实内容不动数据；灌示例前同样要过安全门）
 ```
@@ -548,6 +563,7 @@ workbench-hub 那边有 13 个 `cdp-*.mjs`，要手搓 CDP 协议（`PUT /json/n
 | 脚本 | 宿主 | 验的东西 |
 | --- | --- | --- |
 | `smoke-ui.mjs` | 独立插件 | boot 里有本插件 → 点侧栏入口 → 面板挂载 → 建条目 → 刷新后还在 → 右键换程序 → 拖拽换位 → 从应用清单挑应用 → 四层嵌套 + 左栏条数含子分组 → 回车提交弹窗 → 左栏搜分组（折叠着也能搜到）→ 键盘（Esc 关菜单 / 上下键走）→ **图标能选能填** → **挑文件的按钮在** → **一级目录拖进二级后能拖回一级** → **备份下拉五项齐、导出的 json 能解析** → **挑着导出时勾父分组带子树、空选不给导** → **查重拦住第二次存** → **最近打开排序真的变了** → **编辑器里能选分组且默认落在当前组** → **「未分组」点进去看得见明细** → 清掉（**26 节**） |
+| `smoke-import.mjs` | 独立插件 | 点「导入…」真的弹出文件选择框 → 向导出现 → 撞车默认跳过 → 改名新增两条都进 → 清完你原有的没少；书签入口 → 常驻摘要 → 目录层级变分组 → 可选父分组 → `javascript:` 被跳过 |
 | `smoke-ui-hub.mjs` | 工作台集合 | 后端前缀 200 → 进「工作台」→ 点卡片 → 面板挂载 → **数据落在集合隔离目录** → 建条目 → 换程序 → 拖拽 → 挑应用 → 四层嵌套（集合隔离路径再验一遍）→ 左栏搜分组 → 回车提交弹窗 → 键盘 → **集合里也能拖回最外层** → 清掉（**16 节**） |
 
 另外两个脚本不打界面，但会真的碰系统：
@@ -691,7 +707,7 @@ resource-nav/
 │   └── client.js           # 生成的，不要手改
 ├── test/                   # 四层测试 + 三个 helper
 └── scripts/                # dev / verify / test / build-client / build-host / cache-check
-                            # / guard-check / live-check / smoke-ui / smoke-ui-hub
+                            # / guard-check / live-check / smoke-ui / smoke-ui-hub / smoke-import
                             # / repeat-smoke / pick-check / alive-check / demo-seed / shots
 ```
 
