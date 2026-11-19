@@ -93,10 +93,26 @@ export function loadClient(opt = {}) {
   // 键盘处理里要 `document.querySelectorAll('.rnv-menu button')` 才能做上下键导航。
   // harness 里没有真 DOM，所以允许测试显式喂一组「像 button 的对象」进这个表。
   const queryResults = new Map()
+  // document.body 要给导出用（<a> 必须挂在文档里才点得动）
+  const fakeBody = {
+    children: [],
+    appendChild(c) { this.children.push(c); return c },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); return c },
+  }
   const fakeDocument = {
     head: { appendChild() {} },
     getElementById: () => null,
-    createElement: () => ({ set textContent(v) {}, set id(v) {} }),
+    // 备份/恢复用到 createElement('a')（导出下载）和 createElement('input')（选文件）。
+    // 前者要能点、后者要记下 onchange 让测试自己喂 files —— 所以不能是空壳。
+    createElement: (tag) => {
+      const el = { tagName: String(tag || '').toUpperCase(), style: {}, children: [] }
+      el.click = () => { el.__clicked = (el.__clicked || 0) + 1 }
+      el.appendChild = (c) => { el.children.push(c); return c }
+      el.removeChild = (c) => { el.children = el.children.filter((x) => x !== c); return c }
+      el.setAttribute = (k, v) => { el[k] = v }
+      return el
+    },
+    get body() { return fakeBody },
     addEventListener(type, fn) {
       if (!docListeners.has(type)) docListeners.set(type, new Set())
       docListeners.get(type).add(fn)
@@ -145,6 +161,15 @@ export function loadClient(opt = {}) {
     throw new Error('bundle 引入了不允许的模块：' + name)
   }
 
+  // 导出备份会调 URL.createObjectURL —— Node 里有 URL，但没有这两个方法。
+  // 必须**继承**真的 URL 再补静态方法：写成 Object.assign({}, URL) 会得到普通对象，
+  // bundle 里 `new URL(...)` 就炸（'URL is not a constructor'）。
+  const RealURL = globalThis.URL
+  class FakeURL extends RealURL {
+    static createObjectURL() { return 'blob:fake' }
+    static revokeObjectURL() {}
+  }
+
   // 这些必须挂全局：bundle 里是裸调用
   const restore = installGlobals({
     fetch: opt.fetch || makeFetch(async () => ({ body: {} })),
@@ -152,6 +177,7 @@ export function loadClient(opt = {}) {
     navigator: { userAgent: 'resource-nav-test', clipboard: { writeText: async () => {} } },
     confirm: () => true,
     matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
+    URL: FakeURL,
   })
 
   // window 内部的 fetch/document 也指过去，避免 bundle 用 window.fetch 时又断了
@@ -160,6 +186,7 @@ export function loadClient(opt = {}) {
   fakeWindow.navigator = globalThis.navigator
   fakeWindow.confirm = globalThis.confirm
   fakeWindow.matchMedia = globalThis.matchMedia
+  fakeWindow.URL = globalThis.URL
 
   const runner = new Function('window', 'self', 'globalThis', 'console', source)
   const fakeConsole = { log() {}, info() {}, warn() {}, error() {} }

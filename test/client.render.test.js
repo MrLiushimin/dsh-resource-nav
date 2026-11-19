@@ -440,6 +440,154 @@ test('文本类型点一下是复制，不发起 open 请求', async () => {
   view.unmount()
 })
 
+test('复制文本：clipboard 不存在或被拒时只提示，不抛出未处理的 rejection', async () => {
+  // 这条是为 DSH 宿主守的：installFailLoud() 对任何未捕获的 rejection 直接 exit(1)。
+  // navigator.clipboard.writeText 是 Promise，裸调 + try/catch 接不到异步拒绝。
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'text', target: '一段常用文本', title: '话术' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const opened = () => fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
+  const before = opened()
+
+  // ① writeText 返回一个被拒的 Promise —— 没人接就是 unhandledRejection
+  const rejections = []
+  const onRej = (e) => rejections.push(e)
+  process.on('unhandledRejection', onRej)
+  try {
+    globalThis.navigator.clipboard = { writeText: () => Promise.reject(new Error('权限被策略挡住')) }
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(rejections, [], '被拒的 writeText 必须被接住，不能漏成 unhandledRejection')
+    const toast = MR.byClass(view.tree, 'rnv-toast')[0]
+    assert.ok(toast, '要给出提示')
+    assert.match(MR.textOf(toast), /复制失败/)
+
+    // ② navigator.clipboard 整个不存在（非安全上下文）也不能炸
+    globalThis.navigator.clipboard = undefined
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    assert.deepEqual(rejections, [], '没有 clipboard 也不能漏成未处理的 rejection')
+    assert.match(MR.textOf(MR.byClass(view.tree, 'rnv-toast')[0]), /不支持自动复制|复制失败/)
+
+    // ③ 整个过程都不该去 open
+    assert.equal(opened(), before, '文本类型不该调用 open')
+  } finally {
+    process.removeListener('unhandledRejection', onRej)
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('备份：导出会真的去取 export，并把内容交给下载', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 记下导出时挂到 body 上的 <a>
+  const anchors = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'a') anchors.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '⬇ 导出成 JSON 文件')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const exports = fetchStub.calls.filter((c) => c.url === 'resource-nav/export')
+    assert.equal(exports.length, 1, '导出必须真的请求 export 接口')
+    assert.equal(anchors.length >= 1, true, '要生成一个 <a download>')
+    const a = anchors[anchors.length - 1]
+    assert.equal(a.__clicked, 1, '要真的点一下才会开始下载')
+    assert.match(String(a.download || ''), /^resource-nav-\d+\.json$/)
+  } finally {
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
+test('备份：导入走确认框，合并后库里的条数真的变多', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://mine.com', title: '我的' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  const before = (await host.call('state')).json.items.length
+
+  // 直接调按钮链：点「⇅ 备份」→「⬆ 导入并合并」，再用假 FileReader 喂一份备份
+  const backup = {
+    schemaVersion: 1,
+    nodes: [],
+    items: [{ id: 'x1', type: 'url', target: 'https://frombackup.com', title: '备份里的' }],
+  }
+  const realFileReader = globalThis.FileReader
+  globalThis.FileReader = class {
+    readAsText() { this.result = JSON.stringify(backup); this.onload && this.onload() }
+  }
+  const inputs = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'input') inputs.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '⬆ 导入并合并')[0], 'click')
+    await settle()
+
+    // 模拟用户选中一个 json 文件
+    const input = inputs[inputs.length - 1]
+    assert.ok(input, '导入要创建一个 file input')
+    input.files = [{ name: 'backup.json', size: 100 }]
+    input.onchange()
+    await settle()
+
+    // importAll 会 createElement('input') 再 input.click()；测试里模拟 onchange
+    // —— harness 的 createElement 会记下 click，但不会自己派发 onchange，
+    //    所以这里直接断言：点了导入之后出现了确认框（说明文件读进来了）。
+    view.rerender()
+    await settle()
+    const confirmBox = MR.byClass(view.tree, 'rnv-confirm')[0]
+    assert.ok(confirmBox, '导入要先问一句，别默默改数据')
+    assert.match(MR.textOf(confirmBox), /导入这份备份/)
+
+    // 确认后应发 import，且 mode 是 merge（默认不替换）
+    const importsBefore = fetchStub.calls.filter((c) => c.url === 'resource-nav/import').length
+    MR.fire(MR.byText(confirmBox, '合并进来')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+    const imports = fetchStub.calls.filter((c) => c.url === 'resource-nav/import')
+    assert.equal(imports.length, importsBefore + 1, '确认后要真的发 import')
+    assert.equal(imports[imports.length - 1].body.mode, 'merge', '默认是合并，不是替换')
+
+    const after = (await host.call('state')).json.items.length
+    assert.equal(after, before + 1, '合并后库里要多一条')
+  } finally {
+    globalThis.FileReader = realFileReader
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
 test('标签筛选条：有条目的标签才出现，点一下筛住', async () => {
   const { Panel, host } = await boot()
   await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A', tags: ['开发'] } })

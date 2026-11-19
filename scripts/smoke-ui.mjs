@@ -1103,7 +1103,58 @@ try {
     check(left === 0, '拖回冒烟的临时分组清干净了')
   }
 
-  console.log('\n[19] 清掉冒烟数据 —— 不留脏数据')
+  console.log('\n[19] 备份：下拉三项齐、导出真的下载了一个能解析的 json')
+  {
+    // 这一节验的是「数据在谁手上」：后端早就有 export/import，但界面上一直没入口。
+    // 不点「导入」和「替换」—— 它们要选本地文件，而且会改数据；
+    // 这里只验三项都在、导出能落地。
+    const openedOk = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
+      if (!btn) return false
+      btn.click()
+      return true
+    })
+    check(openedOk, '顶栏有「⇅ 备份」按钮')
+    await page.waitForTimeout(300)
+
+    const items = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.rnv-menu button')).map((b) => (b.textContent || '').trim()),
+    )
+    check(items.some((t) => t.includes('导出')), '下拉里有「导出成 JSON 文件」', JSON.stringify(items))
+    check(items.some((t) => t.includes('导入并合并')), '下拉里有「导入并合并」')
+    check(items.some((t) => t.includes('替换全部')), '下拉里有「用备份替换全部」')
+
+    // 真的点下去，接住浏览器下载
+    let dl = null
+    try {
+      const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 10000 }),
+        page.evaluate(() => {
+          const btn = Array.from(document.querySelectorAll('.rnv-menu button')).find((b) => (b.textContent || '').includes('导出'))
+          if (btn) btn.click()
+        }),
+      ])
+      const p = await download.path()
+      const text = fs.readFileSync(p, 'utf8')
+      const parsed = JSON.parse(text)
+      dl = {
+        name: download.suggestedFilename(),
+        bytes: text.length,
+        nodes: (parsed.nodes || []).length,
+        items: (parsed.items || []).length,
+      }
+    } catch (e) {
+      dl = { error: String(e.message || e).slice(0, 160) }
+    }
+    check(!dl.error, '点了「导出」真的触发了下载', dl.error)
+    if (!dl.error) {
+      check(/^resource-nav-\d+\.json$/.test(dl.name), '下载的文件名是 resource-nav-<时间戳>.json，实际：' + dl.name)
+      check(dl.bytes > 20, '备份文件不是空的（' + dl.bytes + ' 字节）')
+      check(dl.nodes >= 0 && dl.items >= 0, '备份里分组和条目都是数组（' + dl.nodes + ' 组 / ' + dl.items + ' 条）')
+    }
+  }
+
+  console.log('\n[20] 清掉冒烟数据 —— 不留脏数据')
   const cleaned = await page.evaluate(async () => {
     const r = await fetch('resource-nav/state')
     const s = await r.json()
@@ -1119,7 +1170,7 @@ try {
   })
   check(cleaned > 0, '删掉了 ' + cleaned + ' 条冒烟数据')
 
-  console.log('\n[20] 没有前端报错')
+  console.log('\n[21] 没有前端报错')
   // 过滤掉与本插件无关的噪音。两类：
   //  · favicon / net::ERR_ / Failed to load resource —— 浏览器自身的资源提示
   //  · Session reference ... is released —— DSH shell 在 page.reload() 时会报

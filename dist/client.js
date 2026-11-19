@@ -173,6 +173,32 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'rnv-toast' }, props.text)
     }
 
+    function DataMenu(props) {
+      var openSt = useState(false)
+      var open = openSt[0]
+      var setOpen = openSt[1]
+      return h(
+        'div',
+        { style: { position: 'relative' } },
+        h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, '⇅ 备份'),
+        open
+          ? h(
+              'div',
+              {
+                className: 'rnv-menu',
+                style: { left: 'auto', right: 0, top: 'calc(100% + 4px)', position: 'absolute' },
+                onMouseDown: function (e) { e.stopPropagation() },
+              },
+              h('button', { onClick: function () { setOpen(false); props.onExport() } }, '⬇ 导出成 JSON 文件'),
+              h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入并合并'),
+              h('hr'),
+              h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, '⇄ 用备份替换全部'),
+            )
+          : null,
+        open ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 54 }, onMouseDown: function () { setOpen(false) } }) : null,
+      )
+    }
+
     function Dialog(props) {
       return h(
         'div',
@@ -711,7 +737,8 @@ window.__ModuleLoader__.load({
 
         if (Date.now() < suppressClickUntil.current) return
         if (item.type === 'text') {
-          try { navigator.clipboard.writeText(item.target); flash('已复制文本') } catch (e) { flash('复制失败，请手动选中') }
+
+          copyText(item.target, '已复制文本')
           return
         }
 
@@ -753,9 +780,108 @@ window.__ModuleLoader__.load({
       }
 
       function copyText(text, okMsg) {
+
+        var p = null
         try {
-          navigator.clipboard.writeText(text).then(function () { flash(okMsg) }, function () { flash('复制失败，请手动选中') })
-        } catch (e) { flash('复制失败，请手动选中') }
+          p = navigator && navigator.clipboard && navigator.clipboard.writeText(text)
+        } catch (e) {
+          flash('复制失败，请手动选中')
+          return
+        }
+        if (!p || typeof p.then !== 'function') {
+          flash('这个环境不支持自动复制，请手动选中')
+          return
+        }
+        p.then(function () { flash(okMsg) }, function () { flash('复制失败，请手动选中') })
+      }
+
+      function exportAll() {
+
+        fetch(API + 'export')
+          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
+          .then(function (text) {
+            var blob = new Blob([text], { type: 'application/json' })
+            var url = URL.createObjectURL(blob)
+            var a = document.createElement('a')
+            a.href = url
+            a.download = 'resource-nav-' + Date.now() + '.json'
+            document.body.appendChild(a)
+            a.click()
+            document.body.removeChild(a)
+
+            setTimeout(function () { URL.revokeObjectURL(url) }, 2000)
+            flash('已导出备份文件')
+          })
+          .catch(function (e) { flash('导出失败：' + e.message) })
+      }
+
+      function importAll() {
+        var input = document.createElement('input')
+        input.type = 'file'
+        input.accept = 'application/json,.json'
+        input.onchange = function () {
+          var file = input.files && input.files[0]
+          if (!file) return
+          var reader = new FileReader()
+          reader.onload = function () {
+            var parsed = null
+            try {
+              parsed = JSON.parse(String(reader.result || ''))
+            } catch (e) {
+              flash('这个文件不是有效 JSON')
+              return
+            }
+            askConfirm({
+              title: '导入这份备份？',
+              text: '默认是合并：同 id 的条目/分组用文件里的覆盖，其它保留。要整份替换请用「替换全部」。',
+              okText: '合并进来',
+              danger: false,
+              onOk: function () {
+                req('import', { method: 'POST', body: { state: parsed, mode: 'merge' } })
+                  .then(function (j) {
+                    applyState(j)
+                    var rep = (j && j.repaired) || []
+                    flash(rep.length ? '已合并，修掉了 ' + rep.length + ' 处问题：' + rep.slice(0, 3).join('；') : '已合并导入')
+                  })
+                  .catch(function (e) { flash('导入失败：' + e.message) })
+              },
+            })
+          }
+          reader.onerror = function () { flash('读不了这个文件') }
+          reader.readAsText(file)
+        }
+        input.click()
+      }
+
+      function replaceAll() {
+        var input = document.createElement('input')
+        input.type = 'file'
+        input.accept = 'application/json,.json'
+        input.onchange = function () {
+          var file = input.files && input.files[0]
+          if (!file) return
+          var reader = new FileReader()
+          reader.onload = function () {
+            var parsed = null
+            try {
+              parsed = JSON.parse(String(reader.result || ''))
+            } catch (e) { flash('这个文件不是有效 JSON'); return }
+            askConfirm({
+              title: '用这份备份替换整个资源库？',
+              text: '当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。',
+              okText: '替换全部',
+              danger: true,
+              onOk: function () {
+                req('import', { method: 'POST', body: { state: parsed, mode: 'replace' } })
+                  .then(function (j) { applyState(j); flash('已替换成备份里的内容') })
+                  .catch(function (e) { flash('替换失败：' + e.message) })
+              },
+            })
+          }
+          reader.onerror = function () { flash('读不了这个文件') }
+          reader.readAsText(file)
+        }
+        input.click()
       }
 
       function revealItem(item) {
@@ -1405,6 +1531,7 @@ window.__ModuleLoader__.load({
             { className: 'rnv-bar' },
             h('input', { className: 'rnv-input', placeholder: '搜索标题 / 路径 / 标签…', value: q, onChange: function (e) { setQ(e.target.value) } }),
             h('button', { className: 'rnv-btn', title: '切换视图', onClick: function () { setView(view === 'board' ? 'list' : 'board') } }, view === 'board' ? '▤ 列表' : '▦ 看板'),
+            h(DataMenu, { onExport: exportAll, onImport: importAll, onReplace: replaceAll }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
           ),
           h(
