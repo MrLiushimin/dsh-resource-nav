@@ -1,0 +1,1384 @@
+/**
+ * 前端 bundle 的真实渲染测试 —— 不开浏览器。
+ *
+ * 组合方式：假 fetch 直接把请求转给**真的 host handler**（进程内），
+ * 所以这里跑的是完整链路：
+ *   点「＋ 添加」→ 填表 → 保存 → 前端 POST → host 落盘 → 返回新 state → 前端重渲
+ *
+ * 这一层能抓到的典型 bug：
+ *   - 组件里用了未定义变量（渲染直接抛）
+ *   - slot 注册用错字段（main 要 key，list 要 id）→ 面板不可见
+ *   - 请求路径不是相对路径 → 集合里 404
+ *   - 条件调用 hook → 渲染时 hook 数量变化
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { mountPlugin } from './helpers/fake-ctx.js'
+import { loadClient, makeFetch, MR, pickMain, pickSidebar } from './helpers/client-harness.js'
+
+/** 起一套完整环境：真 host + 真 client，假 fetch 把两边接起来 */
+async function boot() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-ui-'))
+  const host = await mountPlugin({ dshHome: home })
+
+  // 客户端请求的是 'resource-nav/xxx'，host handler 收到的是去掉前缀后的 'xxx'
+  const fetchStub = makeFetch(async ({ url, method, body }) => {
+    const sub = String(url).replace(/^resource-nav\/?/, '')
+    const r = await host.call(sub, { method, body })
+    return { status: r.status, body: r.json }
+  })
+
+  const client = loadClient({ fetch: fetchStub })
+  const Panel = pickMain(client.captured, 'resource-nav')
+  // fakeDocument 要一起带出去：键盘测试得靠它触发 document 级 keydown，
+  // 以及喂 `.rnv-menu button` 的假节点给上下键导航用。
+  client.fakeDocument.__resetQuery()
+  return { home, host, client, fetchStub, Panel, doc: client.fakeDocument }
+}
+
+function render(Panel) {
+  const view = MR.mount(MR.createElement(Panel, null))
+  return view
+}
+
+// 首帧的 state 请求是异步的（fetch 返回 Promise），等它落定
+async function settle() {
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r))
+}
+
+test('bundle 能被 DSH 的加载方式加载，且注册了两个 slot', async () => {
+  const { client } = await boot()
+  assert.equal(client.captured.loads.length, 1)
+  assert.equal(client.captured.loads[0].id, 'dsh-resource-nav')
+
+  const mains = client.captured.registers.filter((r) => r.spec.name === 'main')
+  assert.equal(mains.length, 1)
+  assert.equal(mains[0].spec.key, 'resource-nav', 'main slot 必须用 key')
+
+  const sides = client.captured.registers.filter((r) => r.spec.name === 'sidebar.panellist')
+  assert.equal(sides.length, 1)
+  assert.equal(sides[0].spec.id, 'resource-nav', 'list slot 必须用 id')
+  assert.ok(Number.isFinite(sides[0].spec.order))
+  assert.equal(typeof sides[0].spec.label, 'function', 'label 用 thunk，多语言切换才会跟着变')
+  assert.equal(sides[0].spec.label(), '资源导航')
+})
+
+test('bundle 里所有请求都是相对路径（集合代理依赖这个）', async () => {
+  const { client } = await boot()
+  const abs = client.source.match(/fetch\(\s*['"]\/(?!\/)/g)
+  assert.equal(abs, null, '不能有 fetch(\'/…\') 这种绝对路径')
+  assert.ok(client.source.includes("'resource-nav/'"), '必须保留前缀字面量供集合探测')
+})
+
+test('面板首次渲染就拿到服务端 state，并渲染出统计行', async () => {
+  const { Panel, fetchStub } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.ok(fetchStub.calls.some((c) => c.url === 'resource-nav/state'), '首帧要拉 state')
+  const text = MR.textOf(view.tree)
+  assert.match(text, /0 个分组/)
+  assert.match(text, /资源库还是空的/)
+  view.unmount()
+})
+
+test('空库时左栏有「全部资源」「未分组」两个伪节点', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  const text = MR.textOf(view.tree)
+  assert.ok(text.includes('全部资源'))
+  assert.ok(text.includes('未分组'))
+  view.unmount()
+})
+
+test('点「＋ 添加」弹出编辑器，且表单字段齐全', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const addBtn = MR.byText(view.tree, '＋ 添加')[0]
+  assert.ok(addBtn, '要有添加按钮')
+  MR.fire(addBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dialog, '点了要弹对话框')
+  const text = MR.textOf(dialog)
+  assert.match(text, /新增资源/)
+  assert.ok(MR.byTag(dialog, 'select').length >= 1, '有类型下拉')
+  assert.ok(MR.byTag(dialog, 'input').length >= 1, '有输入框')
+  view.unmount()
+})
+
+test('「从已安装应用里选」：点一下就把路径和名字填好，不用手抄 exe 路径', async () => {
+  const { Panel, host } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 打桩：真去问本机注册表的话，换台机器测试就红了
+  const realCall = host.call.bind(host)
+  host.call = async (route, req) => {
+    if (String(route).startsWith('opener-candidates')) {
+      return { status: 200, json: { candidates: [{ label: 'VS Code', cmd: 'C:\\Program Files\\Code\\Code.exe' }] } }
+    }
+    return realCall(route, req)
+  }
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const pickBtn = MR.byText(view.tree, '从已安装应用里选')[0]
+  assert.ok(pickBtn, '编辑器里要有一个「从已安装应用里选」的入口')
+  MR.fire(pickBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dialog, '对话框还在')
+  const chips = MR.byClass(dialog, 'rnv-chip')
+  assert.ok(chips.length >= 1, '要列出可选的应用')
+  const vscode = chips.filter((c) => /VS Code/.test(MR.textOf(c)))[0]
+  assert.ok(vscode, '列表里要有 VS Code 这一项')
+  MR.fire(vscode, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const dialog2 = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const target = MR.byTag(dialog2, 'input')[0]
+  assert.match(String(target.props.value), /Code\.exe$/, '点一下就把 exe 路径填进目标框')
+  const select = MR.byTag(dialog2, 'select')[0]
+  assert.equal(select.props.value, 'app', '类型要顺手切成「应用」')
+
+  view.unmount()
+})
+
+test('完整交互：填表 → 保存 → 列表里出现该条目 → host 真的落盘', async () => {
+  const { Panel, host, home } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  let dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const inputs = MR.byTag(dialog, 'input')
+  // 第一个 input 是「目标」（autoFocus）
+  MR.typeInto(inputs[0], 'https://example.com/参考')
+  await settle()
+  view.rerender()
+  await settle()
+
+  dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  MR.fire(MR.byText(dialog, '保存')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 对话框关掉，卡片出现
+  assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 0, '保存后对话框要关掉')
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards.length, 1, '看板里应有一条')
+  assert.ok(MR.textOf(cards[0]).includes('https://example.com/参考'))
+
+  // 磁盘上也真的有
+  const onDisk = JSON.parse(fs.readFileSync(path.join(home, 'resource-nav', 'state.json'), 'utf8'))
+  assert.equal(onDisk.items.length, 1)
+  assert.equal(onDisk.items[0].target, 'https://example.com/参考')
+  void host
+  view.unmount()
+})
+
+test('新建分组后左栏出现该分组，点击切换筛选', async () => {
+  const { Panel, host, home } = await boot()
+  await host.call('node', { method: 'POST', body: { name: '项目' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const text = MR.textOf(view.tree)
+  assert.ok(text.includes('项目'), '分组名要出现在左栏')
+  assert.ok(fs.existsSync(path.join(home, 'resource-nav', 'state.json')))
+  view.unmount()
+})
+
+test('搜索框输入后列表实时收敛', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://github.com', title: 'GitHub' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://example.com', title: '示例' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal(MR.byClass(view.tree, 'rnv-card').length, 2)
+
+  const search = MR.findAll(view.tree, (n) => n.type === 'input' && /搜索/.test(String(n.props.placeholder || '')))[0]
+  assert.ok(search, '要有搜索框')
+  MR.typeInto(search, 'github')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards.length, 1)
+  assert.ok(MR.textOf(cards[0]).includes('GitHub'))
+  view.unmount()
+})
+
+test('切换视图按钮在 看板/列表 之间来回切', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-board').length, 1)
+  const toggle = MR.findAll(view.tree, (n) => n.type === 'button' && /列表|看板/.test(MR.textOf(n)))[0]
+  assert.ok(toggle)
+  MR.fire(toggle, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-list').length, 1, '切到列表视图')
+  assert.equal(MR.byClass(view.tree, 'rnv-board').length, 0)
+  view.unmount()
+})
+
+test('右键菜单分区：打开 / 用其它程序打开（子菜单）/ 置顶 / 编辑 / 复制 / 删除', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'file', target: 'D:\\a.pdf', title: '合同' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const card = MR.byClass(view.tree, 'rnv-card')[0]
+  MR.fire(card, 'contextMenu', { clientX: 100, clientY: 120, preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const menu = MR.byClass(view.tree, 'rnv-menu')[0]
+  assert.ok(menu, '右键要弹菜单')
+  const mt = MR.textOf(menu)
+  assert.match(mt, /打开/)
+  assert.match(mt, /用其它程序打开/)
+  assert.match(mt, /编辑/)
+  assert.match(mt, /删除/)
+  // 候选列表不能一股脑铺在菜单里：默认收着，展开才出现
+  const candBox = MR.byClass(menu, 'rnv-menu-cands')[0]
+  assert.equal(candBox, undefined, '候选列表默认应收在子菜单里，不展开')
+  // 菜单位置用的是视口坐标（fixed 定位在 CSS 里）；只要给了数字就对，
+  // 这里只钉住「必须有 left/top」，防止哪天又退回不定位的相对流里。
+  assert.equal(typeof menu.props.style.left, 'number', '菜单必须按点击位置定位')
+  assert.equal(typeof menu.props.style.top, 'number')
+  view.unmount()
+})
+
+test('置顶：菜单里点一下，卡片带上置顶标记并排到最前', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://first.com', title: '第一' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://second.com', title: '第二' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 第二张卡（order 更大）右键 → 置顶
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  MR.fire(cards[1], 'contextMenu', { clientX: 50, clientY: 50, preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const pinBtn = MR.byText(MR.byClass(view.tree, 'rnv-menu')[0], '📌 置顶')[0]
+  assert.ok(pinBtn)
+  MR.fire(pinBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(after[0].props['data-pinned'], '1', '置顶的排到第一个且带标记')
+  assert.ok(MR.textOf(after[0]).includes('第二'))
+  view.unmount()
+})
+
+test('条目指向不存在的路径时显示「找不到」小标', async () => {
+  const { Panel, host, home } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'folder', target: path.join(home, '根本没有这个目录') } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const badges = MR.byClass(view.tree, 'rnv-badge')
+  assert.equal(badges.length, 1)
+  assert.equal(MR.textOf(badges[0]), '找不到')
+  view.unmount()
+})
+
+test('指定了备用打开程序 → 卡片和列表行都标出「用 XX 打开」', async () => {
+  const { Panel, host } = await boot()
+  // 先建条目，再用接口把 openers 设上去。界面里这是右键菜单做的，这里直接
+  // 调接口 —— 避免测试依赖本机注册表里真的装着某个程序（换台机器就红）。
+  const made = await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })
+  const id = made.json.createdId
+  const openers = [{ label: 'Chrome', cmd: 'C:\\chrome.exe' }]
+  await host.call('item', { method: 'POST', body: { id, openers, openerIndex: 0 } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const marks = MR.byClass(view.tree, 'rnv-openwith')
+  assert.equal(marks.length, 1, '看板卡片上要标出打开方式')
+  assert.match(MR.textOf(marks[0]), /用 Chrome 打开/)
+
+  // 切到列表视图，同一标记也要在 —— 看板和列表是两段独立的渲染代码，
+  // 很容易只改一处（第一版就漏了列表视图）。
+  const toggle = MR.findAll(view.tree, (n) => n.type === 'button' && /列表|看板/.test(MR.textOf(n)))[0]
+  assert.ok(toggle, '找得到视图切换按钮')
+  MR.fire(toggle, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-list').length, 1)
+  const rowMarks = MR.byClass(view.tree, 'rnv-openwith')
+  assert.equal(rowMarks.length, 1, '列表行上也要标出打开方式')
+  assert.match(MR.textOf(rowMarks[0]), /用 Chrome 打开/)
+  view.unmount()
+})
+
+test('拖拽卡片：松手后顺序变了，而且不会顺带把那条资源打开', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const a = (await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'AAA' } })).json.createdId
+  const b = (await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'BBB' } })).json.createdId
+
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+
+  const cards = () => MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards().length, 2, '两张卡片')
+  assert.match(MR.textOf(cards()[0]), /AAA/, '初始顺序 A 在前')
+
+  // HTML5 拖放：dragstart 在源元素，dragover + drop 在目标元素。
+  // 相邻换位的语义：往前拖（第一张拖到第二张上）会插到目标之后 → 顺序真的变了。
+  // 这条最早写成「一律插到目标前面」，于是相邻拖拽是空操作，用户以为功能坏了。
+  const dataTransfer = { effectAllowed: '', dropEffect: '', setData() {}, getData() {} }
+  MR.fire(cards()[0], 'dragstart', { dataTransfer })
+  await settle()
+  MR.fire(cards()[1], 'dragover', { dataTransfer })
+  await settle()
+  MR.fire(cards()[1], 'drop', { dataTransfer })
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 落盘后的新顺序：A 被拖到 B 之后，所以 B 前 A 后
+  const state = await host.call('state')
+  const order = state.json.items.slice().sort((x, y) => x.order - y.order).map((x) => x.id)
+  assert.deepEqual(order, [b, a], '把第一张拖到第二张上，应当交换位置（往前拖 = 插到目标之后）')
+
+  // 关键回归点：拖完松手浏览器会补一个 click，不能因此打开资源
+  MR.fire(cards()[0], 'click')
+  await settle()
+  const opened = fetchStub.calls.filter((c) => /resource-nav\/open/.test(c.url || ''))
+  assert.equal(opened.length, 0, '拖拽后的那次 click 不能触发 open 请求')
+  view.unmount()
+})
+
+test('文本类型点一下是复制，不发起 open 请求', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'text', target: '一段常用文本', title: '话术' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const before = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+  await settle()
+  const after = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
+  assert.equal(after, before, '文本类型不该调用 open')
+  view.unmount()
+})
+
+test('标签筛选条：有条目的标签才出现，点一下筛住', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A', tags: ['开发'] } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'B', tags: ['文档'] } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const chips = MR.findAll(view.tree, (n) => /^#开发 \d+$/.test(MR.textOf(n)))
+  assert.equal(chips.length, 1, '标签 chip 要带计数')
+  MR.fire(chips[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards.length, 1)
+  assert.ok(MR.textOf(cards[0]).includes('A'))
+  view.unmount()
+})
+
+test('类型筛选：点「📄 文件」只剩文件条目', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: '网址条目' } })
+  await host.call('item', { method: 'POST', body: { type: 'file', target: 'D:\\x.pdf', title: '文件条目' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const chip = MR.findAll(view.tree, (n) => MR.textOf(n) === '📄 文件')[0]
+  assert.ok(chip)
+  MR.fire(chip, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const cards = MR.byClass(view.tree, 'rnv-card')
+  assert.equal(cards.length, 1)
+  assert.ok(MR.textOf(cards[0]).includes('文件条目'))
+  view.unmount()
+})
+
+test('类型筛选和标签筛选是两行、各带行首说明（不能糊在一起）', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A', tags: ['开发'] } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rows = MR.findAll(view.tree, (n) => n.props && n.props['data-filter'])
+  assert.equal(rows.length, 2, '筛选区应当是两行')
+  assert.deepEqual(rows.map((r) => r.props['data-filter']), ['type', 'tag'])
+
+  // 每行行首有文字，用户才知道这一排筛的是什么
+  assert.equal(MR.textOf(rows[0]).indexOf('类型'), 0)
+  assert.equal(MR.textOf(rows[1]).indexOf('标签'), 0)
+
+  // chip 上带 data-kind，样式据此把标签画成虚线框 —— 两排长得一样就白分了
+  const typeChips = MR.findAll(rows[0], (n) => n.props && n.props['data-kind'] === 'type')
+  const tagChips = MR.findAll(rows[1], (n) => n.props && n.props['data-kind'] === 'tag')
+  assert.ok(typeChips.length >= 6, '六种类型都该在')
+  assert.equal(tagChips.length, 1)
+  view.unmount()
+})
+
+test('左栏是无限层级：四层嵌套按深度递增缩进，且每层都能折叠', async () => {
+  const { Panel, host } = await boot()
+  // 逐层建：L1 > L2 > L3 > L4
+  let parent = null
+  const ids = []
+  for (const name of ['L1', 'L2', 'L3', 'L4']) {
+    const r = await host.call('node', { method: 'POST', body: { name, parentId: parent } })
+    const id = r.json.createdId
+    ids.push(id)
+    parent = id
+  }
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  const rows = ['L1', 'L2', 'L3', 'L4'].map(rowOf)
+  rows.forEach((r, i) => assert.ok(r, '第 ' + (i + 1) + ' 层要渲染出来'))
+
+  // 缩进用一条 rnv-indent 表达，宽度随深度线性增长 —— 没有层数上限
+  const widths = rows.map((r) => {
+    const ind = MR.byClass(r, 'rnv-indent')[0]
+    return ind ? Number(ind.props.style.width) : 0
+  })
+  assert.deepEqual(widths, [0, 14, 28, 42], '每深一层多缩进 14px')
+
+  // 折叠 L2 → L3、L4 都不见了，L1、L2 还在
+  const caretL2 = MR.byClass(rows[1], 'rnv-caret')[0]
+  MR.fire(caretL2, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(rowOf('L1'))
+  assert.ok(rowOf('L2'))
+  assert.equal(rowOf('L3'), undefined, '折叠后子层要收起来')
+  assert.equal(rowOf('L4'), undefined)
+  view.unmount()
+})
+
+test('左栏「⊟ 全部折叠 / ⊞ 全部展开」一次收起再放开整棵树', async () => {
+  const { Panel, host } = await boot()
+  const a = await host.call('node', { method: 'POST', body: { name: '甲' } })
+  await host.call('node', { method: 'POST', body: { name: '甲一', parentId: a.json.createdId } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const has = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    }).length > 0
+
+  assert.ok(has('甲一'), '默认是展开的')
+  const collapseBtn = MR.findAll(view.tree, (n) => MR.textOf(n) === '⊟')[0]
+  assert.ok(collapseBtn, '有子分组时应当显示「全部折叠」')
+  MR.fire(collapseBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(!has('甲一'), '全部折叠后子层都不见了')
+
+  const expandBtn = MR.findAll(view.tree, (n) => MR.textOf(n) === '⊞')[0]
+  assert.ok(expandBtn, '折叠后按钮要变成「全部展开」')
+  MR.fire(expandBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(has('甲一'), '全部展开后子层回来')
+  view.unmount()
+})
+
+test('左栏搜索分组：命中项连同祖先链一起铺出来，其余收起', async () => {
+  const { Panel, host } = await boot()
+  // 三层：外层 > 中间层 > 目标是它（故意藏在两层折叠下面）
+  const l1 = await host.call('node', { method: 'POST', body: { name: '外层' } })
+  const l2 = await host.call('node', { method: 'POST', body: { name: '中间层', parentId: l1.json.createdId } })
+  await host.call('node', { method: 'POST', body: { name: '要找的仓库', parentId: l2.json.createdId } })
+  await host.call('node', { method: 'POST', body: { name: '完全无关' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  // 先折叠外层，制造「搜到了也看不见」的场景
+  MR.fire(MR.byClass(rowOf('外层'), 'rnv-caret')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal(rowOf('要找的仓库'), undefined, '折叠后它是看不见的')
+
+  // 在左栏搜索框里输入
+  const sideSearch = MR.byClass(view.tree, 'rnv-side-search')[0]
+  assert.ok(sideSearch, '有分组时才显示左栏搜索框')
+  const input = MR.byTag(sideSearch, 'input')[0]
+  MR.typeInto(input, '仓库')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.ok(rowOf('要找的仓库'), '命中的分组必须出现（折叠状态不该拦住搜索）')
+  assert.ok(rowOf('外层'), '祖先要一起铺出来，否则不知道它在哪')
+  assert.ok(rowOf('中间层'), '祖先要一起铺出来')
+  assert.equal(rowOf('完全无关'), undefined, '没命中的要收起')
+  assert.equal(rowOf('要找的仓库').props['data-hit'], '1', '命中的行要标出来')
+  assert.equal(rowOf('外层').props['data-hit'], '0', '祖先只是带路，不算命中')
+
+  // 搜索状态下的折叠箭头必须是「不可点」的：展开与否由关键字接管，
+  // 挂着 onClick 只会让用户点了没反应（像坏了）。
+  const searchCaret = MR.byClass(rowOf('外层'), 'rnv-caret')[0]
+  assert.equal(searchCaret.props['data-static'], '1', '搜索时箭头标成静态')
+  assert.equal(searchCaret.props.onClick, undefined, '搜索时箭头不该还挂点击')
+  assert.ok(searchCaret.props.title, '要说清为什么点不动')
+
+  // 清除后恢复正常
+  const clearBtn = MR.byClass(view.tree, 'rnv-clear')[0]
+  assert.ok(clearBtn, '有输入时给个清除按钮')
+  MR.fire(clearBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(rowOf('完全无关'), '清掉搜索后其余分组回来')
+
+  // 清掉之后箭头又能点了 —— 不能把它永久锁死
+  const caretBack = MR.byClass(rowOf('外层'), 'rnv-caret')[0]
+  assert.equal(caretBack.props['data-static'], '0', '清掉搜索后箭头恢复可点')
+  assert.equal(typeof caretBack.props.onClick, 'function', '清掉搜索后箭头重新挂上点击')
+  view.unmount()
+})
+
+test('左栏分组上的条数要算上子分组，不然整理目录时看不全', async () => {
+  const { Panel, host } = await boot()
+  const outer = await host.call('node', { method: 'POST', body: { name: '外层' } })
+  const outerId = outer.json.createdId
+  const inner = await host.call('node', { method: 'POST', body: { name: '内层', parentId: outerId } })
+  const innerId = inner.json.createdId
+  // 外层直属 1 条，内层 2 条 → 外层应显示 1/3
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.example.com', title: 'A', nodeId: outerId } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://b.example.com', title: 'B', nodeId: innerId } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://c.example.com', title: 'C', nodeId: innerId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  const countOf = (name) => {
+    const row = rowOf(name)
+    assert.ok(row, '有「' + name + '」这一行')
+    const badge = MR.byClass(row, 'rnv-node-count')[0]
+    return badge ? MR.textOf(badge) : ''
+  }
+
+  assert.equal(countOf('内层'), '2', '内层没有子分组，就显示它自己的 2 条')
+  assert.equal(countOf('外层'), '1/3', '外层直属 1 条、含内层共 3 条，两个数字都要给')
+  const outerBadge = MR.byClass(rowOf('外层'), 'rnv-node-count')[0]
+  assert.ok(/本层 1 条.*共 3 条/.test(outerBadge.props.title || ''), '悬停要说清这两个数字是什么')
+  view.unmount()
+})
+
+test('弹窗里按 Enter 直接保存；但备注是多行框，Enter 要留给换行', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 打开「添加」弹窗
+  const addBtn = MR.byText(view.tree, '＋ 添加')[0]
+  assert.ok(addBtn, '有「＋ 添加」按钮')
+  MR.fire(addBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const mask = MR.byClass(view.tree, 'rnv-mask')[0]
+  assert.ok(mask, '弹窗开了')
+  const inputs = MR.byTag(mask, 'input')
+  assert.ok(inputs.length >= 1, '弹窗里有输入框')
+  MR.typeInto(inputs[0], 'https://enter.example.com')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 在备注（textarea）里按 Enter —— 不能触发保存
+  const mask2 = MR.byClass(view.tree, 'rnv-mask')[0]
+  const ta = MR.byTag(mask2, 'textarea')[0]
+  const beforeSave = fetchStub.calls.filter((c) => /resource-nav\/item/.test(c.url) && c.body && c.body.target === 'https://enter.example.com').length
+  assert.equal(beforeSave, 0, '还没保存')
+  MR.fire(mask2, 'keydown', { key: 'Enter', tagName: 'TEXTAREA', preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+  const afterTa = fetchStub.calls.filter((c) => /resource-nav\/item/.test(c.url) && c.body && c.body.target === 'https://enter.example.com').length
+  assert.equal(afterTa, 0, 'textarea 里按 Enter 是换行，不能顺手把弹窗提交了')
+
+  // 在普通输入框里按 Enter —— 应当保存
+  const mask3 = MR.byClass(view.tree, 'rnv-mask')[0]
+  assert.ok(mask3, '弹窗还开着')
+  MR.fire(mask3, 'keydown', { key: 'Enter', tagName: 'INPUT', preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+  const saved = fetchStub.calls.filter((c) => /resource-nav\/item/.test(c.url) && c.body && c.body.target === 'https://enter.example.com')
+  assert.equal(saved.length, 1, 'Enter 应当把这条存下去')
+  const st = await host.call('state')
+  assert.equal(st.json.items.length, 1, '后端真的落了一条')
+  assert.equal(MR.byClass(view.tree, 'rnv-mask').length, 0, '存完弹窗自己关掉')
+  view.unmount()
+})
+
+test('把分组拖到别的分组上 = 移进去变成子分组（资源管理器手感）', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const a = await host.call('node', { method: 'POST', body: { name: '目标分组' } })
+  const b = await host.call('node', { method: 'POST', body: { name: '被拖的分组' } })
+  const targetId = a.json.createdId
+  const draggedId = b.json.createdId
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  const src = rowOf('被拖的分组')
+  const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData: () => draggedId }
+  MR.fire(src, 'dragstart', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+
+  // dragstart 会 setState 重渲一次，之前的 DOM 引用全部作废；
+  // 真实浏览器里事件是在活节点上派发的，所以这里也要重新取。
+  const dst = rowOf('目标分组')
+  MR.fire(dst, 'dragover', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 落在行中间时给出「会移进去」的视觉（data-dropinto），而不是「会排序」的那条插线
+  const dst2 = rowOf('目标分组')
+  assert.equal(dst2.props['data-dropinto'], '1', '落在中间要标记成「移进去」')
+
+  MR.fire(dst2, 'drop', { dataTransfer: dt })
+  await settle()
+
+  // 走的是 node/move（移动），不是 node/reorder（排序）
+  const moved = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/move')
+  const reordered = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/reorder')
+  assert.equal(moved.length, 1, '落在中间应当调用 node/move')
+  assert.equal(reordered.length, 0, '落在中间不该被当成同层排序')
+
+  const body = moved[0].body
+  assert.equal(body.id, draggedId)
+  assert.equal(body.parentId, targetId)
+
+  view.unmount()
+})
+
+test('分组拖到另一行的上下边缘 = 同层换位置（和落中间放进去是两回事）', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('node', { method: 'POST', body: { name: '甲组' } })
+  await host.call('node', { method: 'POST', body: { name: '乙组' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const rowOf = (name) =>
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes(name)
+    })[0]
+
+  const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData: () => '' }
+  MR.fire(rowOf('甲组'), 'dragstart', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+
+  // clientY 落在行的最上沿（top=100, height=24 → y=2 < 25%）→ 应当「排到它前面」
+  const target = rowOf('乙组')
+  MR.fire(target, 'dragover', { dataTransfer: dt, clientY: 102, rect: { top: 100, height: 24 } })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = rowOf('乙组')
+  assert.equal(after.props['data-dragover'], '1', '落在上边缘要给排序的插入线')
+  assert.notEqual(after.props['data-dropinto'], '1', '落在上边缘不该显示成「放进去」')
+
+  MR.fire(after, 'drop', { dataTransfer: dt, clientY: 102, rect: { top: 100, height: 24 } })
+  await settle()
+
+  const reordered = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/reorder')
+  const moved = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/move')
+  assert.equal(reordered.length, 1, '落在边缘要走同层排序')
+  assert.equal(moved.length, 0, '落在边缘不该走移动')
+  view.unmount()
+})
+
+test('条目拖到分组上 = 移进那个分组（而不是把条目当成分组去移动）', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const g = await host.call('node', { method: 'POST', body: { name: '收纳组' } })
+  const nodeId = g.json.createdId
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', title: '待搬家' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const card = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-card') >= 0 && MR.textOf(n).includes('待搬家')
+  })[0]
+  const groupRow = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('收纳组')
+  })[0]
+  assert.ok(card && groupRow)
+
+  const dt = { effectAllowed: '', dropEffect: '', setData() {}, getData: () => '' }
+  MR.fire(card, 'dragstart', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row2 = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('收纳组')
+  })[0]
+  MR.fire(row2, 'dragover', { dataTransfer: dt })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(
+    MR.findAll(view.tree, (n) => {
+      const c = n.props && n.props.className
+      return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('收纳组')
+    })[0],
+    'drop',
+    { dataTransfer: dt },
+  )
+  await settle()
+
+  const itemMoved = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/move')
+  const nodeMoved = fetchStub.calls.filter((c) => c.url === 'resource-nav/node/move')
+  assert.equal(itemMoved.length, 1, '条目拖进分组要走 item/move')
+  assert.equal(nodeMoved.length, 0, '不能把条目的 id 当成分组 id 去 node/move')
+  assert.equal(itemMoved[0].body.nodeId, nodeId)
+  view.unmount()
+})
+
+/**
+ * 左栏分组右键：以前分组行压根没挂 onContextMenu，右键时弹出来的是
+ * 上一张卡片留下的菜单状态（「用默认程序打开」出现在分组上）。
+ * 这条用例把「右键分组 ⇒ 拿到分组自己的菜单」钉住。
+ */
+test('右键分组弹出的是分组菜单，不是上一张卡片的残留菜单', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: '卡片甲' } })
+  const created = await host.call('node', { method: 'POST', body: { name: '项目' } })
+  const nodeId = created.json.nodes.find((n) => n.name === '项目').id
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 先右键一张卡片，让「条目菜单」留在状态里
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextMenu', { clientX: 60, clientY: 70, preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+  assert.match(MR.textOf(MR.byClass(view.tree, 'rnv-menu')[0]), /用其它程序打开/, '先弹的是条目菜单')
+
+  // 再右键分组行
+  const nodeRow = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('项目'))
+  assert.ok(nodeRow, '找得到分组行')
+  MR.fire(nodeRow, 'contextMenu', { clientX: 40, clientY: 200, preventDefault() {}, stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const mt = MR.textOf(MR.byClass(view.tree, 'rnv-menu')[0])
+  assert.match(mt, /新建子分组/, '分组菜单里要有「新建子分组」')
+  assert.match(mt, /删除分组/)
+  assert.doesNotMatch(mt, /用其它程序打开/, '不能还是上一张卡片的菜单')
+  // 右键顺带选中该分组：选中态和菜单对象不一致会误删别的分组
+  const active = MR.byClass(view.tree, 'rnv-node').find((r) => r.props['data-active'] === '1' && MR.textOf(r).includes('项目'))
+  assert.ok(active, '右键分组要顺带选中它')
+  assert.equal(nodeId, created.json.nodes.find((n) => n.name === '项目').id)
+  view.unmount()
+})
+
+/**
+ * 列表视图的右键曾经漏了 fetch 候选程序，菜单永远停在「查找可用程序…」。
+ * 卡片和列表行现在共用 openItemMenu，这条用例保证两边都真的去问了一次。
+ */
+test('列表视图右键也会去取候选程序（不能永远卡在「查找可用程序…」）', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'file', target: 'D:\\x.pdf', title: '文档' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 切到列表视图
+  MR.fire(MR.byText(view.tree, '▤ 列表')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  const row = MR.byClass(view.tree, 'rnv-row')[0]
+  assert.ok(row, '列表视图里有行')
+
+  const before = fetchStub.calls.filter((c) => /opener-candidates/.test(c.url)).length
+  MR.fire(row, 'contextMenu', { clientX: 60, clientY: 70, preventDefault() {}, stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+  const after = fetchStub.calls.filter((c) => /opener-candidates/.test(c.url)).length
+  assert.equal(after, before + 1, '列表右鍵必须真的去问候选程序')
+
+  const menu = MR.byClass(view.tree, 'rnv-menu')[0]
+  assert.ok(menu)
+  assert.doesNotMatch(MR.textOf(menu), /查找可用程序…/, '问完了就该显示「用其它程序打开」，不能停在加载态')
+  view.unmount()
+})
+
+/**
+ * 删除确认：以前用原生 confirm()。它有两个问题 ——
+ * 在 Electron 壳里阻塞渲染进程；而且「删分组会连带掉多少东西」这种话
+ * 塞进原生 confirm 的一行文案里根本读不清。
+ */
+test('删分组走应用内确认框，并说清会连掉多少东西', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const n = await host.call('node', { method: 'POST', body: { name: '待删组' } })
+  const nodeId = n.json.nodes.find((x) => x.name === '待删组').id
+  const sub = await host.call('node', { method: 'POST', body: { name: '子组', parentId: nodeId } })
+  assert.ok(sub.json.nodes.find((x) => x.name === '子组'))
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', nodeId } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('待删组'))
+  MR.fire(row, 'contextMenu', { clientX: 40, clientY: 200, preventDefault() {}, stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const delBtn = MR.byText(MR.byClass(view.tree, 'rnv-menu')[0], '✕ 删除分组')[0]
+  assert.ok(delBtn)
+  const before = fetchStub.calls.filter((c) => c.url === 'resource-nav/node' && c.body && c.body.delete).length
+  MR.fire(delBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(
+    fetchStub.calls.filter((c) => c.url === 'resource-nav/node' && c.body && c.body.delete).length,
+    before,
+    '点菜单里的删除只是弹确认框，不能立刻删',
+  )
+  const box = MR.byClass(view.tree, 'rnv-confirm')[0]
+  assert.ok(box, '要弹出应用内确认框')
+  const text = MR.textOf(box)
+  assert.match(text, /1 个子分组/)
+  assert.match(text, /1 条资源/)
+  assert.match(text, /不会自动回到「未分组」/)
+  view.unmount()
+})
+
+/**
+ * 折叠状态必须跟着存档走。以前它是纯内存 state（useState({})），
+ * 重开面板整棵树全部展开 —— 层级一深就得重新折一遍，很难用。
+ */
+test('折叠状态写进存档，重开面板还是折着的', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const p = await host.call('node', { method: 'POST', body: { name: '父组' } })
+  const pid = p.json.nodes.find((x) => x.name === '父组').id
+  await host.call('node', { method: 'POST', body: { name: '孩子组', parentId: pid } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('父组'))
+  const caret = MR.byClass(row, 'rnv-caret')[0]
+  MR.fire(caret, 'click', { stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(
+    MR.byClass(view.tree, 'rnv-node').filter((r) => MR.textOf(r).includes('孩子组')).length,
+    0,
+    '折叠后子分组消失',
+  )
+
+  // 防抖 250ms 后才写盘
+  await new Promise((r) => setTimeout(r, 400))
+  const st = await host.call('state')
+  assert.deepEqual(st.json.settings.collapsed, { [pid]: true }, '折叠状态要落到 settings.collapsed')
+  assert.ok(
+    fetchStub.calls.some((c) => c.url === 'resource-nav/settings' && c.body && c.body.collapsed),
+    '确实走了 settings 接口',
+  )
+  view.unmount()
+
+  // 重新挂一个 Panel（等价于重开面板）：父组应该还是折着的
+  const view2 = render(Panel)
+  await settle()
+  view2.rerender()
+  await settle()
+  assert.equal(
+    MR.byClass(view2.tree, 'rnv-node').filter((r) => MR.textOf(r).includes('孩子组')).length,
+    0,
+    '重开面板时父组仍然是折叠的',
+  )
+  view2.unmount()
+})
+
+test('渲染过程中没有任何 console.error', async () => {
+  const { Panel } = await boot()
+  const errs = []
+  const orig = console.error
+  console.error = (...a) => errs.push(a.join(' '))
+  try {
+    const view = render(Panel)
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    view.unmount()
+  } finally {
+    console.error = orig
+  }
+  assert.deepEqual(errs, [])
+})
+
+test('侧栏图标组件可渲染，且只返回一个节点', async () => {
+  const { client } = await boot()
+  const side = pickSidebar(client.captured, 'resource-nav')
+  assert.ok(side)
+  const v = MR.mount(MR.createElement(side.component, null))
+  assert.ok(v.tree)
+  assert.equal(MR.textOf(v.tree), '🧭')
+  v.unmount()
+})
+
+/**
+ * 这条测的是「测试工具本身」：mini-react 必须像真 React 一样，
+ * 在 hook 数量变化时抛错（React #310）。
+ *
+ * 起因（真实事故）：键盘支持的 useEffect 一开始写在 `if (!s) return …` 早退之后。
+ * 数据从 null 变成有值那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，
+ * 整个 main 槽位崩掉、面板根本不出现 —— 而当时 152 个用例全绿，因为
+ * mini-react 只是按序号默默多建一个 hook。真机冒烟才发现。
+ *
+ * 所以这里反过来验：造一个故意犯这个错的组件，mini-react 必须报错，
+ * 且错误信息要能让人看懂是「hook 数量变了」。
+ */
+test('mini-react 会像真 React 一样拦住「hook 数量变化」（#310 的等价校验）', async () => {
+  let flag = false
+  function Bad(props) {
+    const [n, setN] = MR.useState(0)
+    if (flag) {
+      // 错在：这一帧多了一个 hook
+      MR.useEffect(() => {}, [])
+    }
+    return MR.createElement('div', null, String(n))
+  }
+
+  const v = MR.mount(MR.createElement(Bad, null))
+  assert.ok(v.tree)
+
+  flag = true
+  assert.throws(
+    () => v.rerender(),
+    /hook 数量变了.*上次 1 个.*这次 2 个.*#310/s,
+    'hook 数量变化必须抛错，而不是默默多建一个',
+  )
+  v.unmount()
+})
+
+/* ───────────── 键盘：右键菜单和确认框不能只认鼠标 ───────────── */
+
+/** 造一个假的菜单按钮节点，喂给 `document.querySelectorAll('.rnv-menu button')` */
+function fakeBtn(label) {
+  return {
+    label,
+    focused: false,
+    clicked: 0,
+    focus() {
+      this.focused = true
+      // 真浏览器里 focus 会改 document.activeElement；这里照做，
+      // 否则上下键代码永远读到 null，测不出「在同一组按钮里轮转」。
+      this.ownerDoc.activeElement = this
+    },
+    click() {
+      this.clicked += 1
+    },
+    ownerDoc: null,
+  }
+}
+
+async function openItemMenu(view, doc, title) {
+  const card = MR.byClass(view.tree, 'rnv-card').find((c) => MR.textOf(c).includes(title))
+  assert.ok(card, '要先能看见这张卡片：' + title)
+  MR.fire(card, 'contextMenu', { clientX: 60, clientY: 80, preventDefault() {} })
+  await settle()
+  view.rerender()
+  await settle()
+  return MR.byClass(view.tree, 'rnv-menu')[0]
+}
+
+test('Esc 关掉右键菜单（键盘用户不能被困在浮层里）', async () => {
+  const { Panel, host, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://kbd.test', title: '键盘用例' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.ok(await openItemMenu(view, doc, '键盘用例'))
+  assert.equal(doc.__listenerCount('keydown'), 1, '面板要挂一个 document 级 keydown 监听')
+
+  doc.__fire('keydown', { key: 'Escape' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-menu').length, 0, 'Esc 之后菜单必须消失')
+  view.unmount()
+  assert.equal(doc.__listenerCount('keydown'), 0, '面板卸载要把监听一起摘掉，不能越积越多')
+})
+
+test('Esc 关确认框：遮罩压在最上层，所以它比菜单先关', async () => {
+  const { Panel, host, doc } = await boot()
+  const n = await host.call('node', { method: 'POST', body: { name: '要删的组' } })
+  const nid = n.json.nodes.find((x) => x.name === '要删的组').id
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', nodeId: nid } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('要删的组'))
+  MR.fire(row, 'contextMenu', { clientX: 40, clientY: 200, preventDefault() {}, stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(MR.byClass(view.tree, 'rnv-menu')[0], '✕ 删除分组')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(MR.byClass(view.tree, 'rnv-confirm')[0], '先要有确认框')
+
+  doc.__fire('keydown', { key: 'Escape' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-confirm').length, 0, 'Esc 要能关掉确认框')
+  // 菜单在点「删除分组」时就关了（这是设计），所以此时不该冒出菜单来
+  assert.equal(MR.byClass(view.tree, 'rnv-menu').length, 0, 'Esc 关确认框时不能顺手把菜单又弹出来')
+  view.unmount()
+})
+
+test('上下键在菜单项之间移动，回车执行当前项；没有焦点时回车走第一项', async () => {
+  const { Panel, host, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://kbd2.test', title: '键盘轮转' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  await openItemMenu(view, doc, '键盘轮转')
+
+  const a = fakeBtn('打开')
+  const b = fakeBtn('置顶')
+  const c = fakeBtn('删除')
+  for (const x of [a, b, c]) x.ownerDoc = doc
+  doc.__setQuery('.rnv-menu button', [a, b, c])
+
+  // 没有任何焦点时按↓ → 落到第一项
+  doc.__fire('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.equal(a.focused, true, '第一次按↓应该落在第一项')
+  assert.equal(doc.activeElement, a)
+
+  doc.__fire('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.equal(b.focused, true, '再按↓到第二项')
+  doc.__fire('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.equal(c.focused, true, '到第三项')
+  doc.__fire('keydown', { key: 'ArrowDown', preventDefault() {} })
+  assert.equal(a.focused, true, '最后一项再按↓要回到第一项（不能卡在末尾）')
+
+  doc.__fire('keydown', { key: 'ArrowUp', preventDefault() {} })
+  assert.equal(c.focused, true, '在第二项按↑应该回到第三项')
+
+  doc.__fire('keydown', { key: 'Enter', preventDefault() {} })
+  assert.equal(c.clicked, 1, '回车要执行当前有焦点的那一项')
+  assert.equal(a.clicked, 0, '不能误执行第一项')
+
+  // 焦点丢了（比如点了别处）→ 回车走第一项，而不是什么都不做
+  doc.activeElement = null
+  doc.__fire('keydown', { key: 'Enter', preventDefault() {} })
+  assert.equal(a.clicked, 1, '没有焦点时回车兜底执行第一项')
+
+  view.unmount()
+  doc.__resetQuery()
+})
+
+test('菜单没开时按上下键/回车什么都不做（不能偷偷打开资源）', async () => {
+  const { Panel, host, doc, fetchStub } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://idle.test', title: '没开菜单' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const opened = []
+  const btn = fakeBtn('随便')
+  btn.click = () => opened.push('clicked')
+  btn.ownerDoc = doc
+  doc.__setQuery('.rnv-menu button', [btn])
+
+  const opensBefore = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
+  doc.__fire('keydown', { key: 'ArrowDown', preventDefault() {} })
+  doc.__fire('keydown', { key: 'Enter', preventDefault() {} })
+  await settle()
+
+  assert.deepEqual(opened, [], '菜单没开时回车不能点到任何东西')
+  assert.equal(btn.focused, false, '菜单没开时上下键不该动焦点')
+  assert.equal(MR.byClass(view.tree, 'rnv-menu').length, 0, '也不能凭空弹出个菜单')
+  assert.equal(
+    fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length,
+    opensBefore,
+    '乱按键盘不能顺手把资源打开',
+  )
+  view.unmount()
+  doc.__resetQuery()
+})
+
+test('条目上的自定义图标会出现在卡片和列表行（填过就要看得见）', async () => {
+  const { Panel, host } = await boot()
+  const made = await host.call('item', {
+    method: 'POST',
+    body: { type: 'url', target: 'https://a.com', title: '带图标的', icon: '🚀' },
+  })
+  assert.equal(made.status, 200)
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  view.rerender()
+  await settle()
+
+  const card = MR.byClass(view.tree, 'rnv-card')[0]
+  assert.ok(card, '卡片渲染出来了')
+  assert.ok(MR.textOf(card).includes('🚀'), '卡片上用的是自己填的图标，不是类型默认字形')
+
+  const toggle = MR.findAll(view.tree, (n) => n.type === 'button' && /列表|看板/.test(MR.textOf(n)))[0]
+  MR.fire(toggle, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row = MR.byClass(view.tree, 'rnv-list')[0]
+  assert.ok(MR.textOf(row).includes('🚀'), '列表行上也要有')
+  view.unmount()
+})
+
+test('图标选择器：输入框能自己填，面板里能点常用（两条路都要通）', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 打开「添加」弹窗
+  const addBtn = MR.findAll(view.tree, (n) => n.type === 'button' && /添加/.test(MR.textOf(n)))[0]
+  MR.fire(addBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const mask = MR.byClass(view.tree, 'rnv-mask')[0]
+  assert.ok(mask, '弹窗出来了')
+
+  // 路一：直接在图标输入框里打一个字
+  const iconInput = MR.byClass(mask, 'rnv-icon-input')[0]
+  assert.ok(iconInput, '有图标输入框')
+  MR.typeInto(iconInput, '🦊')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-mask')[0] && MR.byClass(view.tree, 'rnv-icon-input')[0].props.value, '🦊')
+
+  // 路二：展开面板点一个预设
+  const openBtn = MR.findAll(mask, (n) => n.type === 'button' && /选图标/.test(MR.textOf(n)))[0]
+  assert.ok(openBtn, '有「选图标」按钮')
+  MR.fire(openBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const panel = MR.byClass(view.tree, 'rnv-iconpanel')[0]
+  assert.ok(panel, '展开出图标面板')
+  const btns = MR.byClass(panel, 'rnv-iconbtn')
+  assert.ok(btns.length > 10, '面板里有一批可点的图标')
+  MR.fire(btns[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-icon-input')[0].props.value, MR.textOf(btns[0]), '点预设就填进输入框')
+  view.unmount()
+})
+
+test('挑文件按钮在（但测试里不真弹对话框 —— 那要真人点）', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const addBtn = MR.findAll(view.tree, (n) => n.type === 'button' && /添加/.test(MR.textOf(n)))[0]
+  MR.fire(addBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const mask = MR.byClass(view.tree, 'rnv-mask')[0]
+  const labels = MR.findAll(mask, (n) => n.type === 'button').map((b) => MR.textOf(b))
+  assert.ok(labels.some((t) => /挑文件/.test(t)), '有「挑文件」')
+  assert.ok(labels.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」')
+  assert.ok(labels.some((t) => /挑程序/.test(t)), '有「挑程序」')
+  view.unmount()
+})

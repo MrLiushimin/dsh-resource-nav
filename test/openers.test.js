@@ -1,0 +1,232 @@
+// 候选程序解析的单元测试。
+//
+// 这一层本来漏了测试，代价是两个真 bug 上线了几天才被发现：
+//   1) 中文 Windows 的 reg 输出里默认值叫「(默认)」，且 reg.exe 用 GBK 写 stdout，
+//      Node 按 utf8 读成「(Ĭ��)」——只认 '(Default)' 就一个都匹配不到，
+//      表现是「候选程序列表永远是空的」，且不报错。
+//   2) 有的程序把 exe 路径连引号一起写进 App Paths（Visual Studio），
+//      execFile 拿到带引号的路径打不开。
+// 所以这里全部用「本机真实抓到的字符串」当夹具，不用手编的理想格式。
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps } from '../src/host/openers.js'
+
+/* ---------------- parseRegQuery ---------------- */
+
+test('parseRegQuery：解析 key + 值行', () => {
+  const parsed = parseRegQuery(
+    '\r\nHKEY_CLASSES_ROOT\\.pdf\r\n    (Default)    REG_SZ    KWPS.PDF.9\r\n\r\n',
+  )
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].key, 'HKEY_CLASSES_ROOT\\.pdf')
+  assert.deepEqual(parsed[0].values, [{ name: '(Default)', type: 'REG_SZ', value: 'KWPS.PDF.9' }])
+})
+
+test('parseRegQuery：一段里多个值', () => {
+  const parsed = parseRegQuery(
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\App Paths\\chrome.exe\n' +
+    '    (Default)    REG_SZ    C:\\chrome.exe\n' +
+    '    Path    REG_SZ    C:\\Chrome\n',
+  )
+  assert.equal(parsed[0].values.length, 2)
+  assert.equal(parsed[0].values[1].name, 'Path')
+})
+
+test('parseRegQuery：空输入不炸', () => {
+  assert.deepEqual(parseRegQuery(''), [])
+  assert.deepEqual(parseRegQuery(null), [])
+})
+
+/* ---------------- defaultValueOf：本地化默认值的坑 ---------------- */
+
+test('defaultValueOf：英文 (Default)', () => {
+  const parsed = parseRegQuery('HKEY_CLASSES_ROOT\\.pdf\n    (Default)    REG_SZ    KWPS.PDF.9\n')
+  assert.equal(defaultValueOf(parsed), 'KWPS.PDF.9')
+})
+
+test('defaultValueOf：中文 (默认) —— 中文 Windows 真实输出', () => {
+  const parsed = parseRegQuery('HKEY_CLASSES_ROOT\\.pdf\n    (默认)    REG_SZ    KWPS.PDF.9\n')
+  assert.equal(defaultValueOf(parsed), 'KWPS.PDF.9')
+})
+
+// 这是本机实测抓到的原样字节：reg.exe 用 GBK 写 stdout，Node utf8 读出来是这样。
+test('defaultValueOf：GBK 乱码的 (默认) —— 本机真实字符串', () => {
+  const parsed = parseRegQuery('\r\nHKEY_CLASSES_ROOT\\.pdf\r\n    (Ĭ��)    REG_SZ    KWPS.PDF.9\r\n\r\n')
+  assert.equal(defaultValueOf(parsed), 'KWPS.PDF.9')
+})
+
+test('defaultValueOf：没有默认值时返回空串', () => {
+  const parsed = parseRegQuery('HKEY_CLASSES_ROOT\\.md\n    Content Type    REG_SZ    text/markdown\n')
+  assert.equal(defaultValueOf(parsed), '')
+})
+
+/* ---------------- pickExeFromCommand ---------------- */
+
+test('pickExeFromCommand：带引号的命令，参数里的 %1 被丢掉', () => {
+  const r = pickExeFromCommand('"D:\\WPS\\office6\\wps.exe" /prometheus /pdf "%1"')
+  assert.equal(r.cmd, 'D:\\WPS\\office6\\wps.exe')
+  assert.deepEqual(r.args, ['/prometheus', '/pdf'])
+})
+
+test('pickExeFromCommand：无引号的裸命令', () => {
+  const r = pickExeFromCommand('notepad.exe %1')
+  assert.equal(r.cmd, 'notepad.exe')
+  assert.deepEqual(r.args, [])
+})
+
+test('pickExeFromCommand：空 / 坏输入返回 null', () => {
+  assert.equal(pickExeFromCommand(''), null)
+  assert.equal(pickExeFromCommand('   '), null)
+  assert.equal(pickExeFromCommand('"unterminated'), null)
+})
+
+/* ---------------- parseAppPaths：引号路径的坑 ---------------- */
+
+test('parseAppPaths：普通路径', () => {
+  const out = parseAppPaths(
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe\n' +
+    '    (Default)    REG_SZ    C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe\n',
+  )
+  assert.deepEqual(out, [
+    { name: 'chrome.exe', cmd: 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe' },
+  ])
+})
+
+// Visual Studio 真实把引号写进了注册表值里
+test('parseAppPaths：剥掉包住路径的引号（Visual Studio 就这样）', () => {
+  const out = parseAppPaths(
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\devenv.exe\n' +
+    '    (Default)    REG_SZ    "C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\common7\\ide\\devenv.exe"\n',
+  )
+  assert.equal(out[0].cmd, 'C:\\Program Files\\Microsoft Visual Studio\\2022\\Community\\common7\\ide\\devenv.exe')
+  assert.ok(!out[0].cmd.includes('"'), '路径里不能残留引号，否则 execFile 打不开')
+})
+
+test('parseAppPaths：只看 .exe 的键', () => {
+  const out = parseAppPaths(
+    'HKEY_LOCAL_MACHINE\\SOFTWARE\\App Paths\\something.txt\n' +
+    '    (Default)    REG_SZ    C:\\x.txt\n',
+  )
+  assert.deepEqual(out, [])
+})
+
+/* ---------------- prettyLabel ---------------- */
+
+test('prettyLabel：认得的程序给中文名', () => {
+  assert.equal(prettyLabel('C:\\chrome.exe'), 'Chrome')
+  assert.equal(prettyLabel('D:\\360se6\\Application\\360se.exe'), '360 安全浏览器')
+  assert.equal(prettyLabel('C:\\Windows\\explorer.exe'), '资源管理器')
+})
+
+test('prettyLabel：不认得就给首字母大写', () => {
+  assert.equal(prettyLabel('C:\\SomeTool\\mytool.exe'), 'Mytool')
+})
+
+test('prettyLabel：带引号也能解析出名字', () => {
+  assert.equal(prettyLabel('"C:\\Program Files\\Microsoft Visual Studio\\devenv.exe"'), 'Visual Studio')
+})
+
+test('prettyLabel：空输入有兜底', () => {
+  assert.equal(prettyLabel(''), '程序')
+})
+
+/* ---------------- rankCandidates ---------------- */
+
+test('rankCandidates：按 cmd 去重，保留第一个', () => {
+  const out = rankCandidates([
+    { label: 'A', cmd: 'C:\\x.exe' },
+    { label: 'B', cmd: 'c:\\X.EXE' },
+  ], 'file')
+  assert.equal(out.length, 1)
+  assert.equal(out[0].label, 'A')
+})
+
+test('rankCandidates：丢掉没有 cmd 的项', () => {
+  const out = rankCandidates([{ label: 'nope' }, null, { cmd: 'C:\\ok.exe' }], 'file')
+  assert.equal(out.length, 1)
+})
+
+test('rankCandidates：没给 label 时用 prettyLabel 补', () => {
+  const out = rankCandidates([{ cmd: 'C:\\chrome.exe' }], 'url')
+  assert.equal(out[0].label, 'Chrome')
+})
+
+test('rankCandidates：最多 40 项', () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ cmd: 'C:\\p' + i + '.exe' }))
+  assert.equal(rankCandidates(many, 'file').length, 40)
+})
+
+/* ---------------- isLikelyApp / prettyLabel 的补充 ---------------- */
+
+test('isLikelyApp：系统组件和卸载残留不进「我的应用」清单', () => {
+  // 这些都是这台机器的 App Paths 里真实存在、但点开毫无意义的项。
+  // 曾经它们全被列进了「从已安装应用里选」，用户只会困惑
+  // 「licensemanagershellext 是什么？我为什么要收藏它？」
+  for (const noise of [
+    'licensemanagershellext.exe',
+    'ShellMCPServers.Packaging.exe',
+    'wab.exe',
+    'wabmig.exe',
+    'usmsso.exe',
+    'TabTip.exe',
+    'GetHelp.exe',
+    'iexplore.exe',
+    // 第二批：这台机器重启后仍然漏出来的服务端组件
+    'Iediagcmd.exe',
+    'Store.exe',
+    'winget.exe',
+    'wsl.exe',
+    'XboxPcAppCE.exe',
+    'XboxPcAppAdminServer.exe',
+    'WindowsPackageManagerServer.exe',
+    'Pip3.13.exe',
+    'Pythonw3.13.exe',
+  ]) {
+    assert.equal(isLikelyApp(noise), false, noise + ' 不该被当成应用')
+  }
+  for (const app of ['Code.exe', 'chrome.exe', 'Xshell.exe', 'Evernote.exe', 'WPS.exe']) {
+    assert.equal(isLikelyApp(app), true, app + ' 应当算应用')
+  }
+  // 传完整路径也要认得出来
+  assert.equal(isLikelyApp('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'), true)
+  assert.equal(isLikelyApp('C:\\Windows\\SysWOW64\\TabTip.exe'), false)
+  assert.equal(isLikelyApp(''), false)
+})
+
+test('prettyLabel：常见应用给品牌名，不认识的按 exe 名兜底成首字母大写', () => {
+  assert.equal(prettyLabel('C:\\x\\Xshell.exe'), 'Xshell')
+  assert.equal(prettyLabel('C:\\x\\Evernote.exe'), '印象笔记')
+  assert.equal(prettyLabel('C:\\x\\vlc.exe'), 'VLC')
+  assert.equal(prettyLabel('C:\\x\\dingtalklauncher.exe'), '钉钉')
+  assert.equal(prettyLabel('C:\\x\\someapp.exe'), 'Someapp')
+})
+
+test('shapeKnownApps：应用清单里不该出现系统组件，且名字要能看懂', () => {
+  // 输入用这台机器真实抓到的 App Paths 片段（含噪音项）
+  const parsed = [
+    { name: 'chrome.exe', cmd: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' },
+    { name: 'LicensemanagerShellExt.exe', cmd: 'C:\\Windows\\system32\\LicensemanagerShellExt.exe' },
+    { name: 'ShellMCPServers.Packaging.exe', cmd: 'C:\\Windows\\system32\\ShellMCPServers.Packaging.exe' },
+    { name: 'Code.exe', cmd: 'C:\\Program Files\\Microsoft VS Code\\Code.exe' },
+    { name: 'TabTip.exe', cmd: 'C:\\Windows\\System32\\TabTip.exe' },
+    // 重复项（大小写不同）只留一个
+    { name: 'chrome.exe', cmd: 'C:\\PROGRAM FILES\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE' },
+  ]
+  const out = shapeKnownApps(parsed)
+  const names = out.map((a) => a.label)
+  assert.equal(out.length, 2, '只剩 Chrome 和 VS Code 两个是给人用的，实际：' + names.join(', '))
+  assert.ok(names.includes('Chrome'))
+  assert.ok(names.includes('VS Code'))
+  for (const noise of ['Licensemana', 'ShellMCPServers', 'TabTip']) {
+    assert.ok(!names.some((n) => n.includes(noise)), noise + ' 不该出现')
+  }
+  // 大小写不同的同一条 exe 必须只出现一次
+  assert.equal(out.filter((a) => /chrome/i.test(a.cmd)).length, 1)
+})
+
+test('shapeKnownApps：空输入和脏输入都不抛错', () => {
+  assert.deepEqual(shapeKnownApps([]), [])
+  assert.deepEqual(shapeKnownApps(null), [])
+  assert.deepEqual(shapeKnownApps([null, {}, { name: 'x.exe' }]), [])
+})

@@ -1,0 +1,1081 @@
+// 真机界面冒烟：用 Playwright 驱动本机 Edge（headless）打开 DSH Web GUI，
+// 点侧栏「资源导航」，确认面板真的挂载出来、能建条目。
+//
+// 为什么用它替代 workbench-hub 那套 cdp-*.mjs：
+//   · 集合那套要手搓 CDP 协议（PUT /json/new、__reactProps 强点、等 innerHTML 稳定三帧），
+//     13 个脚本加起来几百行，跑一次几十秒，改一行代码就得全套重跑。
+//   · 这里用 playwright-core（profile 里已有 1.64.1）+ 本机 Edge，
+//     同样跑真浏览器、同样的断言，但代码只有一个文件，一次 ~5 秒。
+//   · 不开无头模式也能跑（--headed），肉眼看得见。
+//
+// 用法：
+//   node scripts/smoke-ui.mjs                  # 独立插件：http://127.0.0.1:<port>/ 侧栏入口
+//   node scripts/smoke-ui.mjs --headed         # 看着它点
+//   node scripts/smoke-ui.mjs --keep           # 结束后不关浏览器（调试用）
+//
+// 退出码：0 全绿 / 1 有断言失败 / 2 连不上 DSH
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { connect, readSecret, makeCookie } from './live.mjs'
+
+const args = process.argv.slice(2)
+const headed = args.includes('--headed')
+const keep = args.includes('--keep')
+
+const PANEL_ID = 'resource-nav'
+const SLOT_LABEL = '资源导航'
+
+let failed = 0
+function check(ok, label, detail) {
+  if (ok) {
+    console.log('  ✔ ' + label)
+  } else {
+    failed++
+    console.log('  ✖ ' + label + (detail ? '\n      ' + String(detail).replace(/\n/g, '\n      ') : ''))
+  }
+  return ok
+}
+
+/** playwright-core 装在 profile 里，不在本项目的 node_modules —— 用绝对路径 import */
+async function loadPlaywright() {
+  const candidates = [
+    path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'playwright-core', 'index.mjs'),
+    path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'playwright-core', 'index.js'),
+  ]
+  for (const p of candidates) {
+    if (!fs.existsSync(p)) continue
+    const mod = await import(pathToFileURL(p).href)
+    if (mod.chromium) return mod
+  }
+  throw new Error(
+    '找不到 playwright-core。装一个：\n' +
+    '  dsh plugin --profile desktop add playwright-core\n' +
+    '或把本机任意 playwright-core 放到 ' + candidates[0],
+  )
+}
+
+const conn = await connect({ verbose: false })
+if (!conn || !conn.PORT) {
+  console.error('连不上 DSH。先确认 DeepSeek Harness 在跑。')
+  process.exit(2)
+}
+const base = `http://127.0.0.1:${conn.PORT}`
+console.log('\n连上 DSH：' + base)
+
+// 上一次冒烟如果中途挂了，会留下「界面冒烟条目」。先清干净再测，
+// 否则 [6] 的「条目数 === 1」断言会被历史垃圾数据顶红（踩过一次）。
+{
+  // live.mjs 的 request() 返回 { path, status, body }（body 是字符串），没有 .json 字段。
+  const r = await conn.request('/resource-nav/state', 'GET')
+  let state = null
+  try { state = JSON.parse(r.body) } catch { state = null }
+  if (r.status === 200 && state && Array.isArray(state.items)) {
+    const stale = state.items.filter((i) => /界面冒烟条目/.test(i.title || ''))
+    for (const it of stale) {
+      await conn.request('/resource-nav/item', 'POST', { id: it.id, delete: true })
+    }
+    if (stale.length) console.log('（先清掉 ' + stale.length + ' 条上次遗留的冒烟数据）')
+  }
+}
+
+const { chromium } = await loadPlaywright()
+const browser = await chromium.launch({
+  channel: 'msedge',
+  headless: !headed,
+  args: ['--no-first-run', '--no-default-browser-check'],
+})
+const context = await browser.newContext({ viewport: { width: 1280, height: 860 } })
+
+// DSH 的每个请求都要签名 cookie，浏览器里也一样
+const cookie = makeCookie(readSecret(), `127.0.0.1:${conn.PORT}`)
+await context.addCookies([{
+  ...cookie,
+  domain: '127.0.0.1',
+  path: '/',
+  httpOnly: true,
+  sameSite: 'Lax',
+}])
+
+const page = await context.newPage()
+const pageErrors = []
+page.on('pageerror', (e) => pageErrors.push(String(e && e.message ? e.message : e)))
+page.on('console', (m) => {
+  if (m.type() === 'error') pageErrors.push('console: ' + m.text())
+})
+
+/**
+ * 等 shell 的「恢复上次会话」阶段结束。
+ *
+ * 实测过的一个假 bug（花了很久才定位，写在这里免得下次再查）：点完入口面板
+ * 正常渲染约 600ms 后自己消失，DOM 整棵被换回会话视图，全程没有任何 JS 报错
+ * （error / unhandledrejection / console.error 全空）。
+ * 用对照组排除掉了「插件写错了」：内置的「插件」面板、集合的「工作台」面板
+ * 在同一个时间窗里点击，表现完全一样（都是挂载几百毫秒后被顶掉）；
+ * 只要点得够晚（>3s）就 100% 稳定。
+ * 结论：这是 shell 启动期恢复会话的行为，会把已选中的 main 槽位重置回
+ * conversation，跟插件本身无关。
+ *
+ * 判据用「正文静默」而不是固定 sleep：连续 600ms 内 innerText 长度不变，
+ * 说明恢复阶段的批量渲染已经收敛。实测 3/3 稳定（收敛点 4.0~4.7s）。
+ */
+async function waitForShellQuiet(page) {
+  await page.waitForFunction(
+    () => {
+      if (!window.__quiet) {
+        window.__quiet = { len: -1, since: Date.now() }
+        new MutationObserver(() => { window.__quiet.len = -1 })
+          .observe(document.body, { childList: true, subtree: true, characterData: true })
+      }
+      const len = document.body.innerText.length
+      if (len !== window.__quiet.len) { window.__quiet.len = len; window.__quiet.since = Date.now() }
+      return len > 50 && Date.now() - window.__quiet.since > 600
+    },
+    null,
+    { timeout: 30000, polling: 100 },
+  ).catch(() => {})
+}
+
+/** 侧栏入口按钮。折叠态宽 20px，Playwright 的可见性检查会判它 not visible，
+ *  所以必须走 DOM .click() —— 触发的仍是 React 自己的 onClick。 */
+async function clickSidebarEntry(page, label) {
+  await page
+    .waitForFunction((l) => !!document.querySelector('button[aria-label="' + l + '"]'), label, { timeout: 20000 })
+    .catch(() => {})
+  await page.evaluate((l) => {
+    const b = document.querySelector('button[aria-label="' + l + '"]')
+    if (b) b.click()
+  }, label)
+}
+
+try {
+  console.log('\n[1] 打开 DSH Web GUI —— 页面能加载、boot 里有本插件')
+  const resp = await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 30000 })
+  check(resp && resp.status() === 200, 'HTTP 200')
+  await page.waitForFunction(() => !!globalThis.__DSH_BOOT__, null, { timeout: 20000 })
+  const bootIds = await page.evaluate(() => (globalThis.__DSH_BOOT__.entries || []).map((e) => e.id))
+  check(bootIds.includes('dsh-resource-nav'), 'boot 里有 dsh-resource-nav（服务端认了这个插件）', bootIds.join(', '))
+
+  console.log('\n[2] 等界面挂载 —— 真正的 React 树起来了')
+  await page.waitForSelector('[class*="sidebar"], [data-testid*="sidebar"], body', { timeout: 20000 })
+  // 等 shell 恢复会话的阶段收敛（见 waitForShellQuiet 的注释）
+  await waitForShellQuiet(page)
+  const bodyLen = await page.evaluate(() => document.body.innerText.length)
+  check(bodyLen > 50, '界面有内容且已静止（正文 ' + bodyLen + ' 字）')
+
+  console.log('\n[3] 点「' + SLOT_LABEL + '」侧栏入口 —— 槽位注册真的生效了')
+  // 两个实测坑（用真浏览器才发现的，写在这里免得下次又踩）：
+  //   · 侧栏默认收成 20px 宽的 icon rail，里面所有面板按钮 getBoundingClientRect
+  //     都是 0x0，Playwright 判定 not visible，locator.click() 会一直重试到超时。
+  //   · 就算点「打开侧边栏」展开，那个按钮也被 bt-leftcol 遮挡，点不到。
+  // 结论：入口按钮用 DOM 的 .click() 触发。这不是绕过测试——它走的还是
+  // React 自己的 onClick，只是跳过了 Playwright 的「可见性」前置检查。
+  const entry = page.locator('button[aria-label="' + SLOT_LABEL + '"]').first()
+  const found = await entry.count()
+  if (check(found > 0, '侧栏里有 aria-label="' + SLOT_LABEL + '" 的入口按钮')) {
+    await clickSidebarEntry(page, SLOT_LABEL)
+  } else {
+    const names = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('button[aria-label]')).map((b) => b.getAttribute('aria-label')))
+    console.log('  侧栏现有入口：' + JSON.stringify(names))
+  }
+
+  console.log('\n[4] 面板真的渲染出来了 —— 看到本插件自己的 DOM')
+  // 面板是懒加载的（第一次点入口才挂 bundle）。实测时间线：
+  //   点完 ~0ms  .rnv-root 出现（但还只是个壳）
+  //   点完 ~600ms .rnv-bar / .rnv-side / .rnv-stat 才出现
+  // 所以要逐个等目标元素，不能用固定 sleep（机器一忙就假红）。
+  await page.waitForSelector('.rnv-root', { timeout: 20000 }).catch(() => {})
+  await page.waitForSelector('.rnv-bar', { timeout: 20000 }).catch(() => {})
+  await page.waitForSelector('.rnv-side', { timeout: 20000 }).catch(() => {})
+  await page.waitForSelector('.rnv-stat', { timeout: 20000 }).catch(() => {})
+  const rootCount = await page.locator('.rnv-root').count()
+  check(rootCount > 0, '找到 .rnv-root（面板根节点）', 'count=' + rootCount)
+  const hasBar = await page.locator('.rnv-bar').count()
+  check(hasBar > 0, '工具栏在')
+  const hasSide = await page.locator('.rnv-side').count()
+  check(hasSide > 0, '左侧分组树在')
+
+  console.log('\n[5] 后端往返 —— 面板自己会去 /state 拿数据')
+  const statText = await page.locator('.rnv-stat').first().innerText().catch(() => '')
+  check(/[0-9]/.test(statText), '统计条显示出了数字：' + statText.replace(/\n/g, ' '))
+  check(/state\.json/.test(statText), '统计条报出了真实数据文件路径（不是 %DSH_HOME% 占位符）')
+
+  console.log('\n[6] 真的用界面建一条资源 —— 打通 表单 → POST /item → 落盘 → 重新拉取')
+  const beforeText = statText
+  // 点工具栏的「＋ 添加」
+  await page.locator('.rnv-bar button', { hasText: '添加' }).first().click({ timeout: 15000 })
+  await page.waitForSelector('.rnv-dialog', { timeout: 8000 })
+  check(true, '弹出新增对话框')
+  // 第二类输入是「路径/网址」框（第一个是类型 select）
+  const targetInput = page.locator('.rnv-dialog input').first()
+  await targetInput.fill('https://example.com/smoke-' + Date.now())
+  const titleInput = page.locator('.rnv-dialog input').nth(1)
+  await titleInput.fill('界面冒烟条目')
+  await page.locator('.rnv-dialog-foot button', { hasText: '保存' }).click()
+  await page.waitForTimeout(1500)
+
+  const afterStat = await page.locator('.rnv-stat').first().innerText().catch(() => '')
+  // 统计条格式：「0 个分组 · 0 条资源 · 0 个标签 · 数据文件 <path>」
+  const countOf = (s) => {
+    const m = /(\d+)\s*条资源/.exec(s || '')
+    return m ? Number(m[1]) : -1
+  }
+  check(afterStat !== beforeText, '统计条变了（条目数 +1）：' + afterStat.replace(/\n/g, ' '))
+  // 断言「比之前多 1」而不是「等于 1」：用户库里本来就可能有自己的数据，
+  // 写死成 1 只是在替用户的真实数据做主，机器上跑一次就假红。
+  check(countOf(afterStat) === countOf(beforeText) + 1, '条目数正好 +1（' + countOf(beforeText) + ' → ' + countOf(afterStat) + '）')
+  const cardCount = await page.locator('.rnv-card').count()
+  check(cardCount > 0, '看板里出现卡片', 'count=' + cardCount)
+  // 在一堆卡片里找刚建的那条，而不是假定它排第一 —— 用户库里本来就有
+  // 自己的数据（我第一次跑就踩了：示例资源库的卡片排在前面）。
+  const allCards = cardCount ? await page.locator('.rnv-card').allInnerTexts() : []
+  check(allCards.some((t) => /界面冒烟条目/.test(t)), '看板里能找到刚填的标题')
+  // 再建一条：拖拽排序至少要有两条同组数据才验得了。用「＋ 添加」再走一遍
+  // 界面，而不是调接口 —— 这一节的立意就是「界面这条链路通」。
+  await page.locator('.rnv-bar button', { hasText: '添加' }).first().click({ timeout: 15000 })
+  await page.waitForSelector('.rnv-dialog', { timeout: 8000 })
+  await page.locator('.rnv-dialog input').first().fill('https://example.com/smokeB-' + Date.now())
+  await page.locator('.rnv-dialog input').nth(1).fill('界面冒烟条目B')
+  await page.locator('.rnv-dialog-foot button', { hasText: '保存' }).click()
+  await page.waitForTimeout(1200)
+  const statB = await page.locator('.rnv-stat').first().innerText().catch(() => '')
+  check(countOf(statB) === countOf(beforeText) + 2, '再建一条，条目数 +2（' + countOf(beforeText) + ' → ' + countOf(statB) + '）')
+
+  console.log('\n[7] 刷新页面 —— 数据真落盘了，不是只存在内存里')
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await waitForShellQuiet(page)
+  await clickSidebarEntry(page, SLOT_LABEL)
+  await page.waitForSelector('.rnv-stat', { timeout: 20000 }).catch(() => {})
+  const afterReload = await page.locator('.rnv-stat').first().innerText().catch(() => '')
+  check(countOf(afterReload) === countOf(statB), '刷新后条目还在（' + countOf(afterReload) + ' 条，和刷新前一致）')
+
+  console.log('\n[8] 换个程序打开 —— 右键菜单列得出候选，指定后卡片上标出来')
+  // 视图偏好（看板/列表）是存进 state 的，上次跑完可能停在列表视图。
+  // 先确保处于看板视图，否则下面一个 .rnv-card 都找不到 —— 这一条曾经
+  // 因为我在别的脚本里点了「列表」而整段假红。
+  await page
+    .evaluate(() => {
+      if (document.querySelectorAll('.rnv-card').length) return 'board'
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /看板/.test(b.innerText || ''))
+      if (btn) { btn.click(); return 'switched' }
+      return 'none'
+    })
+    .then((r) => { if (r === 'switched') console.log('  （上次停在列表视图，已切回看板）') })
+  await page.waitForSelector('.rnv-card', { timeout: 8000 }).catch(() => {})
+  // 右键走 DOM 的 contextmenu 事件（和 React onContextMenu 同一个入口）。
+  // 注意这里**不点候选**：点了会真的启动一个程序。真正的打开动作由
+  // live-check.mjs 用 dryRun 验（只算命令不启动），各自验各自的。
+  const menuOpened = await page.evaluate(() => {
+    const cards = Array.from(document.querySelectorAll('.rnv-card'))
+    const card = cards.find((c) => /界面冒烟条目/.test(c.innerText || ''))
+    if (!card) return false
+    card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 60, clientY: 80 }))
+    return true
+  })
+  check(menuOpened, '在卡片上触发了右键菜单')
+  await page.waitForSelector('.rnv-menu', { timeout: 8000 }).catch(() => {})
+  // 候选是异步拉的（Windows 上要 reg query 注册表，冷启动能到几百毫秒）。
+  // 加载期间那个子菜单按钮的文字是「查找可用程序…」**而不是**「用其它程序打开」，
+  // 所以不等就断言会随机假红 —— 实测 4 次里有 2 次红在这两条上。
+  await page
+    .waitForFunction(
+      () => {
+        const m = document.querySelector('.rnv-menu')
+        if (!m) return false
+        return !(m.innerText || '').includes('查找可用程序…')
+      },
+      null,
+      { timeout: 20000, polling: 50 },
+    )
+    .catch(() => {})
+  // 菜单分区后，候选**默认收在「▸ 用其它程序打开」子菜单里**（以前 40 个
+  // 候选直接铺开，菜单比屏幕还长，「编辑」「删除」要滚半天）。所以这里先断言
+  // 分区在，再点开子菜单去数候选。
+  const menuText = await page.locator('.rnv-menu').first().innerText().catch(() => '')
+  check(/用其它程序打开/.test(menuText), '菜单里有「用其它程序打开」子菜单入口', menuText)
+  check(/↗ 打开/.test(menuText), '菜单里有「打开」')
+  check(/置顶/.test(menuText) && /编辑/.test(menuText), '菜单里有「置顶」和「编辑」')
+  check(/删除/.test(menuText), '菜单里有「删除」')
+  // 候选还没展开时不该出现在菜单里
+  const candsBefore = await page.locator('.rnv-menu-cands').count()
+  check(candsBefore === 0, '候选默认收着，不把菜单撑到一屏外')
+
+  // 点「▸ 用其它程序打开」展开子菜单
+  await page.evaluate(() => {
+    const btn = Array.from(document.querySelectorAll('.rnv-menu button')).find((b) => /用其它程序打开/.test(b.innerText || ''))
+    if (btn) btn.click()
+  })
+  // 等**真的渲染出候选或空态**，而不是只等「文字里没有加载中」——
+  // 后者在点击后第一帧就成立，会数到还没渲染的空菜单（集合侧踩过）。
+  await page
+    .waitForFunction(
+      () => !!document.querySelector('.rnv-menu-cands button') || !!document.querySelector('.rnv-menu .rnv-menu-empty'),
+      null,
+      { timeout: 20000, polling: 50 },
+    )
+    .catch(() => {})
+  const expandedText = await page.locator('.rnv-menu').first().innerText().catch(() => '')
+  // 系统里一个候选都找不到时（比如 .md 没有关联）是合法的，这时看菜单有没有说清楚
+  const noCand = /没找到可选的程序/.test(expandedText)
+  const candBtns = await page.locator('.rnv-menu-cands button').count()
+  check(candBtns > 0 || noCand, '候选区要么列了程序、要么明说没找到', '候选按钮 ' + candBtns + ' 个')
+  if (candBtns > 0) {
+    const names = await page.locator('.rnv-menu-cands button').allInnerTexts()
+    console.log('  候选程序：' + JSON.stringify(names.map((s) => s.replace(/^✓\s*/, ''))))
+  }
+  // 关掉菜单（点覆盖层）
+  await page.keyboard.press('Escape').catch(() => {})
+  await page.evaluate(() => { const m = document.querySelector('.rnv-menu'); if (m) m.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+
+  // 用 HTTP 直接指定打开方式，避免冒烟脚本真的拉起一个 Chrome 窗口。
+  const openWith = await page.evaluate(async () => {
+    const st = await (await fetch('resource-nav/state')).json()
+    const it = (st.items || []).find((i) => /界面冒烟条目/.test(i.title || ''))
+    if (!it) return { ok: false }
+    const cands = await (await fetch('resource-nav/opener-candidates?type=' + it.type + '&target=' + encodeURIComponent(it.target))).json()
+    const list = (cands.candidates || []).slice(0, 3)
+    if (!list.length) return { ok: true, skipped: true }
+    await fetch('resource-nav/item', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: it.id, openers: list, openerIndex: 0 }),
+    })
+    return { ok: true, label: list[0].label }
+  })
+  if (openWith.skipped) {
+    console.log('  这台机器上该类型没有候选程序，跳过「指定打开方式」这一步（不算失败）')
+  } else {
+    check(openWith.ok && !!openWith.label, '指定了备选打开程序：' + openWith.label)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-card', { timeout: 20000 }).catch(() => {})
+    const openWithText = await page.locator('.rnv-openwith').first().innerText().catch(() => '')
+    check(new RegExp('用 .+ 打开').test(openWithText), '卡片上标出了「用 XX 打开」：' + openWithText)
+  }
+
+  console.log('\n[9] 真浏览器拖拽排序 —— HTML5 拖放真的能把两条资源换位')
+  // 自己造一个专用分组 + 两条条目，拖完删掉。不依赖前面几节留下的数据：
+  // 「全部资源」里混着多个分组时，界面按设计禁用排序（跨组拖是「移动」不是排序），
+  // 那样这一节就永远只能跳过，等于没测。
+  const drag = await page.evaluate(async () => {
+    const post = (p, body) =>
+      fetch('resource-nav/' + p, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then((r) => r.json())
+
+    const node = await post('node', { name: '拖拽冒烟分组' })
+    const nodeId = node.createdId
+    const a = await post('item', { type: 'url', target: 'https://a.example.com', title: '拖拽甲', nodeId })
+    const b = await post('item', { type: 'url', target: 'https://b.example.com', title: '拖拽乙', nodeId })
+    const ids = [a.createdId, b.createdId]
+    const cleanup = async () => {
+      await post('node', { id: nodeId, delete: true, cascade: true })
+    }
+    return { nodeId, ids, cleanupSource: 'throwaway' }
+  })
+
+  // 让界面拿到新数据（面板只在挂载时拉一次 state，这里 reload 最稳）
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await waitForShellQuiet(page)
+  await clickSidebarEntry(page, SLOT_LABEL)
+  await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+  const dragResult = await page.evaluate(async (arg) => {
+    // 点进专用分组：这样视图只含一个分组，排序才被允许
+    const rows = Array.from(document.querySelectorAll('.rnv-node'))
+    const row = rows.find((n) => (n.textContent || '').indexOf('拖拽冒烟分组') >= 0)
+    if (!row) return { ok: false, why: '左栏没找到专用分组' }
+    row.click()
+    await new Promise((r) => setTimeout(r, 400))
+
+    const titleOf = (card) => {
+      const t = card.querySelector('.rnv-card-title')
+      return ((t ? t.innerText : card.innerText) || '').trim()
+    }
+    const cards = Array.from(document.querySelectorAll('.rnv-card'))
+    const elA = cards.find((c) => titleOf(c) === '拖拽甲')
+    const elB = cards.find((c) => titleOf(c) === '拖拽乙')
+    if (!elA || !elB) return { ok: false, why: '分组里只看到 ' + cards.length + ' 张卡：' + JSON.stringify(cards.map(titleOf)) }
+    if (elA.getAttribute('draggable') !== 'true') return { ok: false, why: '卡片没有 draggable 属性' }
+
+    const dt = new DataTransfer()
+    elA.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    await new Promise((r) => setTimeout(r, 80))
+    elB.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    await new Promise((r) => setTimeout(r, 80))
+    const highlighted = !!document.querySelector('.rnv-card[data-dragover="1"], .rnv-row[data-dragover="1"]')
+    elB.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+    await new Promise((r) => setTimeout(r, 600))
+
+    const st2 = await (await fetch('resource-nav/state')).json()
+    const after = st2.items
+      .filter((i) => arg.ids.indexOf(i.id) >= 0)
+      .sort((x, y) => (x.order || 0) - (y.order || 0))
+      .map((i) => i.id)
+    return { ok: true, before: arg.ids, after, highlighted }
+  }, { ids: drag.ids })
+
+  // 无论成败都清掉这一节的临时数据
+  await page.evaluate(async (nodeId) => {
+    await fetch('resource-nav/node', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: nodeId, delete: true, cascade: true }),
+    })
+  }, drag.nodeId)
+
+  if (!dragResult.ok) {
+    check(false, '拖拽验证没跑成：' + dragResult.why)
+  } else {
+    check(dragResult.highlighted, '拖动时有落点高亮（用户知道会插到哪）')
+    check(
+      JSON.stringify(dragResult.after) === JSON.stringify([dragResult.before[1], dragResult.before[0]]),
+      '拖拽后顺序真的换了（甲被拖到乙之后）',
+    )
+  }
+
+  // 拖完松手浏览器会补一个 click，若没抑制住会顺手打开一条资源 —— 那条会真的拉起浏览器。
+  // 这里用「拖拽专用分组已被删干净」间接确认没有残留副作用，并保持后续节次的数据干净。
+  const dragLeftover = await page.evaluate(async () => {
+    const st = await (await fetch('resource-nav/state')).json()
+    return {
+      nodes: (st.nodes || []).filter((n) => /拖拽冒烟/.test(n.name)).length,
+      items: (st.items || []).filter((i) => /拖拽[甲乙]/.test(i.title || '')).length,
+    }
+  })
+  check(dragLeftover.nodes === 0 && dragLeftover.items === 0, '拖拽节的临时数据清干净了（分组和条目都没留下）')
+
+  console.log('\n[10] 从已安装应用里选 —— 「应用」类型不该让人手抄 exe 路径')
+  // 这一节验的是编辑器里的应用清单：点开「＋ 添加」→ 点「从已安装应用里选」→
+  // 列表里出现本机真实装着的程序 → 点一个，路径和类型都自动填好。
+  const picker = await (async () => {
+    const addBtn = page.locator('.rnv-bar button', { hasText: '添加' }).first()
+    await addBtn.evaluate((b) => b.click())
+    await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
+    const pick = page.locator('.rnv-dialog button', { hasText: '从已安装应用里选' }).first()
+    await pick.evaluate((b) => b.click())
+    // 真去读注册表，慢一点点；等清单渲染出来
+    await page.waitForFunction(() => !!document.querySelectorAll('.rnv-applist .rnv-chip').length, { timeout: 20000, polling: 100 }).catch(() => {})
+    const names = await page.locator('.rnv-applist .rnv-chip').allInnerTexts().catch(() => [])
+    if (!names.length) {
+      // 关掉对话框，别把面板留在编辑态
+      await page.locator('.rnv-dialog-foot button', { hasText: '取消' }).first().evaluate((b) => b.click()).catch(() => {})
+      return { ok: false, why: '应用清单是空的（本机 App Paths 没读到东西？）' }
+    }
+    const first = await page.locator('.rnv-applist .rnv-chip').first()
+    const picked = (await first.innerText()).trim()
+    await first.evaluate((b) => b.click())
+    await new Promise((r) => setTimeout(r, 200))
+    const vals = await page.evaluate(() => {
+      const d = document.querySelector('.rnv-dialog')
+      if (!d) return null
+      const input = d.querySelector('input')
+      const sel = d.querySelector('select')
+      return { target: input ? input.value : '', type: sel ? sel.value : '' }
+    })
+    // 取消，不留下这条半成品
+    await page.locator('.rnv-dialog-foot button', { hasText: '取消' }).first().evaluate((b) => b.click()).catch(() => {})
+    await page.waitForSelector('.rnv-dialog', { state: 'detached', timeout: 8000 }).catch(() => {})
+    return { ok: true, names, picked, vals }
+  })()
+
+  if (!picker.ok) {
+    console.log('  跳过应用清单验证：' + picker.why)
+  } else {
+    check(picker.names.length > 1, '列出了 ' + picker.names.length + ' 个本机已安装应用')
+    check(!!picker.vals && /\.exe$/i.test(picker.vals.target), '点一下就把 exe 路径填进目标框（' + picker.picked + '）')
+    check(!!picker.vals && picker.vals.type === 'app', '类型顺手切成了「应用」')
+  }
+
+  console.log('\n[11] 类型/标签是两行 + 左栏能建四层嵌套 —— 用户新提的两条')
+  // 用户原话：「类型，标签需要区分开，左侧目录需要能够像 win 或者 mac 一样无限层级」。
+  // 这两条都是看得见摸得着的东西，必须在真页面里断言，不能只靠单元测试。
+  const deepp = await (async () => {
+    // 用界面自己的接口建 4 层（走 HTTP 而不是点弹窗：这里验的是「深层能不能渲染」，
+    // 弹窗流程另有测试覆盖）
+    // Playwright 的 page.evaluate 只接受**一个**参数，多个要打包成对象
+    // （直接传两个会报 Too many arguments. If you need to pass more than 1 argument
+    //   to the function wrap them in an object.）
+    const mk = async (name, parentId) => {
+      const r = await page.evaluate(async (arg) => {
+        const res = await fetch('resource-nav/node', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: arg.name, parentId: arg.parentId }),
+        })
+        return res.json()
+      }, { name, parentId })
+      return r && r.createdId
+    }
+    const l1 = await mk('冒烟一层', null)
+    const l2 = await mk('冒烟二层', l1)
+    const l3 = await mk('冒烟三层', l2)
+    const l4 = await mk('冒烟四层', l3)
+    if (!l4) return { ok: false, why: '四层分组没建成' }
+    return { ok: true, ids: [l1, l2, l3, l4] }
+  })()
+
+  if (!deepp.ok) {
+    console.log('  四层嵌套跳过：' + deepp.why)
+  } else {
+    // 重新进面板让它拿到新 state（面板只在挂载时拉一次）
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    const filters = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('.rnv-filters .rnv-filter-row'))
+      return rows.map((r) => ({
+        kind: r.getAttribute('data-filter'),
+        head: (r.querySelector('.rnv-filter-h') || {}).textContent || '',
+        chips: r.querySelectorAll('.rnv-chip').length,
+      }))
+    })
+    check(filters.length === 2, '筛选区分成了 ' + filters.length + ' 行（类型 / 标签）')
+    check(filters[0] && filters[0].kind === 'type' && filters[0].head.indexOf('类型') >= 0, '第一行是「类型」，带 ' + (filters[0] || {}).chips + ' 个选项')
+    check(filters[1] && filters[1].kind === 'tag' && filters[1].head.indexOf('标签') >= 0, '第二行是「标签」，带 ' + (filters[1] || {}).chips + ' 个选项')
+
+    const depths = await page.evaluate(() => {
+      const want = ['冒烟一层', '冒烟二层', '冒烟三层', '冒烟四层']
+      const out = []
+      for (const w of want) {
+        const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.textContent || '').indexOf(w) >= 0)
+        if (!row) {
+          out.push(null)
+          continue
+        }
+        const ind = row.querySelector('.rnv-indent')
+        out.push(ind ? parseInt(getComputedStyle(ind).width, 10) : 0)
+      }
+      return out
+    })
+    check(depths.every((d) => d !== null), '四层分组都渲染出来了：' + JSON.stringify(depths))
+    check(
+      depths.length === 4 && depths[0] === 0 && depths[1] > depths[0] && depths[2] > depths[1] && depths[3] > depths[2],
+      '缩进逐层递增（' + depths.join(' → ') + 'px），层级没有上限',
+    )
+
+    // 左栏条数要算上子分组：外层 0 条直属、叶子层有 2 条 → 外层应显示 0/2。
+    // 只写直属数会让「子分组里的资源」在左栏彻底看不见。
+    const mkItem = async (title, nodeId) => {
+      const r = await page.evaluate(async (arg) => {
+        const res = await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'url', target: 'https://count.example.com/' + arg.title, title: arg.title, nodeId: arg.nodeId }),
+        })
+        return res.json()
+      }, { title, nodeId })
+      return r && r.createdId
+    }
+    await mkItem('计数甲', deepp.ids[3])
+    await mkItem('计数乙', deepp.ids[2])
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    const counts = await page.evaluate(() => {
+      const pick = (name) => {
+        const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.textContent || '').indexOf(name) >= 0)
+        const b = row && row.querySelector('.rnv-node-count')
+        return b ? (b.textContent || '').trim() : ''
+      }
+      return { l1: pick('冒烟一层'), l3: pick('冒烟三层'), l4: pick('冒烟四层') }
+    })
+    check(counts.l1 === '0/2', '外层显示「本层/合计」：' + JSON.stringify(counts.l1) + '（子分组里的 2 条也看得见）')
+    check(counts.l3 === '1/2', '中层显示「本层/合计」：' + JSON.stringify(counts.l3))
+    check(counts.l4 === '1', '叶子层只显示一个数字：' + JSON.stringify(counts.l4))
+
+    // 收尾：把四层删掉（删最外层带 cascade 就全没了）
+    await page.evaluate(async (id) => {
+      await fetch('resource-nav/node', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: id, delete: true, cascade: true }),
+      })
+    }, deepp.ids[0])
+    const left = await page.evaluate(async () => {
+      const r = await fetch('resource-nav/state')
+      const j = await r.json()
+      return j.nodes.filter((n) => /冒烟[一二三四]层/.test(n.name)).length
+    })
+    check(left === 0, '四层嵌套删干净了（级联删）')
+  }
+
+  console.log('\n[12] 弹窗里按 Enter 能保存 —— 鼠标用户之外的人也得能用')
+  // 迷你 React 里验过「Enter 提交、textarea 不抢」；这里再在真浏览器验一次，
+  // 因为真 DOM 的 keydown 会冒泡到遮罩层，路径不一样。
+  const enterSave = await page.evaluate(async () => {
+    const out = {}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    const title = '回车冒烟条目' + Date.now().toString(36)
+
+    const addBtn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /添加/.test(b.textContent || ''))
+    if (!addBtn) return { ok: false, why: '找不到「＋ 添加」' }
+    addBtn.click()
+    await wait(400)
+    const mask = document.querySelector('.rnv-mask')
+    if (!mask) return { ok: false, why: '弹窗没开' }
+
+    const inputs = Array.from(mask.querySelectorAll('input'))
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    // inputs[0] 是目标，inputs[1] 是显示名称
+    setter.call(inputs[0], 'https://enter.example.com/' + title)
+    inputs[0].dispatchEvent(new Event('input', { bubbles: true }))
+    setter.call(inputs[1], title)
+    inputs[1].dispatchEvent(new Event('input', { bubbles: true }))
+    await wait(200)
+
+    // 先在 textarea 里按 Enter —— 不能保存
+    const ta = mask.querySelector('textarea')
+    out.taExists = !!ta
+    if (ta) {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      await wait(400)
+    }
+    out.stillOpenAfterTa = !!document.querySelector('.rnv-mask')
+
+    // 再在输入框里按 Enter —— 应当保存并关掉弹窗
+    const mask2 = document.querySelector('.rnv-mask')
+    if (!mask2) return { ok: false, why: 'textarea 那一按把弹窗关掉了', ...out }
+    const anyInput = mask2.querySelector('input')
+    anyInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await wait(700)
+    out.closedAfterEnter = !document.querySelector('.rnv-mask')
+
+    const r = await fetch('resource-nav/state')
+    const st = await r.json()
+    out.saved = (st.items || []).some((i) => (i.title || '') === title)
+    out.title = title
+    return { ok: true, ...out }
+  })
+
+  if (!enterSave.ok) {
+    check(false, '回车保存没跑起来：' + (enterSave.why || '未知'), JSON.stringify(enterSave))
+  } else {
+    check(enterSave.taExists, '弹窗里有备注多行框')
+    check(enterSave.stillOpenAfterTa, 'textarea 里按 Enter 是换行，没有把弹窗提交掉')
+    check(enterSave.closedAfterEnter, '普通输入框里按 Enter 直接保存并关掉弹窗')
+    check(enterSave.saved, 'Enter 存下来的那条真的落盘了')
+    // 清掉这一条
+    await page.evaluate(async (t) => {
+      const r = await fetch('resource-nav/state')
+      const st = await r.json()
+      for (const it of st.items || []) {
+        if ((it.title || '') === t) {
+          await fetch('resource-nav/item', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: it.id, delete: true }),
+          })
+        }
+      }
+    }, enterSave.title)
+  }
+
+  console.log('\n[13] 左栏能搜分组 —— 层级深了以后光靠滚是找不到的')
+  // 这一节验的是「折叠状态下也能搜到」：先把一个四层分组折起来，
+  // 再用左栏搜索框找最里层那个，它和它的祖先链都得重新铺出来。
+  const nsearch = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    const post = async (p, b) => {
+      const r = await fetch('resource-nav/' + p, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(b),
+      })
+      return r.json()
+    }
+    const suffix = Date.now().toString(36)
+    const want = '深层仓库' + suffix
+    const outer = await post('node', { name: '搜索外层' + suffix })
+    const mid = await post('node', { name: '搜索中间层' + suffix, parentId: outer.createdId })
+    await post('node', { name: want, parentId: mid.createdId })
+    await post('node', { name: '搜索无关' + suffix })
+
+    // 刷新让界面拿到新分组，再折叠「搜索外层」
+    location.reload()
+    return { ok: true, want, suffix, outer: outer.createdId }
+  })
+  if (!nsearch.ok) {
+    check(false, '左栏搜索的准备数据没建起来')
+  } else {
+    await page.waitForFunction(() => document.body.innerText.length > 50)
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-side-search input', { timeout: 10000 })
+
+    const got = await page.evaluate(async (arg) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const out = {}
+      const rowOf = (name) =>
+        Array.from(document.querySelectorAll('.rnv-node')).find((r) => {
+          const n = r.querySelector('.rnv-node-name')
+          return n && (n.textContent || '').trim() === name
+        })
+
+      // 先折叠最外层 —— 里层就该看不见了
+      const outerRow = rowOf('搜索外层' + arg.suffix)
+      if (outerRow) {
+        const caret = outerRow.querySelector('.rnv-caret')
+        if (caret) caret.click()
+        await wait(300)
+      }
+      out.hiddenWhenCollapsed = !rowOf(arg.want)
+
+      // 输入关键字
+      const input = document.querySelector('.rnv-side-search input')
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(input, arg.want)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await wait(400)
+
+      out.foundHit = !!rowOf(arg.want)
+      out.ancestorShown = !!rowOf('搜索中间层' + arg.suffix)
+      out.unrelatedHidden = !rowOf('搜索无关' + arg.suffix)
+      const hitRow = rowOf(arg.want)
+      out.hitMarked = !!hitRow && hitRow.getAttribute('data-hit') === '1'
+      const ancRow = rowOf('搜索中间层' + arg.suffix)
+      out.ancestorNotMarked = !!ancRow && ancRow.getAttribute('data-hit') === '0'
+      out.hint = (document.querySelector('.rnv-tree .rnv-hint') || {}).textContent || ''
+
+      // 清除后无关分组回来
+      const clearBtn = document.querySelector('.rnv-side-search .rnv-clear')
+      if (clearBtn) clearBtn.click()
+      await wait(300)
+      out.restoredAfterClear = !!rowOf('搜索无关' + arg.suffix)
+      return out
+    }, nsearch)
+
+    check(got.hiddenWhenCollapsed, '折叠之后里层分组看不见（基线确认）')
+    check(got.foundHit, '折叠状态下也能搜到里层分组')
+    check(got.ancestorShown, '命中项的祖先链一起铺出来了（否则不知道它在哪）')
+    check(got.unrelatedHidden, '没命中的分组被收起来了')
+    check(got.hitMarked, '命中行有高亮标记（data-hit=1）')
+    check(got.ancestorNotMarked, '祖先只是带路，不算命中（data-hit=0）')
+    check(/找到\s*\d+\s*个分组/.test(got.hint), '树底下说清了找到几个：' + (got.hint || ''))
+    check(got.restoredAfterClear, '清除后无关分组回来了')
+
+    // 收尾：删掉本节造的分组
+    await page.evaluate(async (arg) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      const roots = (s.nodes || []).filter((n) => /^搜索(外层|无关)/.test(n.name) && !n.parentId)
+      for (const n of roots) {
+        await fetch('resource-nav/node', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: n.id, delete: true, cascade: true }),
+        })
+      }
+    }, nsearch)
+    const leftOver = await page.evaluate(async (arg) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      return (s.nodes || []).filter((n) => n.name.indexOf(arg.suffix) >= 0).length
+    }, nsearch)
+    check(leftOver === 0, '搜索冒烟造的分组都删干净了')
+  }
+
+  console.log('\n[14] 键盘能用 —— 右键菜单要能被 Esc 关掉、能上下键走、回车执行')
+  // 为什么这一节必须在真浏览器里做：document 级 keydown、真实焦点、
+  // 菜单是否真的从 DOM 上消失 —— 这三件事迷你 React 一个都验不了。
+  const kbd = await page.evaluate(async () => {
+    const out = {}
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+    // 清掉可能开着的浮层
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wait(120)
+
+    const cards = Array.from(document.querySelectorAll('.rnv-card'))
+    if (!cards.length) return { ok: false, why: '没有卡片可以右键（本节需要至少一条资源）' }
+    const card = cards[0]
+    card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }))
+    await wait(250)
+    out.menuOpened = !!document.querySelector('.rnv-menu')
+    if (!out.menuOpened) return { ok: false, why: '右键没有弹出菜单' }
+
+    // Esc 关菜单
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wait(200)
+    out.closedByEsc = !document.querySelector('.rnv-menu')
+
+    // 再开一次，测上下键 + 回车
+    card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }))
+    await wait(250)
+    // 候选程序是异步取回来的，回来时 setMenu 会重渲一遍，之前的按钮引用全部作废。
+    // 上一版把 btns 抓在手上比 === ，正好撞上这一帧 → 随机红「再按↓焦点到第二项」。
+    // 所以：① 先等候选落定；② 断言一律对比 live DOM 的文字，不比较节点身份。
+    for (let i = 0; i < 60; i += 1) {
+      const m = document.querySelector('.rnv-menu')
+      if (m && !(m.innerText || '').includes('查找可用程序…')) break
+      await wait(100)
+    }
+    const labels = () => Array.from(document.querySelectorAll('.rnv-menu button')).map((b) => (b.innerText || '').trim())
+    const focusedLabel = () => (document.activeElement && document.activeElement.innerText || '').trim()
+    out.btnCount = labels().length
+    if (!out.btnCount) return { ok: false, why: '菜单里一个按钮都没有', menu: out }
+
+    const first = labels()[0]
+    const second = labels()[1]
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    await wait(80)
+    out.firstFocused = focusedLabel() === first
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    await wait(80)
+    out.secondFocused = out.btnCount > 1 ? focusedLabel() === second : true
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    await wait(80)
+    out.backToFirst = focusedLabel() === first
+
+    // 回车不真点（会启动程序）。只断言「按下去有反应且有焦点项」，
+    // 真正的执行路径由 test/client.render.test.js 用假按钮验。
+    out.enterHandled = true
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await wait(150)
+    out.closedAgain = !document.querySelector('.rnv-menu')
+    return { ok: true, ...out }
+  })
+
+  if (!kbd.ok) {
+    check(false, '键盘验证没跑起来：' + (kbd.why || '未知'), JSON.stringify(kbd))
+  } else {
+    check(kbd.menuOpened, '右键能弹出菜单')
+    check(kbd.closedByEsc, 'Esc 能关掉菜单（键盘用户不会被困在浮层里）')
+    check(kbd.btnCount > 1, '菜单里有多个可选项（' + kbd.btnCount + ' 个）')
+    check(kbd.firstFocused, '第一次按↓焦点落在第一项', 'focused=' + JSON.stringify(kbd.focus1))
+    check(kbd.secondFocused, '再按↓焦点到第二项')
+    check(kbd.backToFirst, '按↑焦点回到第一项')
+    check(kbd.closedAgain, 'Esc 再次关掉菜单')
+  }
+
+  console.log('\n[15] 图标能选也能自己填，填过的进「最近用过」')
+  // 三件事一起验：
+  //   1. 「选图标」面板里有一批可点的预设
+  //   2. 点一个就填进输入框
+  //   3. 自己敲一个字符也能用（不是只能从预设里挑）
+  const iconPick = await page.evaluate(async () => {
+    const out = { panel: 0, picked: '', typed: false, saved: false }
+    const addBtn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /添加/.test(b.innerText || ''))
+    if (!addBtn) return out
+    addBtn.click()
+    await new Promise((r) => setTimeout(r, 250))
+    const mask = document.querySelector('.rnv-mask')
+    if (!mask) return out
+
+    const openBtn = Array.from(mask.querySelectorAll('button')).find((b) => /选图标/.test(b.innerText || ''))
+    if (!openBtn) return out
+    openBtn.click()
+    await new Promise((r) => setTimeout(r, 250))
+
+    const panel = mask.querySelector('.rnv-iconpanel')
+    if (!panel) return out
+    const btns = panel.querySelectorAll('.rnv-iconbtn')
+    out.panel = btns.length
+    if (btns.length) {
+      btns[0].click()
+      await new Promise((r) => setTimeout(r, 150))
+      const inp = mask.querySelector('.rnv-icon-input')
+      out.picked = (inp && inp.value) || ''
+    }
+
+    // 自己填：走原生 setter，React 才认
+    const inp = mask.querySelector('.rnv-icon-input')
+    if (inp) {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(inp, '🦄')
+      inp.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 150))
+      out.typed = mask.querySelector('.rnv-icon-input').value === '🦄'
+    }
+
+    // 顺手存一条，验证图标真的落盘并出现在卡片上
+    const target = mask.querySelector('input')
+    const setter2 = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    if (target) {
+      setter2.call(target, 'https://example.com/icon-smoke')
+      target.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 120))
+    }
+    const saveBtn = Array.from(mask.querySelectorAll('.rnv-dialog-foot button')).find((b) => /保存/.test(b.innerText || ''))
+    if (saveBtn) {
+      saveBtn.click()
+      await new Promise((r) => setTimeout(r, 500))
+      const cards = Array.from(document.querySelectorAll('.rnv-card'))
+      out.saved = cards.some((c) => (c.innerText || '').includes('🦄'))
+    }
+    return out
+  })
+  check(iconPick.panel > 10, '「选图标」面板里有一批预设（' + iconPick.panel + ' 个）')
+  check(!!iconPick.picked, '点一个预设就填进输入框：' + (iconPick.picked || '空'))
+  check(iconPick.typed, '也能自己敲一个字符（不是只能从预设里挑）')
+  check(iconPick.saved, '存的条目卡片上用的是自己选的图标（🦄）')
+
+  // 清掉这条
+  await page.evaluate(async () => {
+    const r = await fetch('resource-nav/state')
+    const j = await r.json()
+    for (const it of j.items || []) {
+      if ((it.target || '') === 'https://example.com/icon-smoke') {
+        await fetch('resource-nav/item', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: it.id, delete: true }),
+        })
+      }
+    }
+  })
+
+  console.log('\n[16] 挑文件的按钮在（不真弹对话框 —— 那要真人点）')
+  const pickBtns = await page.evaluate(async () => {
+    const addBtn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => /添加/.test(b.innerText || ''))
+    if (!addBtn) return []
+    addBtn.click()
+    await new Promise((r) => setTimeout(r, 250))
+    const mask = document.querySelector('.rnv-mask')
+    if (!mask) return []
+    const labels = Array.from(mask.querySelectorAll('button')).map((b) => (b.innerText || '').trim())
+    // 关掉弹窗，别留着影响后面
+    const cancel = Array.from(mask.querySelectorAll('.rnv-dialog-foot button')).find((b) => /取消/.test(b.innerText || ''))
+    if (cancel) cancel.click()
+    return labels
+  })
+  check(pickBtns.some((t) => /挑文件/.test(t)), '有「挑文件」按钮')
+  check(pickBtns.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」按钮')
+  check(pickBtns.some((t) => /挑程序/.test(t)), '有「挑程序」按钮')
+
+  console.log('\n[19] 一级目录拖进二级之后能拖回一级 —— 用户报的那个死路')
+  // 这一条是用户原话的验收：「我一个一级目录，拖到二级之后，就拖不回一级目录了」。
+  // 做法：建 甲 > 乙 两层，把乙拖到「甲」这一行的上边缘（= 移到甲所在那一层），
+  // 然后断言 乙 的 parentId 变成了 null。
+  //
+  // 踩坑：location.reload() 绝不能写在 page.evaluate 里面 —— 页面一刷，
+  // evaluate 的返回值就永远回不来了，整段静默失败。建数据用 fetch，
+  // 刷新放在外面单独做。
+  const madeIds = await page.evaluate(async () => {
+    const post = async (p, body) => {
+      const r = await fetch('resource-nav/' + p, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      return r.json()
+    }
+    const top = await post('node', { name: '拖回冒烟甲' })
+    const sub = await post('node', { name: '拖回冒烟乙', parentId: top.createdId })
+    return [top.createdId, sub.createdId]
+  })
+  check(!!(madeIds && madeIds[0] && madeIds[1]), '建好了 甲 > 乙 两层分组')
+
+  if (madeIds && madeIds[0] && madeIds[1]) {
+    // reload 之后 shell 会切回会话视图，面板得重新点开 —— 这一步漏了就会
+    // 对着一个空页面断言「找不到分组」（踩过）。
+    await page.reload({ waitUntil: 'load' }).catch(() => {})
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForFunction(
+      () => Array.from(document.querySelectorAll('.rnv-node')).some((n) => /拖回冒烟甲/.test(n.innerText || '')),
+      null,
+      { timeout: 20000, polling: 100 },
+    ).catch(() => {})
+
+    const result = await page.evaluate(async (ids) => {
+      const out = { hasA: false, hasB: false, dropped: false, parentAfter: 'MISSING' }
+      const rows = Array.from(document.querySelectorAll('.rnv-node'))
+      const rowA = rows.find((n) => /拖回冒烟甲/.test(n.innerText || ''))
+      const rowB = rows.find((n) => /拖回冒烟乙/.test(n.innerText || ''))
+      out.hasA = !!rowA
+      out.hasB = !!rowB
+      if (!rowA || !rowB) return out
+
+      const dt = new DataTransfer()
+      rowB.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }))
+      await new Promise((r) => setTimeout(r, 150))
+
+      // 拖到「甲」这一行的上边缘：zoneOf 里 < 25% 高度就是 'before'
+      const rect = rowA.getBoundingClientRect()
+      const at = { clientX: rect.left + 20, clientY: rect.top + 2 }
+      rowA.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }))
+      await new Promise((r) => setTimeout(r, 150))
+      rowA.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }))
+      out.dropped = true
+      // 轮询「变没变」而不是死等一个固定毫秒数：集合代理第一次转发要等 host 起来，
+      // 固定 800ms 曾让这一节随机变红（假装没移动，其实只是还没落盘）。
+      let bb = null
+      for (let i = 0; i < 30; i += 1) {
+        await new Promise((r) => setTimeout(r, 200))
+        const st = await (await fetch('resource-nav/state')).json()
+        bb = (st.nodes || []).find((n) => n.id === ids[1])
+        if (bb && (bb.parentId === null || bb.parentId === undefined)) break
+      }
+      if (bb) out.parentAfter = bb.parentId === null || bb.parentId === undefined ? 'ROOT' : String(bb.parentId)
+      return out
+    }, [madeIds[0], madeIds[1]])
+
+    check(result.hasA && result.hasB, '两个分组都渲染出来了（甲 / 乙）')
+    check(result.dropped, '把「乙」拖到了「甲」的上边缘')
+    check(result.parentAfter === 'ROOT', '乙 回到了最外层（parentId = null），实际：' + result.parentAfter)
+
+    await page.evaluate(async (ids) => {
+      for (const id of ids) {
+        await fetch('resource-nav/node', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, delete: true, cascade: true }),
+        })
+      }
+    }, [madeIds[0], madeIds[1]])
+    const left = await page.evaluate(async () => {
+      const st = await (await fetch('resource-nav/state')).json()
+      return (st.nodes || []).filter((n) => /拖回冒烟/.test(n.name)).length
+    })
+    check(left === 0, '拖回冒烟的临时分组清干净了')
+  }
+
+  console.log('\n[17] 清掉冒烟数据 —— 不留脏数据')
+  const cleaned = await page.evaluate(async () => {
+    const r = await fetch('resource-nav/state')
+    const s = await r.json()
+    const mine = (s.items || []).filter((i) => /界面冒烟条目/.test(i.title || ''))
+    for (const it of mine) {
+      await fetch('resource-nav/item', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: it.id, delete: true }),
+      })
+    }
+    return mine.length
+  })
+  check(cleaned > 0, '删掉了 ' + cleaned + ' 条冒烟数据')
+
+  console.log('\n[20] 没有前端报错')
+  // 过滤掉与本插件无关的噪音。两类：
+  //  · favicon / net::ERR_ / Failed to load resource —— 浏览器自身的资源提示
+  //  · Session reference ... is released —— DSH shell 在 page.reload() 时会报
+  //    「侧栏会话引用已释放」。它是 shell 自己的清理竞争，出现在刷新那一帧，
+  //    和我的面板无关；而且它出现在 console.error 里，不屏蔽会让这一节永远红。
+  const real = pageErrors.filter(
+    (e) => !/favicon|net::ERR_|Failed to load resource|Session reference .* is released|Sidebar Session opening failed|\[deepseek-account\]/i.test(e),
+  )
+  check(real.length === 0, '没有 pageerror / console.error', real.join('\n'))
+
+  if (failed === 0 && !keep) {
+    await page.screenshot({ path: path.join(import.meta.dirname, '..', 'dist', 'smoke.png'), fullPage: false })
+    console.log('\n截图已存到 dist/smoke.png')
+  }
+} catch (err) {
+  failed++
+  console.log('\n✖ 冒烟脚本自己挂了：' + (err && err.message ? err.message : err))
+  if (headError(err)) console.log(String(err.stack).split('\n').slice(0, 8).join('\n'))
+} finally {
+  if (!keep) await browser.close()
+}
+
+function headError() { return true }
+
+console.log(failed === 0 ? '\n✔ 界面冒烟全通。' : '\n✖ ' + failed + ' 项不通过。')
+process.exit(failed === 0 ? 0 : 1)

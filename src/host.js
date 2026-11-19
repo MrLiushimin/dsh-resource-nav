@@ -1,0 +1,676 @@
+/**
+ * dsh-resource-nav —— 后端入口。
+ *
+ * 路由前缀 /resource-nav。前端用相对路径 `resource-nav/state` 调回来
+ * （集合的代理就是靠前端 bundle 里第一段字面量去做前缀探测的，
+ *  写成 `/state` 会在集合里 404）。
+ *
+ * 这里只做三件事：读改写存档、算候选打开方式、执行打开。
+ * 业务规则全在 src/core/ 的纯函数里，这样 `node --test` 几十毫秒就能验完。
+ */
+
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
+import { buildIndex, compareItems, filterItems, tagStats, ITEM_TYPES } from './core/query.js'
+import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
+import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
+import { candidatesFor } from './host/openers.js'
+import { pickPath } from './host/picker.js'
+import { installSelfGuard } from './host/self-guard.js'
+import { createStore, dshHome } from './host/store-file.js'
+
+export const name = 'dsh-resource-nav'
+export const ROUTE = '/resource-nav'
+
+/**
+ * 本插件的根目录。自保护要拿它去比对崩溃堆栈里是不是自己的文件，
+ * 所以必须在模块加载期就算准 —— 到 apply 里再算也可以，但 import.meta.url
+ * 是常量，没有理由拖到后面。
+ */
+const PATH_OF_THIS_PLUGIN = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+/* ---------------- HTTP 小工具 ---------------- */
+
+function sendJson(res, code, body) {
+  const text = JSON.stringify(body)
+  res.statusCode = code
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(text)
+}
+
+function readBody(req, limit = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) {
+        reject(new Error('请求体过大'))
+        req.destroy()
+        return
+      }
+      chunks.push(c)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw.trim()) return resolve({})
+      try {
+        resolve(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw))
+      } catch {
+        reject(new Error('请求体不是合法 JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** 鉴权：独立装在 DSH 时 connection 会验 cookie；在集合里集合已经验过了 */
+export function requestRejection(ctx, req) {
+  const connection = ctx.get('connection')
+  if (typeof connection?.requestRejection !== 'function') return 403
+  return connection.requestRejection({ headers: req.headers })
+}
+
+/* ---------------- 打开 ---------------- */
+
+/**
+ * 执行一个打开计划。
+ * 刻意用 execFile（参数数组、不过 shell）：路径里的空格、& 、中文都不用转义，
+ * 也不会因为拼接字符串被注入。
+ *
+ * 这里踩过一个很贵的坑：原来写的是
+ *   execFile(plan.file, plan.args, { windowsHide: false, timeout: 15_000 }, cb)
+ * 结果「用插件打开的应用，过一会儿自己关了」。
+ * 原因是 timeout 到点后 Node 会 **杀掉这个子进程**；而用户点开的
+ * 记事本 / Chrome / 某个 exe 恰好就是这个子进程（没 detach 的时候它是直系子节点）。
+ * 应用本身没问题，是我们的超时把它收了。
+ *
+ * 所以真正的打开一律 detached + stdio:'ignore' + unref()：
+ *   - detached：脱离父进程的进程组，父进程退出/被杀都不连累它
+ *   - stdio:'ignore'：不占管道。留着管道的话，子进程写满缓冲区会被阻塞，
+ *     而且父进程一退出管道就断，应用可能跟着收到 EPIPE
+ *   - unref()：不让 Electron 的宿主进程为了等它而拖着不退
+ * 唯一保留 timeout 的是「探测性」调用（dryRun 不执行；这里没有别的探测）。
+ */
+function runPlan(plan) {
+  return new Promise((resolve) => {
+    if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
+    const opts = { windowsHide: true, detached: true, stdio: 'ignore' }
+    try {
+      const child = execFile(plan.file, plan.args, opts, (err) => {
+        // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
+        if (err && err.code === 'ENOENT') resolve({ ok: false, error: `找不到程序 ${plan.file}` })
+      })
+      child.on('error', (err) => {
+        resolve({ ok: false, error: err?.code === 'ENOENT' ? `找不到程序 ${plan.file}` : (err?.message || '打开失败') })
+      })
+      // 立刻当成成功：我们要的是「拉起来了」，不是「等它退出」。
+      // unref 让宿主不必等这个子进程。
+      child.unref()
+      setTimeout(() => resolve({ ok: true, detached: true }), 300)
+    } catch (e) {
+      resolve({ ok: false, error: e?.message || '打开失败' })
+    }
+  })
+}
+
+/* ---------------- 主逻辑 ---------------- */
+
+export default {
+  inject: ['webServer', 'connection'],
+
+  apply(ctx) {
+    // 数据目录只算一次（apply 期间 DSH_HOME 才是对的，见 store-file.js 顶部注释）
+    const dir = path.join(dshHome(), 'resource-nav')
+    const store = createStore({ dir, normalizeState, emptyState })
+    const platform = process.platform
+    // 系统对话框的同步锁：一个面板连点两次会弹两个窗口，第二个藏在第一个后面。
+    let picking = false
+
+    const state = () => {
+      const s = store.load()
+      return {
+        ...s,
+        stats: statsOf(s),
+        tags: tagStats(s.items),
+        flatNodes: flattenTree(s.nodes),
+        platform,
+        schemaVersion: SCHEMA_VERSION,
+      }
+    }
+
+    const handler = async (req, res) => {
+      const rejection = requestRejection(ctx, req)
+      if (rejection) return sendJson(res, rejection, { error: '未授权' })
+
+      const url = new URL(req.url, 'http://placeholder')
+      /**
+       * 把请求路径归一化成「去掉前缀之后的路由名」。
+       *
+       * 两种宿主给进来的 req.url 形状不一样：
+       *   · 独立装在 DSH：/resource-nav/state   （带完整前缀）
+       *   · 集合里跑：   /resource-nav/state  也一样——集合会把
+       *     req.url 改写成「插件注册的路由前缀 + 剩余路径」再调 handler
+       *     （see workbench-hub/src/hub/service.js handleByOwnHost）。
+       * 所以统一在两边都剥一次自己的前缀，剩下的当路由名。
+       * 少剥这一层，集合里所有接口都会 404（错误信息会是
+       * 「没有这个接口：resource-nav/state」）。
+       */
+      const route = url.pathname
+        .replace(/^\/+/, '')
+        .replace(new RegExp('^' + ROUTE.replace(/^\/+/, '') + '/?'), '')
+        .replace(/\/+$/, '')
+      const q = url.searchParams
+      const method = (req.method || 'GET').toUpperCase()
+
+      try {
+        if (method === 'GET' && (route === '' || route === 'state')) {
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'GET' && route === 'export') {
+          const s = store.load()
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('content-disposition', `attachment; filename="resource-nav-${Date.now()}.json"`)
+          return res.end(JSON.stringify(s, null, 2))
+        }
+
+        if (method === 'POST' && route === 'pick') {
+          // 弹系统文件对话框，让用户自己挑（而不是只能从枚举清单里点）。
+          //
+          // 为什么是 POST 而不是 GET：它会阻塞到一个真人点完为止，
+          // 放在 GET 里会被浏览器/代理当幂等请求缓存或预取，那会弹出莫名其妙的窗口。
+          //
+          // 同步锁：一个面板同时点两次会弹两个对话框（第二个藏在第一个后面），
+          // 用户会以为卡死了。这里用模块级标志挡住重复请求，直接回 409。
+          if (picking) return sendJson(res, 409, { error: '已经有一个选择窗口开着了，先在那边选完' })
+          const body = await readBody(req)
+          const kind = body.kind === 'app' || body.kind === 'folder' ? body.kind : 'file'
+          picking = true
+          try {
+            const r = await pickPath({ platform, kind })
+            return sendJson(res, 200, r)
+          } finally {
+            picking = false
+          }
+        }
+
+        if (method === 'GET' && route === 'opener-candidates') {
+          const type = q.get('type') || 'file'
+          const target = q.get('target') || ''
+          // 把用户自己挑过的程序并进来（挑过的排前面），
+          // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
+          const learned = store.load().settings?.learned?.openers || {}
+          const list = candidatesFor({ platform, type, target, learned })
+          return sendJson(res, 200, {
+            platform,
+            learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
+            defaults: {
+              url: '系统默认浏览器',
+              file: '系统关联程序',
+              folder: '资源管理器',
+              app: '直接运行',
+            },
+            candidates: list,
+          })
+        }
+
+        if (method === 'GET' && route === 'probe') {
+          // 目标现在还在不在（移动硬盘拔了、目录改名了都靠这个显示「找不到」）
+          const target = q.get('target') || ''
+          const type = q.get('type') || 'file'
+          if (!target || type === 'url' || type === 'text' || type === 'cmd') {
+            return sendJson(res, 200, { exists: null })
+          }
+          let exists = false
+          try {
+            exists = fs.existsSync(target)
+          } catch {
+            exists = false
+          }
+          return sendJson(res, 200, { exists })
+        }
+
+        if (method === 'POST' && route === 'probe') {
+          // 批量探活：一次请求问完整屏条目，避免几十个并发小请求
+          const body = await readBody(req)
+          const cur = store.load()
+          const byId = new Map(cur.items.map((it) => [it.id, it]))
+          const exists = {}
+          for (const id of (Array.isArray(body.ids) ? body.ids : []).slice(0, 500)) {
+            const it = byId.get(id)
+            if (!it) continue
+            if (it.type === 'url' || it.type === 'text' || it.type === 'cmd') {
+              exists[id] = null
+              continue
+            }
+            try {
+              exists[id] = fs.existsSync(it.target)
+            } catch {
+              exists[id] = false
+            }
+          }
+          return sendJson(res, 200, { exists })
+        }
+
+        if (method === 'POST' && route === 'item') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const list = cur.items.slice()
+
+          if (body.delete) {
+            const next = { ...cur, items: list.filter((it) => it.id !== body.id) }
+            store.save(next)
+            return sendJson(res, 200, state())
+          }
+
+          if (body.id) {
+            const i = list.findIndex((it) => it.id === body.id)
+            if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            const merged = makeItem(
+              { ...list[i], ...body, id: list[i].id, createdAt: list[i].createdAt },
+              { now: new Date().toISOString() },
+            )
+            list[i] = merged
+            store.save({ ...cur, items: list })
+            return sendJson(res, 200, state())
+          }
+
+          const created = makeItem(
+            { ...body, nodeId: body.nodeId ?? ROOT, order: nextOrder(cur.nodes, body.nodeId ?? ROOT, cur.items) },
+            { now: new Date().toISOString() },
+          )
+          list.push(created)
+          store.save({ ...cur, items: list })
+          return sendJson(res, 200, { ...state(), createdId: created.id })
+        }
+
+        if (method === 'POST' && route === 'node') {
+          const body = await readBody(req)
+          const cur = store.load()
+          if (body.delete) {
+            // 删分组：默认把子分组和条目一起删，但要显式确认
+            const ids = new Set(selfAndDescendants(cur.nodes, body.id))
+            if (!body.cascade) {
+              const hasChild =
+                cur.nodes.some((n) => ids.has(n.parentId) && n.parentId !== body.id) ||
+                cur.items.some((it) => ids.has(it.nodeId))
+              if (hasChild) {
+                return sendJson(res, 409, { error: '这个分组里还有内容', needCascade: true })
+              }
+            }
+            // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
+            // 界面上表现为「删了还在」「刷新后冒出来」
+            const keepNodes = body.cascade ? cur.nodes.filter((n) => !ids.has(n.id)) : cur.nodes.filter((n) => n.id !== body.id)
+            store.save({
+              ...cur,
+              nodes: keepNodes,
+              items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
+            })
+            return sendJson(res, 200, state())
+          }
+
+          if (body.id && !body.name) {
+            return sendJson(res, 400, { error: '分组名不能为空' })
+          }
+
+          if (body.id) {
+            const nodes = cur.nodes.map((n) => {
+              if (n.id !== body.id) return n
+              const next = { ...n }
+              if (typeof body.name === 'string' && body.name.trim()) next.name = body.name.trim()
+              if (typeof body.icon === 'string') next.icon = body.icon
+              if (typeof body.note === 'string') next.note = body.note
+              return next
+            })
+            store.save({ ...cur, nodes })
+            return sendJson(res, 200, state())
+          }
+
+          const node = makeNode(body, cur.nodes, { now: new Date().toISOString() })
+          store.save({ ...cur, nodes: [...cur.nodes, node] })
+          return sendJson(res, 200, { ...state(), createdId: node.id })
+        }
+
+        if (method === 'POST' && route === 'node/move') {
+          // 移动分组。可选 index = 插到新层的第几位（0 起，跳过自己）。
+          //
+          // 为什么要 index：光有 parentId 只能落到末尾。跨层拖动的落点经常是
+          // 「拖到某个分组的上边缘」——意思是「移到那一层，就排它前面」。
+          // 没有 index 的话，一级目录被拖进二级之后就只能一路掉到最外层末尾，
+          // 没法回到原来那个位置，用户会觉得「拖不回去了」。
+          const body = await readBody(req)
+          const cur = store.load()
+          const parentId = body.parentId === undefined || body.parentId === null ? ROOT : String(body.parentId)
+          if (!cur.nodes.some((n) => n.id === body.id)) {
+            return sendJson(res, 404, { error: '没有这个分组：' + body.id })
+          }
+          const nodes = moveNode(cur.nodes, body.id, parentId)
+          const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
+          if (index == null) {
+            store.save({ ...cur, nodes })
+            return sendJson(res, 200, state())
+          }
+          // 先把移动后的兄弟按现有 order 排好（moveNode 会把它挂到新层末尾），
+          // 再把它抽出来插到 index 处，最后把整层 order 收敛成 0..n-1。
+          const self = nodes.find((n) => n.id === body.id)
+          const sibs = nodes
+            .filter((n) => (n.parentId ?? ROOT) === parentId && n.id !== body.id)
+            .sort(compareOrder)
+          const at = Math.min(index, sibs.length)
+          const ordered = sibs.slice(0, at).concat([self], sibs.slice(at))
+          const rank = new Map(ordered.map((n, i) => [n.id, i]))
+          const next = nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
+          store.save({ ...cur, nodes: next })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'item/move') {
+          // 条目拖到别的分组，或同组内调整 order。
+          // index 的语义同 node/move：跨组拖动落到「某个条目的上/下边缘」时，
+          // 意思是「移进那个分组，并排在那一条前面/后面」，光给 nodeId 只能落到末尾。
+          const body = await readBody(req)
+          const cur = store.load()
+          const target = cur.items.find((it) => it.id === body.id)
+          if (!target) return sendJson(res, 404, { error: '没有这个条目：' + body.id })
+
+          const nodeId = body.nodeId === undefined
+            ? (target.nodeId ?? ROOT)
+            : body.nodeId === null ? ROOT : String(body.nodeId)
+          const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
+          if (index == null) {
+            const order = Number.isFinite(body.order) ? body.order : nextOrder(cur.nodes, nodeId, cur.items)
+            const items = cur.items.map((it) => (
+              it.id === body.id ? { ...it, nodeId, order, updatedAt: new Date().toISOString() } : it
+            ))
+            store.save({ ...cur, items })
+            return sendJson(res, 200, state())
+          }
+
+          // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
+          const sibs = cur.items
+            .filter((it) => (it.nodeId ?? ROOT) === nodeId && it.id !== body.id)
+            .sort(compareItems)
+          const at = Math.min(index, sibs.length)
+          const moved = { ...target, nodeId, updatedAt: new Date().toISOString() }
+          const ordered = sibs.slice(0, at).concat([moved], sibs.slice(at))
+          const rank = new Map(ordered.map((it, i) => [it.id, i]))
+          const now = new Date().toISOString()
+          const items = cur.items.map((it) => {
+            if (it.id === body.id) return { ...moved, order: rank.get(it.id) ?? 0 }
+            if (!rank.has(it.id)) return it
+            return { ...it, order: rank.get(it.id), updatedAt: now }
+          })
+          store.save({ ...cur, items })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'item/reorder') {
+          // 拖拽排序：前端算出目标分组里条目的完整顺序，一次提交。
+          //
+          // 为什么不复用 item/move 一条一条改：那样拖着放一次要发 N 个请求，
+          // 中间任何一条失败都会留下「顺序改了一半」的状态，而且 order 会越写越大
+          // （每层都从 max+1 往上加，几千次之后就不再是「密集整数」了）。
+          // 这里一次性把该层重排成 0..n-1，顺手把 order 收敛回来。
+          const body = await readBody(req)
+          const cur = store.load()
+          const nodeId = body.nodeId == null ? ROOT : String(body.nodeId)
+          const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+
+          const inGroup = new Set(cur.items.filter((it) => (it.nodeId ?? ROOT) === nodeId).map((it) => it.id))
+          const unknown = ids.filter((id) => !inGroup.has(id))
+          if (unknown.length) {
+            return sendJson(res, 400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
+          }
+
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const now = new Date().toISOString()
+          const items = cur.items.map((it) => {
+            if (!rank.has(it.id)) return it
+            return { ...it, order: rank.get(it.id), updatedAt: now }
+          })
+          store.save({ ...cur, items })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'node/reorder') {
+          // 分组拖拽排序，同 item/reorder 的理由：一次提交整层顺序，
+          // 并把 order 收敛成 0..n-1，不让它无限增长。
+          const body = await readBody(req)
+          const cur = store.load()
+          const parentId = body.parentId == null ? ROOT : String(body.parentId)
+          const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+
+          const inGroup = new Set(cur.nodes.filter((n) => (n.parentId ?? ROOT) === parentId).map((n) => n.id))
+          const unknown = ids.filter((id) => !inGroup.has(id))
+          if (unknown.length) {
+            return sendJson(res, 400, { error: '这些分组不在目标层：' + unknown.join(', ') })
+          }
+
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
+          store.save({ ...cur, nodes })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'learn') {
+          // 记住「用户自己挑的东西」，下次直接进候选。
+          //
+          // 只增不减、按次数累加：用户第一次用对话框挑了个绿色版 exe，
+          // 第二次打开同一类型的东西时它就该出现在候选里，而不是再挑一遍。
+          // 上限和排序在 core/store.js 的 learnedOf 里统一处理（读盘时会裁剪）。
+          const body = await readBody(req)
+          const cur = store.load()
+          const settings = { ...cur.settings }
+          const learned = {
+            openers: { ...((settings.learned && settings.learned.openers) || {}) },
+            icons: Array.isArray(settings.learned && settings.learned.icons) ? [...settings.learned.icons] : [],
+          }
+          const now = new Date().toISOString()
+
+          if (body.kind === 'opener') {
+            const cmd = String(body.cmd || '').trim()
+            if (!cmd) return sendJson(res, 400, { error: 'cmd 不能为空' })
+            const type = String(body.type || 'file')
+            const key = cmd.toLowerCase()
+            const bucket = Array.isArray(learned.openers[type]) ? [...learned.openers[type]] : []
+            const hit = bucket.find((o) => String(o.cmd || '').toLowerCase() === key)
+            if (hit) {
+              hit.count = (Number(hit.count) || 1) + 1
+              hit.lastAt = now
+              if (body.label) hit.label = String(body.label)
+            } else {
+              bucket.push({
+                label: String(body.label || '').trim() || path.basename(cmd).replace(/\.exe$/i, ''),
+                cmd,
+                args: Array.isArray(body.args) ? body.args.map(String) : [],
+                count: 1,
+                lastAt: now,
+              })
+            }
+            learned.openers[type] = bucket
+          } else if (body.kind === 'icon') {
+            const icon = String(body.icon || '').trim()
+            if (!icon) return sendJson(res, 400, { error: 'icon 不能为空' })
+            const hit = learned.icons.find((o) => o.icon === icon)
+            if (hit) {
+              hit.count = (Number(hit.count) || 1) + 1
+              hit.lastAt = now
+            } else {
+              learned.icons.push({ icon, count: 1, lastAt: now })
+            }
+          } else {
+            return sendJson(res, 400, { error: 'kind 只能是 opener 或 icon' })
+          }
+
+          settings.learned = learned
+          store.save({ ...cur, settings })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'settings') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const settings = { ...cur.settings }
+          for (const k of ['view', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+            if (body[k] === undefined) continue
+            if (k === 'collapsed') {
+              // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
+              // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
+              // 写的时候放开一点，前端就不必每次先查一遍。
+              settings.collapsed = body.collapsed && typeof body.collapsed === 'object' ? { ...body.collapsed } : {}
+            } else if (k === 'learned') {
+              // 同理：形状校验交给 normalizeState。这里放开的好处是
+              // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。
+              settings.learned = body.learned && typeof body.learned === 'object' ? body.learned : { openers: {}, icons: [] }
+            } else settings[k] = body[k]
+          }
+          store.save({ ...cur, settings })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'import') {
+          const body = await readBody(req)
+          const raw = body.state || body
+          const { state: next, repaired } = normalizeState(raw)
+          const merged = body.mode === 'replace' ? next : mergeState(store.load(), next)
+          store.save(merged)
+          return sendJson(res, 200, { ...state(), repaired })
+        }
+
+        if (method === 'POST' && route === 'open') {
+          const body = await readBody(req)
+          const cur = store.load()
+          // 目标只取自保存的记录，绝不接受请求里传来的任意路径
+          const item = cur.items.find((it) => it.id === body.id)
+          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+
+          const opener =
+            Number.isInteger(body.openerIndex) && body.openerIndex >= 0
+              ? item.openers[body.openerIndex] || null
+              : Number.isInteger(item.openerIndex) && item.openerIndex >= 0
+                ? item.openers[item.openerIndex] || null
+                : null
+
+          const plan = buildOpenPlan({ platform, type: item.type, target: item.target, opener })
+          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+
+          if (body.dryRun) {
+            return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          }
+
+          const result = await runPlan(plan)
+          if (result.ok) {
+            const items = cur.items.map((it) =>
+              it.id === item.id
+                ? { ...it, openCount: (it.openCount || 0) + 1, lastOpenedAt: new Date().toISOString() }
+                : it,
+            )
+            store.save({ ...cur, items })
+          }
+          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+        }
+
+        // 「在文件夹中显示」：把资源所在位置在资源管理器里选中/打开。
+        // 和 open 一样，目标只取自库里存的记录，不接受请求传路径。
+        if (method === 'POST' && route === 'reveal') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const item = cur.items.find((it) => it.id === body.id)
+          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+
+          const plan = buildRevealPlan({ platform, type: item.type, target: item.target })
+          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+
+          if (body.dryRun) return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          const result = await runPlan(plan)
+          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+        }
+
+        if (method === 'POST' && route === 'filter') {
+          const body = await readBody(req)
+          const s = store.load()
+          const items = filterItems(s.items, {
+            q: body.q,
+            tags: body.tags,
+            nodeId: body.nodeId,
+            types: body.types,
+            nodes: s.nodes,
+            includeChildren: body.includeChildren !== false,
+            onlyPinned: Boolean(body.onlyPinned),
+            index: buildIndex(s.items),
+          })
+          return sendJson(res, 200, { items })
+        }
+
+        if (method === 'GET' && route === 'meta') {
+          return sendJson(res, 200, {
+            name,
+            version: '0.1.0',
+            platform,
+            types: ITEM_TYPES,
+            dataDir: dir,
+            dataFile: path.join(dir, 'state.json'),
+            home: dshHome(),
+            node: process.version,
+            arch: os.arch(),
+          })
+        }
+
+        return sendJson(res, 404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
+      } catch (e) {
+        return sendJson(res, 500, { error: e?.message || '内部错误' })
+      }
+    }
+
+    // ctx.effect 会在插件卸载/热重载时自动摘掉路由
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: ROUTE, handler }), 'dsh-resource-nav: ' + ROUTE)
+
+    /**
+     * 自己兜住自己的异步错误。
+     *
+     * DSH 内核（app.asar 的 installFailLoud）对 unhandledRejection /
+     * uncaughtException 的处理是 proc.exit(1) —— 这是刻意的，不做带病运行。
+     * 但插件跑在宿主进程里，一个逃出去的错误就等于用户丢掉整个会话。
+     * 2026-11-19 那条三连崩就是集合里的 dsh-context 因为沙箱缺 logger 而
+     * 在 catch 里把自己抛死，连累了整个 DSH。
+     *
+     * 只吞堆栈指向本插件目录的错误，别人的照样抛回去。
+     */
+    ctx.effect(
+      () =>
+        installSelfGuard({
+          pluginDir: path.join(PATH_OF_THIS_PLUGIN, ''),
+          onError: (err, type) => {
+            console.warn('[dsh-resource-nav] ' + type + '（已拦截）：' + (err && (err.message || String(err))))
+          },
+        }),
+      'dsh-resource-nav: self guard',
+    )
+  },
+}
+
+/** 导入时的合并：同 id 的以新的为准，新的补进来 */
+function mergeState(cur, incoming) {
+  const nodes = new Map()
+  for (const n of cur.nodes) nodes.set(n.id, n)
+  for (const n of incoming.nodes) nodes.set(n.id, n)
+  const items = new Map()
+  for (const i of cur.items) items.set(i.id, i)
+  for (const i of incoming.items) items.set(i.id, i)
+  return {
+    ...cur,
+    nodes: [...nodes.values()],
+    items: [...items.values()],
+    settings: { ...cur.settings, ...incoming.settings },
+  }
+}

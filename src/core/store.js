@@ -1,0 +1,296 @@
+/**
+ * 状态模型 —— 纯函数。读写磁盘的部分在 host.js。
+ *
+ * 为什么把 schema 校验放这里：导入别人的备份是这套东西最容易炸的入口，
+ * 而炸了以后用户的真实数据就没了。所以校验 + 修复全部是纯函数，
+ * 单测里给一堆畸形输入（null、字符串、id 重复、父子成环、tags 是字符串）
+ * 都能断言「要么修好、要么明确拒绝，绝不静默丢数据」。
+ */
+
+import { normalizeNodes, nextOrder, ROOT } from './tree.js'
+import { ITEM_TYPES } from './query.js'
+
+export const SCHEMA_VERSION = 1
+
+export function emptyState() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    nodes: [],
+    items: [],
+    settings: {
+      view: 'board', // board | list
+      theme: 'auto', // auto | light | dark
+      defaultNodeId: ROOT,
+      confirmOpen: false,
+      // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
+      // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
+      collapsed: {},
+      // 用户自己挑过的打开程序 / 图标，按类型记着，下次直接进候选。
+      //
+      // 为什么放在存档里而不是单独的配置文件：它和用户的资源库是同一份
+      // 「我的习惯」，备份/导入应该一起走。丢了它会让人觉得「白教了」。
+      // 形状：{ openers: { [type]: [{label,cmd,args,count,lastAt}] }, icons: [{icon,count,lastAt}] }
+      learned: { openers: {}, icons: [] },
+    },
+    updatedAt: new Date(0).toISOString(),
+  }
+}
+
+function str(v, fallback = '') {
+  return typeof v === 'string' ? v : fallback
+}
+
+function tagsOf(v) {
+  if (Array.isArray(v)) {
+    return [...new Set(v.map((x) => String(x || '').trim()).filter(Boolean))]
+  }
+  // 从别处导入时常见 "a, b" 这种字符串，别当垃圾丢掉
+  if (typeof v === 'string' && v.trim()) {
+    return [...new Set(v.split(/[,，;；\s]+/).map((x) => x.trim()).filter(Boolean))]
+  }
+  return []
+}
+
+/** 折叠状态：只认对象里值为 true 且 id 真实存在的项 */
+function collapsedOf(v, nodeIds) {
+  const out = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [k, val] of Object.entries(v)) {
+    if (val && nodeIds.has(k)) out[k] = true
+  }
+  return out
+}
+
+/**
+ * 「学到的」打开程序与图标：只保留形状合法的项，并裁掉长度。
+ *
+ * 为什么要裁：这是长期累积的列表，一个手滑把 200 个 exe 都试一遍之后，
+ * 候选列表会被淹掉。每个类型最多留 40 条、图标最多 60 条，
+ * 超出就丢最早的（按 lastAt）。用户真正在用的几个一定在里面。
+ */
+const LEARNED_OPENERS_MAX = 40
+const LEARNED_ICONS_MAX = 60
+
+function learnedOpenersOf(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+  const out = {}
+  for (const [type, arr] of Object.entries(v)) {
+    if (!Array.isArray(arr)) continue
+    const list = []
+    for (const o of arr) {
+      if (!o || typeof o !== 'object') continue
+      const cmd = str(o.cmd).trim()
+      if (!cmd) continue
+      list.push({
+        label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
+        cmd,
+        args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+        count: Number.isFinite(o.count) && o.count > 0 ? Math.floor(o.count) : 1,
+        lastAt: str(o.lastAt),
+      })
+    }
+    // 按次数降序（次数相同看 lastAt），再裁到上限
+    list.sort((a, b) => (b.count - a.count) || String(b.lastAt).localeCompare(String(a.lastAt)))
+    if (list.length) out[String(type)] = list.slice(0, LEARNED_OPENERS_MAX)
+  }
+  return out
+}
+
+function learnedIconsOf(v) {
+  if (!Array.isArray(v)) return []
+  const seen = new Set()
+  const list = []
+  for (const o of v) {
+    if (!o || typeof o !== 'object') continue
+    const icon = str(o.icon).trim()
+    // 图标就是一个字符（emoji 可能占两个 UTF-16 码元），不该是长文本。
+    // 超过 8 个字符的当垃圾丢掉 —— 有的是被误贴进来的路径。
+    if (!icon || icon.length > 8) continue
+    if (seen.has(icon)) {
+      const hit = list.find((x) => x.icon === icon)
+      if (hit) hit.count += 1
+      continue
+    }
+    seen.add(icon)
+    list.push({ icon, count: Number.isFinite(o.count) && o.count > 0 ? Math.floor(o.count) : 1, lastAt: str(o.lastAt) })
+  }
+  list.sort((a, b) => (b.count - a.count) || String(b.lastAt).localeCompare(String(a.lastAt)))
+  return list.slice(0, LEARNED_ICONS_MAX)
+}
+
+function learnedOf(v) {
+  const src = v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  return {
+    openers: learnedOpenersOf(src.openers),
+    icons: learnedIconsOf(src.icons),
+  }
+}
+
+function openersOf(v) {
+  if (!Array.isArray(v)) return []
+  const out = []
+  for (const o of v) {
+    if (!o || typeof o !== 'object') continue
+    const cmd = str(o.cmd).trim()
+    if (!cmd) continue
+    out.push({
+      label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
+      cmd,
+      args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+    })
+  }
+  return out
+}
+
+/**
+ * 规范一条条目；不合法返回 null（调用方决定是丢弃还是报错）。
+ *
+ * 注意：**不校验路径是否存在** —— 资源导航的常见用法就是把移动硬盘、
+ * 还没 clone 的仓库、别的机器上的共享目录先记下来。存在性只在前端显示
+ * 一个「找不到」的小标，不阻止保存。
+ */
+export function normalizeItem(raw, index = 0) {
+  if (!raw || typeof raw !== 'object') return null
+  const target = str(raw.target).trim()
+  const type = ITEM_TYPES.includes(raw.type) ? raw.type : 'url'
+  if (!target && type !== 'text') return null
+  return {
+    id: str(raw.id).trim() || `it_${index}_${Math.random().toString(36).slice(2, 8)}`,
+    type,
+    title: str(raw.title).trim() || target || '未命名',
+    target,
+    nodeId: raw.nodeId == null ? ROOT : String(raw.nodeId),
+    tags: tagsOf(raw.tags),
+    note: str(raw.note),
+    icon: str(raw.icon),
+    openers: openersOf(raw.openers),
+    // 用哪个打开：null = 系统默认；数字 = openers 的下标
+    openerIndex: Number.isInteger(raw.openerIndex) && raw.openerIndex >= 0 ? raw.openerIndex : null,
+    order: Number.isFinite(raw.order) ? raw.order : index,
+    pinned: Boolean(raw.pinned),
+    createdAt: str(raw.createdAt),
+    updatedAt: str(raw.updatedAt),
+    openCount: Number.isFinite(raw.openCount) ? raw.openCount : 0,
+    lastOpenedAt: str(raw.lastOpenedAt),
+  }
+}
+
+/**
+ * 规范整份状态。**永远返回一份可用的状态**，并把修了什么写进 repaired。
+ *
+ * 刻意不抛错：读到一份半损坏的 state.json 时，抛错会让整个面板白屏、
+ * 用户连导出备份的入口都点不到；修好再说、把说明显示在界面上更安全。
+ */
+export function normalizeState(raw) {
+  const repaired = []
+  const base = emptyState()
+  if (!raw || typeof raw !== 'object') {
+    if (raw !== undefined && raw !== null) repaired.push('存档不是对象，已重置为空库')
+    return { state: base, repaired }
+  }
+
+  if (raw.schemaVersion !== SCHEMA_VERSION) {
+    repaired.push(`存档版本 ${raw.schemaVersion ?? '(无)'} 与当前 ${SCHEMA_VERSION} 不同，已按当前结构读取`)
+  }
+
+  const { nodes, repaired: nodeFixes } = normalizeNodes(raw.nodes)
+  repaired.push(...nodeFixes)
+  const nodeIds = new Set(nodes.map((n) => n.id))
+
+  const items = []
+  const seenItemIds = new Set()
+  const rawItems = Array.isArray(raw.items) ? raw.items : []
+  for (const [i, it] of rawItems.entries()) {
+    const n = normalizeItem(it, i)
+    if (!n) {
+      repaired.push(`第 ${i + 1} 个条目没有目标且不是文本，已丢弃`)
+      continue
+    }
+    if (seenItemIds.has(n.id)) {
+      const alt = `${n.id}~${i}`
+      repaired.push(`条目 id 重复：${n.id}，改成 ${alt}`)
+      n.id = alt
+    }
+    seenItemIds.add(n.id)
+    if (n.nodeId !== ROOT && !nodeIds.has(n.nodeId)) {
+      repaired.push(`条目「${n.title}」所属分组不存在，已挂到根`)
+      n.nodeId = ROOT
+    }
+    if (n.openerIndex != null && n.openerIndex >= n.openers.length) {
+      repaired.push(`条目「${n.title}」指定的打开方式不存在，已改为系统默认`)
+      n.openerIndex = null
+    }
+    items.push(n)
+  }
+
+  const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {}
+  const settings = {
+    view: s.view === 'list' ? 'list' : 'board',
+    theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
+    defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
+    confirmOpen: Boolean(s.confirmOpen),
+    // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
+    // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
+    collapsed: collapsedOf(s.collapsed, nodeIds),
+    learned: learnedOf(s.learned),
+  }
+
+  return {
+    state: {
+      schemaVersion: SCHEMA_VERSION,
+      nodes,
+      items,
+      settings,
+      updatedAt: str(raw.updatedAt),
+    },
+    repaired,
+  }
+}
+
+/** 新增条目：补齐 order / createdAt，nodeId 缺失时挂到给定分组 */
+export function makeItem(input, { now = new Date().toISOString(), id } = {}) {
+  const type = ITEM_TYPES.includes(input.type) ? input.type : 'url'
+  const normalized = normalizeItem({
+    ...input,
+    type,
+    id: id || input.id,
+    order: Number.isFinite(input.order) ? input.order : undefined,
+    createdAt: now,
+    updatedAt: now,
+  })
+  if (!normalized) throw new Error('目标不能为空（文本类型除外）')
+  return normalized
+}
+
+/** 新增分组 */
+export function makeNode(input, nodes, { now = new Date().toISOString(), id } = {}) {
+  const name = str(input.name).trim()
+  if (!name) throw new Error('分组名不能为空')
+  const parentId = input.parentId == null ? ROOT : String(input.parentId)
+  if (parentId !== ROOT && !nodes.some((n) => n.id === parentId)) {
+    throw new Error('父分组不存在')
+  }
+  return {
+    id: id || input.id || `nd_${Math.random().toString(36).slice(2, 10)}`,
+    name,
+    parentId,
+    order: nextOrder(nodes, parentId),
+    icon: str(input.icon),
+    note: str(input.note),
+    createdAt: now,
+  }
+}
+
+/** 统计信息，界面顶部那行「N 个分组 / M 条资源 / K 个标签」 */
+export function statsOf(state) {
+  const tags = new Set()
+  for (const it of state.items) for (const t of it.tags) tags.add(t)
+  const byType = {}
+  for (const it of state.items) byType[it.type] = (byType[it.type] || 0) + 1
+  return {
+    nodes: state.nodes.length,
+    items: state.items.length,
+    tags: tags.size,
+    byType,
+  }
+}

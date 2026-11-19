@@ -1,0 +1,150 @@
+// 离线验收：不开端口、不连 DSH、不启浏览器，1 秒内跑完。
+//
+// 和 test/ 的分工：
+//   test/    —— 测「逻辑对不对」（纯函数、路由契约、组件渲染）
+//   verify   —— 测「能不能被 DSH 和集合认出来」，即打包契约本身
+//
+// 这个脚本存在的理由：workbench-hub 那边要跑 191 套 4827 项、还要起 Electron
+// 做 CDP 才算验收。可实际上「插件装不上」这类事故，90% 是 package.json 少了
+// 一个 exports、cordis.patch.yml 的 name 和包名不一致、客户端 bundle 里写死了
+// 绝对路径——这些都是几十毫秒就能查出来的静态事实。
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+let failed = 0
+const ok = (msg) => console.log('  ✔ ' + msg)
+const bad = (msg) => { failed++; console.log('  ✖ ' + msg) }
+const check = (cond, msg) => (cond ? ok(msg) : bad(msg))
+
+const readJson = (f) => JSON.parse(fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^\uFEFF/, ''))
+const readText = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/^\uFEFF/, '')
+
+console.log('\n[1] package.json —— DSH 靠这些字段发现插件')
+const pkg = readJson('package.json')
+check(/^[a-z][a-z0-9-]*$/.test(pkg.name), '包名是小写短横线形式：' + pkg.name)
+check(pkg.type === 'module', "type: module（host 用 ESM 写，CommonJS 加载会炸）")
+check(typeof pkg.main === 'string' && fs.existsSync(path.join(ROOT, pkg.main)), 'main 指向的文件存在：' + pkg.main)
+check(!!(pkg.exports && pkg.exports['.']), "exports 有 '.'（否则 import 不进 host）")
+check(!!(pkg.exports && pkg.exports['./client']), "exports 有 './client'（否则界面加载不到）")
+check(pkg.dsh && pkg.dsh.bundle && pkg.dsh.bundle.patch === './cordis.patch.yml', 'dsh.bundle.patch 指向 cordis.patch.yml')
+check(pkg.dsh && pkg.dsh.client && pkg.dsh.client.platform === 'web', "dsh.client.platform = 'web'")
+check(
+  Array.isArray(pkg.dsh && pkg.dsh.client && pkg.dsh.client.inject) &&
+    pkg.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-slots'),
+  'dsh.client.inject 里有 ui-slots',
+)
+check(pkg.dsh && pkg.dsh.workbench && pkg.dsh.workbench.panelId === 'resource-nav', 'dsh.workbench.panelId = resource-nav（集合直接读这个当面板 key）')
+check(!!(pkg.engines && pkg.engines.node), '声明了 engines.node')
+
+console.log('\n[2] exports 里的每个入口都能解析到真文件')
+for (const [key, rel] of Object.entries(pkg.exports || {})) {
+  const target = typeof rel === 'string' ? rel : null
+  if (!target) { bad(key + ' → 不是字符串，当前版本不支持条件导出'); continue }
+  const abs = path.join(ROOT, target)
+  check(fs.existsSync(abs), key + ' → ' + target)
+}
+
+console.log('\n[3] cordis.patch.yml —— id 与 name 必须和 package.json 对得上')
+const patch = readText('cordis.patch.yml')
+const idM = /-\s*id:\s*([^\s]+)/.exec(patch)
+const nameM = /name:\s*['"]?([^'"\s]+)['"]?/.exec(patch)
+check(!!idM, 'patch 里有 id')
+check(!!nameM && nameM[1] === pkg.name, 'patch 里的 name 与包名一致（' + (nameM && nameM[1]) + '）')
+
+console.log('\n[4] 客户端 bundle —— 三个加载期硬约束')
+const clientSrc = readText(pkg.exports['./client'])
+const distPath = path.join(ROOT, pkg.exports['./client'])
+check(/__ModuleLoader__\s*\.\s*load\s*\(/.test(clientSrc), '调用 window.__ModuleLoader__.load(...)')
+check(/name\s*:\s*['"]main['"]/.test(clientSrc), "注册了 main slot")
+check(/name\s*:\s*['"]sidebar\.panellist['"]/.test(clientSrc), '注册了 sidebar.panellist（左侧菜单入口就靠它）')
+check(/apply\s*[:(]\s*(?:function\s*)?\(?\s*\w+\s*\)?/.test(clientSrc), 'factory 返回对象里有 apply(ctx)')
+// bundle 里是 key: PANEL_ID（变量引用），不是字面量；先确认 PANEL_ID 的值，
+// 再看 register 用的是它。写成字面量反而容易漏改其中一处。
+check(/var\s+PANEL_ID\s*=\s*['"]resource-nav['"]/.test(clientSrc), "PANEL_ID = 'resource-nav'")
+check(/\bkey\s*:\s*(?:PANEL_ID|['"]resource-nav['"])/.test(clientSrc), "main 注册带 key（list slot 用 id、main 用 key，混了就隐身）")
+check(/\bid\s*:\s*(?:PANEL_ID|['"]resource-nav['"])/.test(clientSrc), 'sidebar.panellist 注册带 id')
+
+// 集合的 detectClientPrefixes 从 bundle 源码里扒前缀；扒不到就整个后端 404。
+check(/['"]resource-nav\//.test(clientSrc), "bundle 里有字面量 'resource-nav/'（集合靠它探测后端前缀）")
+check(!/fetch\s*\(\s*['"]\//.test(clientSrc), '没有以 / 开头的绝对 fetch 路径')
+check(!/fetch\s*\(\s*['"]http/.test(clientSrc), '没有跨站的绝对 URL fetch')
+
+console.log('\n[5] bundle 语法（不用打包器，直接让 JS 引擎检查）')
+try {
+  new Function(clientSrc) // eslint-disable-line no-new-func
+  ok('new Function 解析通过')
+} catch (err) {
+  bad('语法错误：' + err.message)
+}
+
+console.log('\n[6] host 侧只依赖 node 内置模块')
+const hostSrc = readText(pkg.main)
+const imports = [...hostSrc.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1])
+const external = imports.filter((s) => !s.startsWith('.') && !s.startsWith('node:'))
+check(external.length === 0, external.length ? '有外部依赖：' + external.join(', ') : '零外部依赖（装进集合不用带 node_modules）')
+
+console.log('\n[7] 没有残留的临时文件')
+const junk = []
+const walk = (d) => {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === '.git') continue
+    const p = path.join(d, e.name)
+    if (e.isDirectory()) walk(p)
+    else if (/\.(bak|tmp|log)$/.test(e.name) || /^_.*\.(mjs|js)$/.test(e.name)) junk.push(path.relative(ROOT, p))
+  }
+}
+walk(ROOT)
+check(junk.length === 0, junk.length ? '有残留：' + junk.join(', ') : '干净')
+
+console.log('\n[8] dist 比 src 新（改完忘了 build 是高频事故）')
+const srcTime = fs.statSync(path.join(ROOT, 'dist/client.src.js')).mtimeMs
+const distTime = fs.statSync(distPath).mtimeMs
+check(distTime >= srcTime, 'dist/client.js 不早于 client.src.js')
+
+// host 侧同理，但要多查一项：**所有**被内联的源文件都比产物旧。
+// 少了这条，改完 src/core/openplan.js 忘了 build-host，真机跑的还是旧代码
+// —— 这个事故已经发生过，而且表现是「接口 404」或「模块缺导出」，
+// 很难往「忘了构建」上想。
+const hostOut = path.join(ROOT, pkg.main)
+let newestSrc = 0
+let newestName = ''
+const walkSrc = (d) => {
+  for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    const p = path.join(d, e.name)
+    if (e.isDirectory()) walkSrc(p)
+    else if (e.name.endsWith('.js')) {
+      const t = fs.statSync(p).mtimeMs
+      if (t > newestSrc) { newestSrc = t; newestName = path.relative(ROOT, p) }
+    }
+  }
+}
+walkSrc(path.join(ROOT, 'src'))
+const hostTime = fs.statSync(hostOut).mtimeMs
+check(hostTime >= newestSrc, 'dist/host.js 不早于任何 src/**/*.js（最新的是 ' + newestName + '）')
+
+// 产物必须真的把核心模块内联进去，而不是留一句 import
+const hostText = readText(pkg.main)
+const hostRelImports = [...hostText.matchAll(/from\s+['"](\.\.?\/[^'"]+)['"]/g)].map((m) => m[1])
+check(
+  hostRelImports.length === 0,
+  hostRelImports.length
+    ? 'dist/host.js 里还有相对 import（' + hostRelImports.join(', ') + '）—— 没内联，集合的 cache-bust 覆盖不到它'
+    : 'dist/host.js 是单文件产物，没有相对 import',
+)
+for (const fn of ['buildOpenPlan', 'buildRevealPlan', 'normalizeState', 'installSelfGuard', 'candidatesFor', 'mergeLearned', 'buildPickerScript']) {
+  check(hostText.includes('function ' + fn) || hostText.includes('const ' + fn), '产物里带上了 ' + fn + '()')
+}
+
+// 探针垃圾：cache-check.mjs 会临时往 buildRevealPlan 里塞一个 CACHE-PROBE 分支，
+// 它必须跑完还原。有一轮没收干净，产物里带着哨兵进了交付 —— 这种残留只有断言才拦得住。
+check(!hostText.includes('CACHE-PROBE'), hostText.includes('CACHE-PROBE') ? '产物里还留着 CACHE-PROBE 探针（cache-check.mjs 没还原）' : '产物里没有探针残留')
+
+console.log('')
+if (failed) {
+  console.log('✖ ' + failed + ' 项不通过\n')
+  process.exit(1)
+}
+console.log('✔ 静态契约全部通过。接下来跑 node scripts/test.mjs（逻辑），再跑 node scripts/live-check.mjs（真机）\n')

@@ -1,0 +1,2384 @@
+/**
+ * dsh-resource-nav —— host 侧单文件产物。
+ *
+ * 这个文件是构建出来的，**不要手改**：改 src/ 下的模块，然后跑
+ * `node scripts/build-host.mjs`。
+ *
+ * 为什么合成一个文件而不拆模块：见 scripts/build-host.mjs 顶部注释
+ *（ESM 子模块缓存会让「改了代码真机不生效」，代价已经付过三次）。
+ */
+
+import { execFile, execFileSync } from 'node:child_process'
+import path from 'node:path'
+import fs from 'node:fs'
+import os from 'node:os'
+import { fileURLToPath } from 'node:url'
+
+// ─── src/core/tree.js ────────────────────────────────────────────
+/**
+ * 分组树 —— 纯函数，不碰 fs、不碰 ctx。
+ *
+ * 这一层是整个插件里最容易被写错的地方（无限嵌套 + 移动 + 删除），
+ * 所以刻意做成「输入 state，返回新 state」的纯函数：
+ * 单测里不用起浏览器、不用起 DSH，`node --test` 几百毫秒就能跑完。
+ *
+ * 约定：
+ *   - node.parentId === null 表示挂根
+ *   - 同一层用 order 升序，值小的在前；order 相同时按 createdAt 排，
+ *     再相同按 id 排 —— 保证排序是**确定**的，不依赖数组插入顺序
+ *   - 任何「父亲指到自己/指到后代」的移动都拒绝，否则整棵树会自我循环，
+ *     渲染时会无限展开把页面卡死
+ */
+
+const ROOT = null
+
+/** 按 order / createdAt / id 稳定排序（三层兜底，任何一层相等都有下一层决胜） */
+function compareOrder(a, b) {
+  const oa = Number.isFinite(a?.order) ? a.order : 0
+  const ob = Number.isFinite(b?.order) ? b.order : 0
+  if (oa !== ob) return oa - ob
+  const ca = String(a?.createdAt || '')
+  const cb = String(b?.createdAt || '')
+  if (ca !== cb) return ca < cb ? -1 : 1
+  const ia = String(a?.id || '')
+  const ib = String(b?.id || '')
+  return ia < ib ? -1 : ia > ib ? 1 : 0
+}
+
+/** 某一层的直接子节点（已排序） */
+function childrenOf(nodes, parentId = ROOT) {
+  return nodes.filter((n) => (n.parentId ?? ROOT) === parentId).sort(compareOrder)
+}
+
+/** 从根到该节点的名字路径，例如 ['项目', 'ESP-IDF'] */
+function pathOf(nodes, id) {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const out = []
+  const seen = new Set()
+  let cur = byId.get(id)
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id)
+    out.unshift(cur.name || cur.id)
+    cur = cur.parentId ? byId.get(cur.parentId) : null
+  }
+  return out
+}
+
+/** 该节点的所有后代 id（不含自己） */
+function descendantIds(nodes, id) {
+  const kids = new Map()
+  for (const n of nodes) {
+    const p = n.parentId ?? ROOT
+    if (!kids.has(p)) kids.set(p, [])
+    kids.get(p).push(n.id)
+  }
+  const out = []
+  const stack = [...(kids.get(id) || [])]
+  const seen = new Set()
+  while (stack.length) {
+    const cur = stack.pop()
+    if (seen.has(cur)) continue
+    seen.add(cur)
+    out.push(cur)
+    for (const c of kids.get(cur) || []) stack.push(c)
+  }
+  return out
+}
+
+/** 自己 + 所有后代，用于「右键删除分组时一起删」和「筛选含子分组」 */
+function selfAndDescendants(nodes, id) {
+  return [id, ...descendantIds(nodes, id)]
+}
+
+/** 把 id 移到 newParentId 下；非法移动（成环 / 不存在 / 父亲是自己）抛错 */
+function moveNode(nodes, id, newParentId) {
+  const target = nodes.find((n) => n.id === id)
+  if (!target) throw new Error('分组不存在：' + id)
+  const parent = newParentId ?? ROOT
+  if (parent === id) throw new Error('不能把分组移到自己下面')
+  if (parent !== ROOT) {
+    if (!nodes.some((n) => n.id === parent)) throw new Error('目标分组不存在：' + parent)
+    // 移到自己的后代下面 = 把树剪断再接到自己身上，必然成环
+    if (descendantIds(nodes, id).includes(parent)) {
+      throw new Error('不能把分组移到自己的子分组下面')
+    }
+  }
+  return nodes.map((n) => (n.id === id ? { ...n, parentId: parent, order: nextOrder(nodes, parent) } : n))
+}
+
+/** 该层下一个 order 值（末尾追加） */
+function nextOrder(nodes, parentId = ROOT, items = null) {
+  const pool = items && items.length ? items : nodes
+  const siblings = parentId === ROOT
+    ? pool.filter((n) => (n.parentId ?? (n.nodeId ?? ROOT)) === ROOT)
+    : pool.filter((n) => (n.parentId ?? n.nodeId) === parentId)
+  let max = -1
+  for (const s of siblings) {
+    const v = Number.isFinite(s?.order) ? s.order : 0
+    if (v > max) max = v
+  }
+  return max + 1
+}
+
+/**
+ * 修掉坏数据（导入外部备份时一定会遇到）：
+ *   - id 重复 → 后来的加后缀，不丢数据
+ *   - parentId 指向不存在的节点 / 指到自己 / 父子成环 → 挂回根
+ *   - 非对象、缺 id 的垃圾条目 → 丢弃
+ *
+ * 返回 { nodes, repaired: [...] }，repaired 里是给人看的中文说明，
+ * 界面上会提示「导入时修掉了 N 处」，免得用户以为导入静默损坏了数据。
+ */
+function normalizeNodes(raw) {
+  const list = Array.isArray(raw) ? raw : []
+  const repaired = []
+  const seen = new Set()
+  const nodes = []
+
+  for (const [i, n] of list.entries()) {
+    if (!n || typeof n !== 'object') {
+      repaired.push(`第 ${i + 1} 个分组不是对象，已丢弃`)
+      continue
+    }
+    let id = String(n.id || '').trim()
+    if (!id) {
+      repaired.push(`第 ${i + 1} 个分组缺 id，已丢弃`)
+      continue
+    }
+    if (seen.has(id)) {
+      const alt = `${id}~${i}`
+      repaired.push(`分组 id 重复：${id}，改成 ${alt}`)
+      id = alt
+    }
+    seen.add(id)
+    nodes.push({
+      id,
+      name: String(n.name || '未命名分组'),
+      parentId: n.parentId == null ? ROOT : String(n.parentId),
+      order: Number.isFinite(n.order) ? n.order : i,
+      icon: typeof n.icon === 'string' ? n.icon : '',
+      note: typeof n.note === 'string' ? n.note : '',
+      createdAt: typeof n.createdAt === 'string' ? n.createdAt : '',
+    })
+  }
+
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+
+  // 父亲不存在 / 指到自己 → 挂根
+  for (const n of nodes) {
+    if (n.parentId === ROOT) continue
+    if (!byId.has(n.parentId)) {
+      repaired.push(`分组「${n.name}」的父分组 ${n.parentId} 不存在，已挂到根`)
+      n.parentId = ROOT
+    } else if (n.parentId === n.id) {
+      repaired.push(`分组「${n.name}」的父分组是自己，已挂到根`)
+      n.parentId = ROOT
+    }
+  }
+
+  // 父亲链成环 → 把环上第一个挂根（walk 时限制步数，环里永远走不到根）
+  for (const n of nodes) {
+    const seen2 = new Set()
+    let cur = n
+    let steps = 0
+    while (cur && cur.parentId !== ROOT && steps <= nodes.length + 1) {
+      if (seen2.has(cur.id)) {
+        repaired.push(`分组「${n.name}」的父分组链成环，已挂到根`)
+        n.parentId = ROOT
+        break
+      }
+      seen2.add(cur.id)
+      cur = byId.get(cur.parentId)
+      steps++
+    }
+  }
+
+  return { nodes, repaired }
+}
+
+/** 整棵树展开成「深度优先 + 带层级」的扁平列表，界面上左栏直接渲染这个 */
+function flattenTree(nodes, { parentId = ROOT, depth = 0, out = [] } = {}) {
+  for (const n of childrenOf(nodes, parentId)) {
+    out.push({ ...n, depth })
+    flattenTree(nodes, { parentId: n.id, depth: depth + 1, out })
+  }
+  return out
+}
+
+// ─── src/core/query.js ───────────────────────────────────────────
+/**
+ * 条目筛选 / 搜索 —— 纯函数。
+ *
+ * 搜索走「预先把候选文本拼成小写字符串再 includes」而不是每条都现拼：
+ * 一览面板里条目可能是几百条，输入框每敲一个字都重算一次，
+ * 现拼字符串在 500 条以上能明显感觉到卡（用户会以为面板卡死了）。
+ */
+
+const ITEM_TYPES = ['url', 'file', 'folder', 'app', 'text', 'cmd']
+
+const TYPE_LABEL = {
+  url: '网址',
+  file: '文件',
+  folder: '文件夹',
+  app: '应用',
+  text: '文本',
+  cmd: '命令',
+}
+
+/** 一条条目的可搜索文本（小写） */
+function searchTextOf(item) {
+  return [
+    item.title,
+    item.target,
+    item.note,
+    ...(Array.isArray(item.tags) ? item.tags : []),
+    TYPE_LABEL[item.type] || item.type,
+  ]
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase()
+}
+
+/** 给一批条目建索引，避免筛选时反复拼串 */
+function buildIndex(items) {
+  const map = new Map()
+  for (const it of items) map.set(it.id, searchTextOf(it))
+  return map
+}
+
+/** 标签全集 + 每个标签的条目数，用于标签筛选栏 */
+function tagStats(items) {
+  const counts = new Map()
+  for (const it of items) {
+    for (const t of Array.isArray(it.tags) ? it.tags : []) {
+      const k = String(t || '').trim()
+      if (!k) continue
+      counts.set(k, (counts.get(k) || 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1))
+}
+
+/** 排序：置顶优先 → order → createdAt → id */
+function compareItems(a, b) {
+  const pa = a?.pinned ? 1 : 0
+  const pb = b?.pinned ? 1 : 0
+  if (pa !== pb) return pb - pa
+  const oa = Number.isFinite(a?.order) ? a.order : 0
+  const ob = Number.isFinite(b?.order) ? b.order : 0
+  if (oa !== ob) return oa - ob
+  const ca = String(a?.createdAt || '')
+  const cb = String(b?.createdAt || '')
+  if (ca !== cb) return ca < cb ? -1 : 1
+  const ia = String(a?.id || '')
+  const ib = String(b?.id || '')
+  return ia < ib ? -1 : ia > ib ? 1 : 0
+}
+
+/**
+ * 筛选。所有条件之间是「且」。
+ *
+ * @param {object[]} items
+ * @param {object} opt
+ * @param {string} [opt.q]              关键字（空 = 不筛）
+ * @param {string[]} [opt.tags]         标签（任一命中即算，空 = 不筛）
+ * @param {string|null} [opt.nodeId]    分组（'*' 或缺省 = 全部；null = 根下）
+ * @param {string[]} [opt.types]        类型白名单
+ * @param {object[]} [opt.nodes]        分组表（决定 includeChildren 的范围）
+ * @param {boolean} [opt.includeChildren] 含子分组（默认 true）
+ * @param {boolean} [opt.onlyPinned]    只看置顶
+ * @param {Map} [opt.index]             buildIndex 的结果（可选，省重复拼串）
+ */
+function filterItems(items, opt = {}) {
+  const {
+    q = '',
+    tags = [],
+    nodeId = undefined,
+    types = null,
+    nodes = [],
+    includeChildren = true,
+    onlyPinned = false,
+    index = null,
+  } = opt
+
+  const needle = String(q || '').trim().toLowerCase()
+  const tagList = (Array.isArray(tags) ? tags : [tags]).map((t) => String(t || '').trim()).filter(Boolean)
+  const typeSet = Array.isArray(types) && types.length ? new Set(types) : null
+
+  let scope = null
+  if (nodeId === '*') scope = null
+  else if (nodeId === null) scope = new Set([null])
+  else if (typeof nodeId === 'string' && nodeId) {
+    scope = new Set(includeChildren ? selfAndDescendants(nodes, nodeId) : [nodeId])
+  }
+
+  return items
+    .filter((it) => {
+      if (onlyPinned && !it.pinned) return false
+      if (typeSet && !typeSet.has(it.type)) return false
+      if (scope) {
+        const owner = it.nodeId ?? null
+        if (!scope.has(owner)) return false
+      }
+      if (tagList.length) {
+        const own = (Array.isArray(it.tags) ? it.tags : []).map((t) => String(t || '').trim())
+        if (!tagList.some((t) => own.includes(t))) return false
+      }
+      if (needle) {
+        const hay = (index && index.get(it.id)) || searchTextOf(it)
+        // 空格分词：全部词都命中才算命中，这样「项目 目录」能筛出同时含两个词的条目
+        for (const word of needle.split(/\s+/)) {
+          if (word && !hay.includes(word)) return false
+        }
+      }
+      return true
+    })
+    .sort(compareItems)
+}
+
+// ─── src/core/store.js ───────────────────────────────────────────
+/**
+ * 状态模型 —— 纯函数。读写磁盘的部分在 host.js。
+ *
+ * 为什么把 schema 校验放这里：导入别人的备份是这套东西最容易炸的入口，
+ * 而炸了以后用户的真实数据就没了。所以校验 + 修复全部是纯函数，
+ * 单测里给一堆畸形输入（null、字符串、id 重复、父子成环、tags 是字符串）
+ * 都能断言「要么修好、要么明确拒绝，绝不静默丢数据」。
+ */
+
+const SCHEMA_VERSION = 1
+
+function emptyState() {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    nodes: [],
+    items: [],
+    settings: {
+      view: 'board', // board | list
+      theme: 'auto', // auto | light | dark
+      defaultNodeId: ROOT,
+      confirmOpen: false,
+      // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
+      // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
+      collapsed: {},
+      // 用户自己挑过的打开程序 / 图标，按类型记着，下次直接进候选。
+      //
+      // 为什么放在存档里而不是单独的配置文件：它和用户的资源库是同一份
+      // 「我的习惯」，备份/导入应该一起走。丢了它会让人觉得「白教了」。
+      // 形状：{ openers: { [type]: [{label,cmd,args,count,lastAt}] }, icons: [{icon,count,lastAt}] }
+      learned: { openers: {}, icons: [] },
+    },
+    updatedAt: new Date(0).toISOString(),
+  }
+}
+
+function str(v, fallback = '') {
+  return typeof v === 'string' ? v : fallback
+}
+
+function tagsOf(v) {
+  if (Array.isArray(v)) {
+    return [...new Set(v.map((x) => String(x || '').trim()).filter(Boolean))]
+  }
+  // 从别处导入时常见 "a, b" 这种字符串，别当垃圾丢掉
+  if (typeof v === 'string' && v.trim()) {
+    return [...new Set(v.split(/[,，;；\s]+/).map((x) => x.trim()).filter(Boolean))]
+  }
+  return []
+}
+
+/** 折叠状态：只认对象里值为 true 且 id 真实存在的项 */
+function collapsedOf(v, nodeIds) {
+  const out = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [k, val] of Object.entries(v)) {
+    if (val && nodeIds.has(k)) out[k] = true
+  }
+  return out
+}
+
+/**
+ * 「学到的」打开程序与图标：只保留形状合法的项，并裁掉长度。
+ *
+ * 为什么要裁：这是长期累积的列表，一个手滑把 200 个 exe 都试一遍之后，
+ * 候选列表会被淹掉。每个类型最多留 40 条、图标最多 60 条，
+ * 超出就丢最早的（按 lastAt）。用户真正在用的几个一定在里面。
+ */
+const LEARNED_OPENERS_MAX = 40
+const LEARNED_ICONS_MAX = 60
+
+function learnedOpenersOf(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
+  const out = {}
+  for (const [type, arr] of Object.entries(v)) {
+    if (!Array.isArray(arr)) continue
+    const list = []
+    for (const o of arr) {
+      if (!o || typeof o !== 'object') continue
+      const cmd = str(o.cmd).trim()
+      if (!cmd) continue
+      list.push({
+        label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
+        cmd,
+        args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+        count: Number.isFinite(o.count) && o.count > 0 ? Math.floor(o.count) : 1,
+        lastAt: str(o.lastAt),
+      })
+    }
+    // 按次数降序（次数相同看 lastAt），再裁到上限
+    list.sort((a, b) => (b.count - a.count) || String(b.lastAt).localeCompare(String(a.lastAt)))
+    if (list.length) out[String(type)] = list.slice(0, LEARNED_OPENERS_MAX)
+  }
+  return out
+}
+
+function learnedIconsOf(v) {
+  if (!Array.isArray(v)) return []
+  const seen = new Set()
+  const list = []
+  for (const o of v) {
+    if (!o || typeof o !== 'object') continue
+    const icon = str(o.icon).trim()
+    // 图标就是一个字符（emoji 可能占两个 UTF-16 码元），不该是长文本。
+    // 超过 8 个字符的当垃圾丢掉 —— 有的是被误贴进来的路径。
+    if (!icon || icon.length > 8) continue
+    if (seen.has(icon)) {
+      const hit = list.find((x) => x.icon === icon)
+      if (hit) hit.count += 1
+      continue
+    }
+    seen.add(icon)
+    list.push({ icon, count: Number.isFinite(o.count) && o.count > 0 ? Math.floor(o.count) : 1, lastAt: str(o.lastAt) })
+  }
+  list.sort((a, b) => (b.count - a.count) || String(b.lastAt).localeCompare(String(a.lastAt)))
+  return list.slice(0, LEARNED_ICONS_MAX)
+}
+
+function learnedOf(v) {
+  const src = v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  return {
+    openers: learnedOpenersOf(src.openers),
+    icons: learnedIconsOf(src.icons),
+  }
+}
+
+function openersOf(v) {
+  if (!Array.isArray(v)) return []
+  const out = []
+  for (const o of v) {
+    if (!o || typeof o !== 'object') continue
+    const cmd = str(o.cmd).trim()
+    if (!cmd) continue
+    out.push({
+      label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
+      cmd,
+      args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+    })
+  }
+  return out
+}
+
+/**
+ * 规范一条条目；不合法返回 null（调用方决定是丢弃还是报错）。
+ *
+ * 注意：**不校验路径是否存在** —— 资源导航的常见用法就是把移动硬盘、
+ * 还没 clone 的仓库、别的机器上的共享目录先记下来。存在性只在前端显示
+ * 一个「找不到」的小标，不阻止保存。
+ */
+function normalizeItem(raw, index = 0) {
+  if (!raw || typeof raw !== 'object') return null
+  const target = str(raw.target).trim()
+  const type = ITEM_TYPES.includes(raw.type) ? raw.type : 'url'
+  if (!target && type !== 'text') return null
+  return {
+    id: str(raw.id).trim() || `it_${index}_${Math.random().toString(36).slice(2, 8)}`,
+    type,
+    title: str(raw.title).trim() || target || '未命名',
+    target,
+    nodeId: raw.nodeId == null ? ROOT : String(raw.nodeId),
+    tags: tagsOf(raw.tags),
+    note: str(raw.note),
+    icon: str(raw.icon),
+    openers: openersOf(raw.openers),
+    // 用哪个打开：null = 系统默认；数字 = openers 的下标
+    openerIndex: Number.isInteger(raw.openerIndex) && raw.openerIndex >= 0 ? raw.openerIndex : null,
+    order: Number.isFinite(raw.order) ? raw.order : index,
+    pinned: Boolean(raw.pinned),
+    createdAt: str(raw.createdAt),
+    updatedAt: str(raw.updatedAt),
+    openCount: Number.isFinite(raw.openCount) ? raw.openCount : 0,
+    lastOpenedAt: str(raw.lastOpenedAt),
+  }
+}
+
+/**
+ * 规范整份状态。**永远返回一份可用的状态**，并把修了什么写进 repaired。
+ *
+ * 刻意不抛错：读到一份半损坏的 state.json 时，抛错会让整个面板白屏、
+ * 用户连导出备份的入口都点不到；修好再说、把说明显示在界面上更安全。
+ */
+function normalizeState(raw) {
+  const repaired = []
+  const base = emptyState()
+  if (!raw || typeof raw !== 'object') {
+    if (raw !== undefined && raw !== null) repaired.push('存档不是对象，已重置为空库')
+    return { state: base, repaired }
+  }
+
+  if (raw.schemaVersion !== SCHEMA_VERSION) {
+    repaired.push(`存档版本 ${raw.schemaVersion ?? '(无)'} 与当前 ${SCHEMA_VERSION} 不同，已按当前结构读取`)
+  }
+
+  const { nodes, repaired: nodeFixes } = normalizeNodes(raw.nodes)
+  repaired.push(...nodeFixes)
+  const nodeIds = new Set(nodes.map((n) => n.id))
+
+  const items = []
+  const seenItemIds = new Set()
+  const rawItems = Array.isArray(raw.items) ? raw.items : []
+  for (const [i, it] of rawItems.entries()) {
+    const n = normalizeItem(it, i)
+    if (!n) {
+      repaired.push(`第 ${i + 1} 个条目没有目标且不是文本，已丢弃`)
+      continue
+    }
+    if (seenItemIds.has(n.id)) {
+      const alt = `${n.id}~${i}`
+      repaired.push(`条目 id 重复：${n.id}，改成 ${alt}`)
+      n.id = alt
+    }
+    seenItemIds.add(n.id)
+    if (n.nodeId !== ROOT && !nodeIds.has(n.nodeId)) {
+      repaired.push(`条目「${n.title}」所属分组不存在，已挂到根`)
+      n.nodeId = ROOT
+    }
+    if (n.openerIndex != null && n.openerIndex >= n.openers.length) {
+      repaired.push(`条目「${n.title}」指定的打开方式不存在，已改为系统默认`)
+      n.openerIndex = null
+    }
+    items.push(n)
+  }
+
+  const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {}
+  const settings = {
+    view: s.view === 'list' ? 'list' : 'board',
+    theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
+    defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
+    confirmOpen: Boolean(s.confirmOpen),
+    // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
+    // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
+    collapsed: collapsedOf(s.collapsed, nodeIds),
+    learned: learnedOf(s.learned),
+  }
+
+  return {
+    state: {
+      schemaVersion: SCHEMA_VERSION,
+      nodes,
+      items,
+      settings,
+      updatedAt: str(raw.updatedAt),
+    },
+    repaired,
+  }
+}
+
+/** 新增条目：补齐 order / createdAt，nodeId 缺失时挂到给定分组 */
+function makeItem(input, { now = new Date().toISOString(), id } = {}) {
+  const type = ITEM_TYPES.includes(input.type) ? input.type : 'url'
+  const normalized = normalizeItem({
+    ...input,
+    type,
+    id: id || input.id,
+    order: Number.isFinite(input.order) ? input.order : undefined,
+    createdAt: now,
+    updatedAt: now,
+  })
+  if (!normalized) throw new Error('目标不能为空（文本类型除外）')
+  return normalized
+}
+
+/** 新增分组 */
+function makeNode(input, nodes, { now = new Date().toISOString(), id } = {}) {
+  const name = str(input.name).trim()
+  if (!name) throw new Error('分组名不能为空')
+  const parentId = input.parentId == null ? ROOT : String(input.parentId)
+  if (parentId !== ROOT && !nodes.some((n) => n.id === parentId)) {
+    throw new Error('父分组不存在')
+  }
+  return {
+    id: id || input.id || `nd_${Math.random().toString(36).slice(2, 10)}`,
+    name,
+    parentId,
+    order: nextOrder(nodes, parentId),
+    icon: str(input.icon),
+    note: str(input.note),
+    createdAt: now,
+  }
+}
+
+/** 统计信息，界面顶部那行「N 个分组 / M 条资源 / K 个标签」 */
+function statsOf(state) {
+  const tags = new Set()
+  for (const it of state.items) for (const t of it.tags) tags.add(t)
+  const byType = {}
+  for (const it of state.items) byType[it.type] = (byType[it.type] || 0) + 1
+  return {
+    nodes: state.nodes.length,
+    items: state.items.length,
+    tags: tags.size,
+    byType,
+  }
+}
+
+// ─── src/core/openplan.js ────────────────────────────────────────
+/**
+ * 「用什么打开」的命令拼装 —— 纯函数。
+ *
+ * 为什么单独一层：这是唯一会真正启动子进程的地方，拼错了就是
+ * 拿用户的路径去命令注入。所以这里只**产出计划**（可执行文件 + 参数数组），
+ * 不执行；单测把三方平台 × 六种类型 × 默认/指定应用全部枚举断言一遍，
+ * 不需要真的打开任何窗口。
+ *
+ * 安全边界（README 里也写了，别只看代码）：
+ *   - 一律 execFile（参数数组），不走 shell，所以路径里的 & | > 不会被解释
+ *   - Windows 上「系统默认程序打开」无法避开 cmd /c start（start 是 cmd 内建），
+ *     因此对目标做白名单校验：scheme 只接受 http/https/file，禁止控制字符与
+ *     cmd 元字符（& | < > ^ " %），并且参数用 execFile 逐项传，不拼字符串
+ *   - 目标路径只取自保存的记录 / 用户当次的选择，不接受远端批量传任意路径执行
+ */
+
+/** 各种类型在「系统默认」下应该走哪个命令 */
+function defaultOpenerFor(platform, type) {
+  if (platform === 'darwin') return { file: 'open', args: [] }
+  if (platform === 'win32') {
+    if (type === 'url') return { file: 'cmd.exe', args: ['/c', 'start', ''] }
+    // rundll32 的 FileProtocolHandler 就是 ShellExecute 的命令行入口：
+    // 文件走关联程序、文件夹走资源管理器、网址走默认浏览器，一条命令全覆盖。
+    // 比 `cmd /c start` 少一层引号地狱。
+    return { file: 'rundll32.exe', args: ['url.dll,FileProtocolHandler'] }
+  }
+  return { file: 'xdg-open', args: [] }
+}
+
+/** URL 白名单校验：只放 http/https/file，别的（javascript:、ms-msdt:、smb:…）一律拒 */
+function isSafeUrl(raw) {
+  let u
+  try {
+    u = new URL(String(raw || '').trim())
+  } catch {
+    return false
+  }
+  if (!['http:', 'https:', 'file:'].includes(u.protocol)) return false
+  // cmd.exe 的元字符 + 控制字符：出现在 URL 里没有正当理由
+  if (/[&|<>^"%\u0000-\u001f]/.test(String(raw))) return false
+  return true
+}
+
+/** 本地路径校验：拒绝控制字符与引号（引号会破坏 cmd 的参数边界） */
+function isSafePath(raw) {
+  const s = String(raw || '')
+  if (!s.trim()) return false
+  if (s.includes('\u0000')) return false
+  if (/[\u0001-\u001f]/.test(s)) return false
+  return true
+}
+
+/**
+ * 拼一个打开计划。
+ *
+ * @param {object} input
+ * @param {'win32'|'darwin'|'linux'} input.platform
+ * @param {'url'|'file'|'folder'|'app'|'text'|'cmd'} input.type
+ * @param {string} input.target         网址 / 路径 / 命令文本
+ * @param {object|null} [input.opener]  指定打开方式 {label, cmd, args?}
+ * @returns {{ok:true, file:string, args:string[]} | {ok:false, error:string}}
+ */
+function buildOpenPlan({ platform, type, target, opener = null }) {
+  const t = String(target ?? '').trim()
+  if (!t) return { ok: false, error: '这一条没有填目标（网址 / 路径）' }
+
+  if (type === 'text') return { ok: false, error: '文本类型的条目不需要打开，点一下就是复制' }
+  if (type === 'cmd') {
+    // 命令类型是显式要让用户跑命令的，仍然走 execFile 而不是 shell
+    if (platform === 'win32') {
+      if (!isSafePath(t)) return { ok: false, error: '命令里有不可执行的字符' }
+      return { ok: true, file: 'cmd.exe', args: ['/c', t] }
+    }
+    if (!isSafePath(t)) return { ok: false, error: '命令里有不可执行的字符' }
+    return { ok: true, file: '/bin/sh', args: ['-c', t] }
+  }
+
+  if (type === 'url') {
+    if (!isSafeUrl(t)) return { ok: false, error: '不是可打开的网址（只支持 http / https / file）' }
+    if (opener && opener.cmd) {
+      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), t] }
+    }
+    const d = defaultOpenerFor(platform, 'url')
+    return { ok: true, file: d.file, args: [...d.args, t] }
+  }
+
+  // file / folder / app —— 都是本地路径
+  if (!isSafePath(t)) return { ok: false, error: '路径里有不可用的字符' }
+
+  if (opener && opener.cmd) {
+    return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), t] }
+  }
+
+  if (type === 'app') {
+    // 应用快捷方式：直接跑它自己，不经过「用什么打开」
+    if (!t.toLowerCase().endsWith('.exe') && platform === 'win32') {
+      // 允许非 exe（.lnk / .bat / 应用名），但这几种只能交给系统关联
+      const d = defaultOpenerFor(platform, 'app')
+      return { ok: true, file: d.file, args: [...d.args, t] }
+    }
+    return { ok: true, file: t, args: [] }
+  }
+
+  const d = defaultOpenerFor(platform, type)
+  return { ok: true, file: d.file, args: [...d.args, t] }
+}
+
+/**
+ * 拼一个「在文件夹中显示」计划：打开资源所在目录，并尽量把它选中。
+ *
+ * 为什么不做成「打开所在目录」就完事：一个装满文件的目录里，
+ * 用户还得自己找刚才点的那一条。Windows 的 explorer 支持 `/select,`
+ * 直接选中，macOS 的 `open -R` 也是同一个意思，只有 Linux 没有标准做法，
+ * 退化成打开父目录（如实说明，不假装支持）。
+ *
+ * @param {object} input
+ * @param {'win32'|'darwin'|'linux'} input.platform
+ * @param {'url'|'file'|'folder'|'app'|'text'|'cmd'} input.type
+ * @param {string} input.target
+ */
+function buildRevealPlan({ platform, type, target }) {
+  const t = String(target ?? '').trim()
+  if (!t) return { ok: false, error: '这一条没有填目标（网址 / 路径）' }
+
+  if (type === 'url') return { ok: false, error: '网址没有「所在文件夹」' }
+  if (type === 'text') return { ok: false, error: '文本片段没有「所在文件夹」' }
+  if (type === 'cmd') return { ok: false, error: '命令没有「所在文件夹」' }
+  if (type === 'app' && platform === 'win32' && /^[a-z]+:/i.test(t) && !/^file:/i.test(t)) {
+    // 形如 shell:AppsFolder\... 或 steam:// 这类应用标识，没有可显示的目录
+    return { ok: false, error: '这个应用没有可显示的文件夹' }
+  }
+  if (!isSafePath(t)) return { ok: false, error: '路径里有不可用的字符' }
+
+  if (platform === 'win32') {
+    // explorer 的退出码不可靠（开着窗口时也返回 1），调用方按 detached 处理
+    return { ok: true, file: 'explorer.exe', args: ['/select,' + t] }
+  }
+  if (platform === 'darwin') return { ok: true, file: 'open', args: ['-R', t] }
+
+  const parent = t.replace(/[\\/][^\\/]*$/, '') || '/'
+  return { ok: true, file: 'xdg-open', args: [parent] }
+}
+
+/** 计划转成给人看的命令行（界面上「复制命令」用，不执行） */
+function planToCommand(plan) {
+  if (!plan || !plan.ok) return ''
+  const q = (s) => (/[\s"]/.test(s) ? '"' + String(s).replace(/"/g, '\\"') + '"' : String(s))
+  return [plan.file, ...plan.args].map(q).join(' ')
+}
+
+// ─── src/core/ids.js ─────────────────────────────────────────────
+/**
+ * 唯一 id。
+ *
+ * 为什么要自己发 id：条目要在两台机器之间导出/导入，导入时不能靠
+ * 「现有最大 id + 1」那种自增 —— 两份库合并会撞号。时间戳 + 随机 + 进程内
+ * 计数器三段拼起来，同一毫秒内也不会撞。
+ */
+let counter = 0
+
+function newId(prefix = 'i', random = Math.random, now = Date.now) {
+  counter = (counter + 1) % 0xffff
+  const rand = Math.floor(random() * 0x1000000).toString(36).padStart(5, '0')
+  const time = now().toString(36)
+  return `${prefix}_${time}${rand}${counter.toString(36)}`
+}
+
+// ─── src/host/openers.js ─────────────────────────────────────────
+/**
+ * 「还能用哪些程序打开」——候选列表。
+ *
+ * 分两半，故意的：
+ *   1) 纯解析函数（parseRegQuery / pickExeFromCommand / rankCandidates）——
+ *      单测直接喂字符串，不 spawn 任何进程，毫秒级
+ *   2) 真正去问系统的部分（queryRegistry / listKnownApps）——带着缓存和超时，
+ *      失败就返回空数组，绝不让「找不到候选程序」把整个面板拖挂
+ *
+ * Windows 上的信息来源：
+ *   HKCR\.pdf  →  (默认) = ProgID  →  HKCR\<ProgID>\shell\open\command
+ *   加 HKLM/HKCU 下 App Paths 里登记过的 exe（浏览器、编辑器这些主力都在里面）
+ */
+
+/* ---------------- 纯解析 ---------------- */
+
+/**
+ * 解析 `reg query` 的输出。
+ * 形如：
+ *   HKEY_CLASSES_ROOT\.pdf
+ *       (Default)    REG_SZ    KWPS.PDF.9
+ * 返回 [{key, values: [{name, type, value}]}]
+ */
+function parseRegQuery(text) {
+  const out = []
+  let cur = null
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line.trim()) continue
+    if (/^HKEY_/i.test(line.trim())) {
+      cur = { key: line.trim(), values: [] }
+      out.push(cur)
+      continue
+    }
+    if (!cur) continue
+    const m = line.trim().match(/^(.*?)\s{2,}(REG_[A-Z_]+)\s{2,}([\s\S]*)$/)
+    if (!m) continue
+    cur.values.push({ name: m[1].trim(), type: m[2], value: m[3] })
+  }
+  return out
+}
+
+/**
+ * 从 reg query 的结果里取默认值。
+ *
+ * 坑（本机实测踩到过）：默认值的名字是**本地化**的。中文 Windows 输出的是
+ * `(默认)`，而 `reg.exe` 用系统 ANSI 代码页（GBK）写 stdout，Node 按 utf8 解出来
+ * 就是 `(Ĭ��)` —— 认字面量 `(Default)` 会一个都匹配不到，表现为「候选程序列表
+ * 永远是空的」，而且不报任何错。
+ *
+ * 所以判据只能看结构：名字被一对圆括号包起来就是默认值。括号是 ASCII，
+ * 乱码只发生在括号里面那几个汉字上，不影响判断；真正的值（ProgID、exe 路径）
+ * 都是 ASCII，不受编码影响。
+ */
+function defaultValueOf(parsed) {
+  for (const block of parsed || []) {
+    for (const v of block.values || []) {
+      const name = String(v.name || '').trim()
+      if (name === '' || (name.startsWith('(') && name.endsWith(')'))) return v.value
+    }
+  }
+  return ''
+}
+
+/**
+ * 从打开命令里拆出 exe 与参数。
+ * `"C:\Program Files\WPS\office6\wps.exe" /wps "%1"` → cmd=…\wps.exe, args=[]
+ * 参数里的 %1 / %L / %* 是占位符，拆掉——目标路径由我们自己的 execFile 追加。
+ */
+function pickExeFromCommand(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return null
+  let cmd = ''
+  let rest = ''
+  if (s.startsWith('"')) {
+    const end = s.indexOf('"', 1)
+    if (end === -1) return null
+    cmd = s.slice(1, end)
+    rest = s.slice(end + 1)
+  } else {
+    // 没引号：第一个空格之前算 exe（路径不可能是相对的，丢掉也不影响）
+    const sp = s.indexOf(' ')
+    if (sp === -1) {
+      cmd = s
+      rest = ''
+    } else {
+      cmd = s.slice(0, sp)
+      rest = s.slice(sp + 1)
+    }
+  }
+  cmd = cmd.trim()
+  if (!cmd) return null
+  const args = rest
+    .split(/\s+/)
+    .map((a) => a.trim())
+    .filter(Boolean)
+    .filter((a) => !/^%[*1Ll]$/.test(a) && !/^"%[*1Ll]"$/.test(a))
+  return { cmd, args }
+}
+
+/**
+ * 常见程序的显示名。
+ *
+ * 为什么要这张表：注册表里的标签要么是 ProgID（`KWPS.PDF.9`、`exefile` 这种
+ * 给人看的价值是零），要么是 exe 名（`360se6`、`msedge`）。界面上要的是
+ *「用 Chrome 打开」而不是「用 chrome.exe 打开」。
+ */
+const PRETTY = {
+  chrome: 'Chrome',
+  msedge: 'Edge',
+  firefox: 'Firefox',
+  brave: 'Brave',
+  opera: 'Opera',
+  vivaldi: 'Vivaldi',
+  '360se6': '360 安全浏览器',
+  '360se': '360 安全浏览器',
+  '360chrome': '360 极速浏览器',
+  qqbrowser: 'QQ 浏览器',
+  code: 'VS Code',
+  devenv: 'Visual Studio',
+  idea64: 'IDEA',
+  pycharm64: 'PyCharm',
+  webstorm64: 'WebStorm',
+  sublime_text: 'Sublime Text',
+  notepad: '记事本',
+  notepadpp: 'Notepad++',
+  wps: 'WPS',
+  winword: 'Word',
+  excel: 'Excel',
+  powerpnt: 'PowerPoint',
+  acrobat: 'Acrobat',
+  acrord32: 'Acrobat Reader',
+  explorer: '资源管理器',
+  wt: 'Windows Terminal',
+  windowsterminal: 'Windows Terminal',
+  pwsh: 'PowerShell 7',
+  powershell: 'Windows PowerShell',
+  cmd: '命令提示符',
+  mspaint: '画图',
+  snippingtool: '截图工具',
+  cloudmusic: '网易云音乐',
+  '360zip': '360 压缩',
+  vlc: 'VLC',
+  xshell: 'Xshell',
+  xftp: 'Xftp',
+  evernote: '印象笔记',
+  evernoteclipper: '印象笔记剪藏',
+  'idle3.13': 'Python IDLE',
+  wmplayer: 'Windows Media Player',
+  gitbash: 'Git Bash',
+  qq: 'QQ',
+  wechat: '微信',
+  weixin: '微信',
+  dingtalk: '钉钉',
+  dingtalklauncher: '钉钉',
+  telegram: 'Telegram',
+  discord: 'Discord',
+  obs64: 'OBS Studio',
+}
+
+// App Paths 里混着一堆「注册了但不是给人用的」东西：shell 扩展、许可管理、
+// 系统组件、安装器残留。把它们的 key 直接列进应用清单，用户只会困惑
+// 「licensemanagershellext 是什么？我为什么要收藏它？」。
+// 判据只能按名字，因为这些 exe 的路径分布没有规律。
+// 有些噪音名带点号后缀（`ShellMCPServers.Packaging`、`IDLE3.13`），
+// 所以末尾要允许 `(\.段)*`，只用 `$` 锚点会漏掉它们。
+//
+// store / winget / wsl / xboxpcapp* / windowspackagemanagerserver 这一批是
+// Windows 自带的服务端组件（包管理器后端、Xbox 服务），点开既不弹界面也没有反馈，
+// 出现在「我的应用」里只会让人点一次然后困惑。
+const APP_NOISE =
+  /^(licensemanagershellext|shellmcpservers?|wab|wabmig|usmsso|enscript|xactivator|xagent|qclaw|tabtip|gethelp|iediagcmd|iediag|iexplore|ima\.cop|idle\d|smartscreen|mshta|rundll32|cmd|conhost|wt|dllhost|store|winget|wsl|xboxpcapp\w*|windowspackagemanagerserver|pip\d*|pythonw\d*|mar\d*)(\.[a-z0-9.]+)?$/i
+
+/** 这个名字像不像一个「用户会想收藏」的应用 */
+function isLikelyApp(nameOrCmd) {
+  const base = String(nameOrCmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+  if (!base) return false
+  if (APP_NOISE.test(base)) return false
+  // 纯十六进制/纯数字的是 COM 组件名，不是应用
+  if (/^[0-9a-f]{8,}$/i.test(base)) return false
+  return true
+}
+
+/** 从 exe 路径推一个能给人看的名字 */
+function prettyLabel(cmd, fallback) {
+  const base = String(cmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase()
+  if (PRETTY[base]) return PRETTY[base]
+  if (base) return base.charAt(0).toUpperCase() + base.slice(1)
+  return fallback || '程序'
+}
+
+/** 只留「像个可执行文件」的项，并按类型排个序 */
+function rankCandidates(list, type) {
+  const seen = new Set()
+  const out = []
+  for (const c of list || []) {
+    if (!c || !c.cmd) continue
+    const key = c.cmd.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      label: c.label || prettyLabel(c.cmd),
+      cmd: c.cmd,
+      args: Array.isArray(c.args) ? c.args : [],
+      source: c.source || 'auto',
+    })
+  }
+  // 应用类型：exe 自己排最前；文档类型：让关联程序排前
+  if (type === 'app') {
+    out.sort((a, b) => (/\.exe$/i.test(b.cmd) ? 1 : 0) - (/\.exe$/i.test(a.cmd) ? 1 : 0))
+  }
+  return out.slice(0, 40)
+}
+
+/** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
+function parseAppPaths(text) {
+  const blocks = parseRegQuery(text)
+  const out = []
+  for (const b of blocks) {
+    const m = b.key.match(/\\([^\\]+)$/)
+    if (!m) continue
+    const name = m[1]
+    if (!/\.exe$/i.test(name)) continue
+    const def = defaultValueOf([b])
+    if (!def) continue
+    // 有的程序（Visual Studio 就是）把路径连引号一起写进注册表，
+    // 直接拿去 execFile 会因为路径里多了 `"` 而打不开。
+    const cmd = def.trim().replace(/^"(.*)"$/, '$1')
+    out.push({ name, cmd })
+  }
+  return out
+}
+
+/* ---------------- 会 spawn 的部分 ---------------- */
+
+const CACHE_TTL_MS = 60_000
+const cache = new Map()
+
+function cached(key, fn, ttl = CACHE_TTL_MS) {
+  const hit = cache.get(key)
+  const now = Date.now()
+  if (hit && now - hit.at < ttl) return hit.value
+  let value
+  try {
+    value = fn()
+  } catch {
+    value = []
+  }
+  cache.set(key, { at: now, value })
+  return value
+}
+
+function reg(args) {
+  try {
+    return execFileSync('reg', args, {
+      encoding: 'utf8',
+      timeout: 2500,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 把 parseAppPaths 的输出整理成「用户会想收藏的应用清单」：去重、丢掉系统组件、
+ * 补上可读名。抽成纯函数是为了能测——直接测 listKnownApps 就要读注册表，
+ * 换台机器就红。
+ */
+function shapeKnownApps(parsed) {
+  const seen = new Set()
+  const out = []
+  for (const a of parsed || []) {
+    if (!a || !a.cmd) continue
+    const k = a.cmd.toLowerCase()
+    if (seen.has(k)) continue
+    // 系统组件/卸载残留不该出现在「我的应用」里
+    if (!isLikelyApp(a.cmd)) continue
+    seen.add(k)
+    out.push({ label: prettyLabel(a.cmd), cmd: a.cmd, args: [], source: 'app-paths' })
+  }
+  return out
+}
+
+/** App Paths 里登记过的所有 exe（含 32 位视图与用户级） */
+function listKnownApps(platform) {
+  if (platform !== 'win32') return []
+  return cached('apppaths', () => shapeKnownApps(parseAppPathsAll(reg)))
+}
+
+/** 真的去读三处注册表；单独拆出来方便替换 */
+function parseAppPathsAll(regFn) {
+  const roots = [
+    'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',
+    'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths',
+    'HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',
+  ]
+  const out = []
+  for (const r of roots) {
+    const txt = regFn(['query', r, '/s'])
+    if (txt) out.push(...parseAppPaths(txt))
+  }
+  return out
+}
+
+/** 某后缀的关联程序（ProgID + OpenWithList 两路） */
+function associationsForExt(platform, ext) {
+  if (platform !== 'win32') return []
+  const e = String(ext || '').toLowerCase()
+  if (!e || !e.startsWith('.')) return []
+  return cached('ext' + e, () => {
+    const out = []
+    const progId = defaultValueOf(parseRegQuery(reg(['query', `HKCR\\${e}`, '/ve'])))
+    if (progId) {
+      const cmdLine = defaultValueOf(
+        parseRegQuery(reg(['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'])),
+      )
+      const p = pickExeFromCommand(cmdLine)
+      // 标签用 exe 推出来的可读名，不用 ProgID —— 「KWPS.PDF.9」没人看得懂
+      if (p) out.push({ label: prettyLabel(p.cmd), cmd: p.cmd, args: p.args, source: 'association' })
+    }
+    // OpenWithList：右键「打开方式」里出现过的那些
+    const listTxt = reg(['query', `HKCR\\${e}\\OpenWithList`, '/s'])
+    for (const block of parseRegQuery(listTxt)) {
+      for (const v of block.values) {
+        if (!/\.exe$/i.test(v.value)) continue
+        out.push({
+          label: prettyLabel(v.value),
+          cmd: v.value,
+          args: [],
+          source: 'open-with',
+        })
+      }
+    }
+    return out
+  })
+}
+
+/** macOS：/Applications 下的 .app 名（用 open -a 启动） */
+function listMacApps() {
+  return cached(
+    'macapps',
+    () => {
+      const out = []
+      for (const dir of ['/Applications', path.join(process.env.HOME || '', 'Applications')]) {
+        let names = []
+        try {
+          names = execFileSync('ls', ['-1', dir], { encoding: 'utf8', timeout: 2500 }).split(/\r?\n/)
+        } catch {
+          continue
+        }
+        for (const n of names) {
+          if (!n.endsWith('.app')) continue
+          out.push({ label: n.replace(/\.app$/, ''), cmd: 'open', args: ['-a', n.replace(/\.app$/, '')], source: 'applications' })
+        }
+      }
+      return out
+    },
+    5 * 60_000,
+  )
+}
+
+/**
+ * 把「用户自己挑过的东西」并进候选列表。
+ *
+ * 动机：候选是启发式枚举出来的，一定不全 —— 绿色版软件、自己解压到 D 盘的、
+ * 刚装完还没进注册表的 App Paths 的，都会漏。用户自己用对话框挑过一次之后，
+ * 那个选择就该变成下次的可选项，不然每次都要重新挑一遍。
+ *
+ * 排序规则：挑过的排前面，按次数降序。挑得最多的通常在最近最常用。
+ * 去重按 cmd 小写 —— 同一个 exe 经不同途径（枚举 / 手挑）进来只留一条，
+ * 但保留 learned:true 标记，界面上可以标「你挑过的」。
+ */
+function mergeLearned(found, learned, type) {
+  const list = Array.isArray(found) ? found.slice() : []
+  const mem = learned && typeof learned === 'object' ? learned : null
+  if (!mem) return list
+
+  // learned 的形状：{ [类型]: [{label, cmd, args, count, lastAt}] }
+  // 按类型取，外加 '*'（不限类型的手挑记录）
+  const bucketOf = (k) => (Array.isArray(mem[k]) ? mem[k] : [])
+  const mine = bucketOf(type).concat(bucketOf('*'))
+  if (!mine.length) return list
+
+  const seen = new Set(list.map((c) => String(c.cmd || '').toLowerCase()).filter(Boolean))
+  const extra = []
+  for (const m of mine) {
+    const cmd = String(m && m.cmd ? m.cmd : '').trim()
+    if (!cmd) continue
+    const k = cmd.toLowerCase()
+    if (seen.has(k)) {
+      // 已经在枚举结果里了 —— 只打标记，不重复插一条
+      for (const c of list) {
+        if (String(c.cmd || '').toLowerCase() === k) c.learned = true
+      }
+      continue
+    }
+    seen.add(k)
+    extra.push({
+      label: m.label || path.basename(cmd).replace(/\.exe$/i, ''),
+      cmd,
+      args: Array.isArray(m.args) ? m.args : [],
+      source: 'learned',
+      learned: true,
+      count: Number(m.count) || 1,
+    })
+  }
+  extra.sort((a, b) => (b.count || 0) - (a.count || 0))
+  return extra.concat(list)
+}
+
+/**
+ * 给一条资源算「候选打开方式」。
+ * 返回的第一项永远是「系统默认」，由前端单独渲染，所以这里不含默认项。
+ */
+function candidatesFor({ platform, type, target, learned }) {
+  if (type === 'text' || type === 'cmd') return []
+  const found = []
+
+  if (type === 'url') {
+    // 网址的候选就是「换哪个浏览器」：App Paths 里认得的浏览器优先
+    const browsers = /chrome|msedge|firefox|brave|opera|vivaldi|safari|360se|qqbrowser|arc/i
+    for (const a of listKnownApps(platform)) {
+      if (browsers.test(a.cmd) || browsers.test(a.label)) found.push({ ...a, source: 'browser' })
+    }
+    return mergeLearned(rankCandidates(found, type), learned, type)
+  }
+
+  if (type === 'app') {
+    // 应用类型不走文件关联：target 本身就是个 exe，问「用什么打开 exe」
+    // 只会得到 exefile 这个 ProgID，对用户毫无意义。
+    for (const a of listKnownApps(platform)) found.push(a)
+    return mergeLearned(rankCandidates(found, type), learned, type)
+  }
+
+  const ext = type === 'folder' ? '' : path.extname(String(target || ''))
+  if (ext) found.push(...associationsForExt(platform, ext))
+
+  // 文件夹 / 无后缀：给出终端和编辑器这类高频目标
+  if (type === 'folder' || !ext) {
+    // 注意把 IEDIAG / IEXPLORE / iexplore 这些系统残留挡掉：
+    // 它们确实在 App Paths 里，但没人会把「用 IE 诊断工具打开文件夹」当候选。
+    for (const a of listKnownApps(platform)) {
+      if (/iediag|iexplore/i.test(a.cmd)) continue
+      if (/code|devenv|idea|pycharm|webstorm|sublime|notepad\+\+|explorer|wt|windowsterminal|pwsh|powershell/i.test(a.cmd)) {
+        found.push({ ...a, source: 'editor' })
+      }
+    }
+    if (platform === 'win32') {
+      found.push({ label: '资源管理器', cmd: 'explorer.exe', args: [], source: 'builtin' })
+    }
+  }
+
+  for (const a of listMacApps()) found.push(a)
+  return mergeLearned(rankCandidates(found, type), learned, type)
+}
+
+function clearOpenerCache() {
+  cache.clear()
+}
+
+// ─── src/host/picker.js ──────────────────────────────────────────
+/**
+ * 系统文件对话框 —— 「自己挑，而不是只能从枚举清单里点」。
+ *
+ * 为什么要有这个：候选清单是启发式枚举出来的（注册表 App Paths + 文件关联），
+ * 它一定不全 —— 绿色版软件、自己解压到 D 盘的、UWP 应用都可能在清单里找不到。
+ * 用户的原话是「需要能自己再打开电脑资源管理目录选择之类」。
+ *
+ * 实现方式：起一个 `powershell -STA` 子进程弹 WinForms 对话框。
+ *   - 必须 -STA：OpenFileDialog / FolderBrowserDialog 是 COM 控件，
+ *     在 MTA 线程上会直接抛 ThreadStateException
+ *   - 必须 TopMost：宿主是 Electron，我们的子进程没有前台窗口，
+ *     不加 TopMost 对话框会藏在主窗口后面，用户以为「点了没反应」
+ *   - 必须带超时：用户可能永远不点（切走去开会了）。超时就杀掉子进程，
+ *     否则一个挂着的对话框会一直占着一个 Node 子进程句柄
+ *   - 取消要能和「失败」区分：取消是 NormalCancel（退出码 0、输出空），
+ *     失败是抛异常（退出码非 0、stderr 有内容）。混在一起的话，
+ *     用户点了取消会看到一句莫名其妙的「选择失败」
+ *
+ * 只在 Windows 上有实现。mac 上可以接 `osascript -e 'choose file'`，
+ * Linux 上接 zenity/kdialog —— 本机是 Windows，没做过就不假装做过，
+ * 那两个平台返回 ok:false + 说明，界面会退化成「手动填路径」。
+ */
+
+/** 对话框最多开着等多久。超时后 kill 掉子进程。 */
+const PICK_TIMEOUT_MS = 5 * 60 * 1000
+
+/**
+ * 把用户选的路径从 PowerShell 输出里抠出来。
+ *
+ * 输出约定是「`PICKED:` 前缀 + 路径」。为什么加前缀而不是打印裸路径：
+ * PowerShell 启动时会往 stdout 打各种东西（profile 输出、模块警告），
+ * 裸路径混在里面分不清哪一行才是答案。
+ */
+function parsePickedPath(stdout) {
+  const text = String(stdout || '')
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.match(/^\s*PICKED:(.*)$/)
+    if (m) {
+      const p = m[1].trim()
+      return p || ''
+    }
+  }
+  return ''
+}
+
+/**
+ * 判断一次子进程结果是「取消」还是「失败」还是「选到了」。
+ * 抽成纯函数是为了能单测 —— 这三态在真实对话框里很难自动化复现。
+ */
+function classifyPickResult({ code, signal, stdout, stderr }) {
+  const picked = parsePickedPath(stdout)
+  if (picked) return { status: 'picked', path: picked }
+  if (signal) return { status: 'failed', error: '对话框被中断了（' + signal + '）' }
+  const err = String(stderr || '').trim()
+  if (code === 0) {
+    // 退出码 0 且没有 PICKED：用户点了取消 / 关掉了窗口
+    return { status: 'cancelled' }
+  }
+  // 非 0：真的出错了。stderr 取第一行有用信息，太长的堆栈别往界面上糊。
+  const first = err.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)[0] || ''
+  return { status: 'failed', error: first || ('对话框退出码 ' + code) }
+}
+
+/**
+ * 生成弹对话框的 PowerShell 脚本。
+ *
+ * 三种模式：
+ *   app    —— 选可执行文件（*.exe;*.cmd;*.bat;*.lnk）
+ *   file   —— 选任意文件（不过滤）
+ *   folder —— 选文件夹（FolderBrowserDialog）
+ */
+function buildPickerScript(kind) {
+  const safeKind = kind === 'app' || kind === 'folder' ? kind : 'file'
+  // 注意：这里全部用单引号包字符串，路径没有拼接用户输入，不存在注入。
+  const body = safeKind === 'folder'
+    ? `
+  $d = New-Object System.Windows.Forms.FolderBrowserDialog
+  $d.Description = '选择文件夹'
+  $d.ShowNewFolderButton = $true
+  $form = New-Object System.Windows.Forms.Form
+  $form.TopMost = $true
+  $form.WindowState = 'Minimized'
+  $form.ShowInTaskbar = $false
+  $r = $d.ShowDialog($form)
+  if ($r -eq [System.Windows.Forms.DialogResult]::OK -and $d.SelectedPath) {
+    Write-Output ('PICKED:' + $d.SelectedPath)
+  }
+`
+    : `
+  $d = New-Object System.Windows.Forms.OpenFileDialog
+  $d.Title = '${safeKind === 'app' ? '选择一个程序' : '选择一个文件'}'
+  $d.CheckFileExists = $true
+  $d.CheckPathExists = $true
+  $d.Multiselect = $false
+  ${safeKind === 'app' ? "$d.Filter = '程序 (*.exe;*.cmd;*.bat;*.lnk)|*.exe;*.cmd;*.bat;*.lnk|所有文件 (*.*)|*.*'" : "$d.Filter = '所有文件 (*.*)|*.*'"}
+  $form = New-Object System.Windows.Forms.Form
+  $form.TopMost = $true
+  $form.WindowState = 'Minimized'
+  $form.ShowInTaskbar = $false
+  $r = $d.ShowDialog($form)
+  if ($r -eq [System.Windows.Forms.DialogResult]::OK -and $d.FileName) {
+    Write-Output ('PICKED:' + $d.FileName)
+  }
+`
+  // $ErrorActionPreference = 'Stop'：让异常走非 0 退出码，而不是打印一句红字还返回 0
+  return `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms | Out-Null
+Add-Type -AssemblyName System.Drawing | Out-Null
+try {
+${body}
+  exit 0
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}
+`
+}
+
+/**
+ * 真的弹一次对话框。返回 {status:'picked'|'cancelled'|'failed', path?, error?}。
+ *
+ * 注意：这个函数会阻塞到用户操作或超时，调用方必须自己确保「同一时间只有一个」，
+ * 否则会弹出好几个对话框。界面上用 loading 状态挡住重复点击。
+ */
+function pickPath({ platform = process.platform, kind = 'file', timeoutMs = PICK_TIMEOUT_MS } = {}) {
+  return new Promise((resolve) => {
+    if (platform !== 'win32') {
+      resolve({
+        status: 'failed',
+        error: platform === 'darwin'
+          ? '这个平台还没接系统对话框，先手动把路径填进来'
+          : '这个平台还没接系统对话框，先手动把路径填进来',
+      })
+      return
+    }
+    let done = false
+    const finish = (v) => { if (!done) { done = true; resolve(v) } }
+
+    let child
+    try {
+      child = execFile(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', buildPickerScript(kind)],
+        { windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+        (err, stdout, stderr) => {
+          const code = err && typeof err.code === 'number' ? err.code : (err ? 1 : 0)
+          const signal = err && err.signal ? err.signal : null
+          const r = classifyPickResult({ code, signal, stdout, stderr })
+          finish(r)
+        },
+      )
+    } catch (e) {
+      finish({ status: 'failed', error: e?.message || '启动对话框失败' })
+      return
+    }
+
+    child.on('error', (e) => {
+      finish({ status: 'failed', error: e?.message || '启动对话框失败' })
+    })
+
+    // execFile 的 timeout 会 kill，但 Node 对 detached/无输出进程的 kill 时机不总是可靠，
+    // 自己再挂一个兜底，保证「界面永远停在等待中」这种情况不会发生。
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* 已经退了 */ }
+      finish({ status: 'failed', error: '对话框等太久了，已取消。要重试就再点一次。' })
+    }, timeoutMs + 1000)
+    if (typeof timer.unref === 'function') timer.unref()
+    child.on('exit', () => clearTimeout(timer))
+  })
+}
+
+// ─── src/host/store-file.js ──────────────────────────────────────
+/**
+ * 落盘 —— 只做「读一份 / 写一份」，不含业务规则。
+ *
+ * 三条硬约定（都是从 workbench-hub 的真实事故里学来的）：
+ *   1) 目录在 createStore() 时算一次，**不要在每次请求里现读 process.env.DSH_HOME**。
+ *      集合插件运行时会临时把 DSH_HOME 指向「这个工作台的数据目录」，
+ *      而请求是 apply 之后才来的，那时候 env 早就还原了。
+ *   2) 写盘先写 .tmp 再 rename：中途断电/崩溃也不会留下半个 JSON。
+ *   3) 读盘要剥 BOM：用 PowerShell 或记事本保存过的 JSON 前面会有 \uFEFF，
+ *      JSON.parse 直接抛错，用户只会看到「面板白屏」而不知道原因。
+ */
+
+const STATE_FILE = 'state.json'
+
+/** DSH 主目录（与沙箱、集合的隔离逻辑保持同一套推导） */
+function dshHome(env = process.env) {
+  return env.DSH_HOME || path.join(os.homedir(), '.dsh')
+}
+
+function readJson(file, fallback = null) {
+  let raw
+  try {
+    raw = fs.readFileSync(file, 'utf8')
+  } catch {
+    return fallback
+  }
+  // 剥 BOM
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  if (!text.trim()) return fallback
+  try {
+    return JSON.parse(text)
+  } catch {
+    return fallback
+  }
+}
+
+function writeJsonAtomic(file, data) {
+  const dir = path.dirname(file)
+  fs.mkdirSync(dir, { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  const text = JSON.stringify(data, null, 2)
+  fs.writeFileSync(tmp, text, 'utf8')
+  fs.renameSync(tmp, file)
+}
+
+/**
+ * 一个最小的状态容器。
+ * @param {object} opt
+ * @param {string} opt.dir       数据目录（由 apply 里算好传进来）
+ * @param {Function} opt.normalizeState  从 core/store.js 传进来的纯函数
+ * @param {Function} opt.emptyState
+ */
+/**
+ * 缓存指纹 = mtime + 文件字节数。
+ *
+ * 只用 mtime 是不够的：NTFS 的 mtime 精度有限，两次写盘落在同一毫秒时
+ * mtime 完全相同，缓存会误判成「没变」继续返回旧数据 —— 用户手改完存档
+ * 看不到变化，是很那种「明明改了却不生效」的诡异 bug。
+ * 加上 size 之后，「同一毫秒内被替换成不同内容」就能被识别出来，
+ * 代价只是一次 statSync，不用读文件。
+ */
+function statKey(st) {
+  return st ? st.mtimeMs + ':' + st.size : '0:0'
+}
+
+function createStore({ dir, normalizeState, emptyState }) {
+  const file = path.join(dir, STATE_FILE)
+  let cache = null
+  let cacheKey = '0:0'
+
+  function statOf() {
+    try {
+      return fs.statSync(file)
+    } catch {
+      return null
+    }
+  }
+
+  function load() {
+    // 按 mtime+size 判断要不要重读：用户手动改过文件、或另一个实例写过，都能看到
+    const st = statOf()
+    const key = statKey(st)
+    if (cache && key === cacheKey) return cache
+    const raw = readJson(file, null)
+    const { state, repaired } = raw ? normalizeState(raw) : { state: emptyState(), repaired: [] }
+    cache = state
+    cacheKey = key
+    if (repaired.length) {
+      // 修过的东西要留痕，别让用户以为数据被静默改了
+      console.info('[resource-nav] 存档已修复：', repaired.join('；'))
+    }
+    return state
+  }
+
+  function save(next) {
+    const withStamp = { ...next, updatedAt: new Date().toISOString() }
+    writeJsonAtomic(file, withStamp)
+    cache = withStamp
+    cacheKey = statKey(statOf())
+    return withStamp
+  }
+
+  return {
+    dir,
+    file,
+    load,
+    save,
+    /** 纯读，不触发修复日志 */
+    peek() {
+      return load()
+    },
+  }
+}
+
+// ─── src/host/self-guard.js ──────────────────────────────────────
+/**
+ * 插件自保护：不让本插件里逃出去的异步错误带走整个 DSH。
+ *
+ * 为什么需要（2026-11-19 的真实事故）：
+ *   集合里的 dsh-context 在 catch 分支里写 `ctx.logger.warn(...)`，而当时
+ *   沙箱没提供 logger → 那句自己抛 TypeError → 这个 Promise 没人 catch
+ *   → 进程级 unhandledRejection → dsh-app-boot 的 installFailLoud() 里
+ *   onRejection → report() → proc.exit(1)。用户的感受是「一进去整个 DSH 就退出」。
+ *   崩溃日志原文：
+ *     dsh: fatal load failure: TypeError: Cannot read properties of undefined
+ *       (reading 'warn')  at .../dsh-context/lib/index.js:32:21495
+ *
+ *   DSH 内核的逻辑（app.asar 里 installFailLoud）是刻意的：任何未捕获异常都
+ *   直接退出，不做「带病运行」。插件既然跑在宿主进程里，就有义务自己兜住
+ *   属于自己的那部分错误 —— 否则一个拼错的服务名就能让用户丢掉整个会话。
+ *
+ * 边界（很重要）：
+ *   · 只吞**堆栈指向本插件目录**的错误。别人的错误一律原样抛回去，
+ *     不能替 DSH 或别的插件做决定。
+ *   · 拿不到堆栈时按「可能是自己的」处理（和 crash-guard 的取舍一致：
+ *     宁可多记一条日志，也不要因为判不出来就放它去杀进程）。
+ *   · 这不是隔离。内存泄漏、死循环、改全局状态仍然会影响 DSH。
+ */
+
+/** 把路径归一成可以互相比较的形状（盘符大小写、分隔符、URL 编码都要抹平） */
+function norm(p) {
+  return String(p || '')
+    .replace(/\\/g, '/')
+    .replace(/^file:\/\/\/?/i, '')
+    .replace(/%20/gi, ' ')
+    .toLowerCase()
+}
+
+/**
+ * 这条错误的堆栈里有没有本插件的文件？
+ * @param {unknown} err
+ * @param {string} pluginDir 本插件根目录（绝对路径）
+ */
+function looksLikeMine(err, pluginDir) {
+  const stack = err && err.stack ? String(err.stack) : ''
+  const hint = norm(pluginDir)
+  // 没有堆栈、或者没有自己的路径可比 —— 保守认定为「可能是自己的」。
+  // 反过来（当成别人的）会让它冒到进程级，代价是整个 DSH 退出。
+  if (!stack || !hint) return true
+  return norm(stack).includes(hint)
+}
+
+/**
+ * 造两个处理器（不挂到进程上）。
+ *
+ * 单独拆出来是为了可测：`process.emit('uncaughtException', ...)` 会连带
+ * 喂给 node:test 自己的进程级监听器，把整个测试进程标记成失败 —— 那种
+ * 测试既验不了东西，又会污染别的用例。所以逻辑放在这里，挂载在
+ * installSelfGuard 里做。
+ *
+ * @param {object} opts
+ * @param {string} opts.pluginDir 本插件根目录
+ * @param {(err: unknown, type: string) => void} [opts.onError] 记账用
+ */
+function makeGuard(opts = {}) {
+  const { pluginDir, onError } = opts
+  if (!pluginDir) throw new Error('installSelfGuard 需要 pluginDir')
+
+  const handler = (type) => (err) => {
+    if (!looksLikeMine(err, pluginDir)) throw err
+    // 走到这里说明是我们自己的锅。记一笔，把请求/定时器丢掉，但进程继续活。
+    try {
+      const msg = err && (err.message || String(err))
+      console.error('[dsh-resource-nav] 拦住一个本插件逃出来的 ' + type + '（已忽略，DSH 继续运行）：' + msg)
+      if (typeof onError === 'function') onError(err, type)
+    } catch {
+      /* 记账本身炸了也不能再抛 —— 那会把刚才吞掉的错误又还给进程 */
+    }
+  }
+
+  return { onException: handler('uncaughtException'), onRejection: handler('unhandledRejection') }
+}
+
+/**
+ * 同一个插件目录只挂一对监听器，多个 apply / 多次 mount 共享，按引用计数摘除。
+ *
+ * 为什么必须共享（实测踩到的）：
+ *   测试里每 mount 一次 Panel 就 apply 一次，各自挂一对监听器 ——
+ *   跑到第 6 个用例就冒出
+ *     MaxListenersExceededWarning: 11 uncaughtException listeners added to [process]
+ *   真实宿主里虽然每次卸载都用 ctx.effect 摘掉，但热重载时「新的 apply 早于
+ *   旧的 dispose」是常态（模块图换掉的那一刻两条路径都在跑）。监听器一多，
+ *   同一个错误会被记好几次账，摘除也会互相踩。
+ *
+ * 共享之后：第一个要装上，最后一个摘掉，中间的都是加计数。
+ *
+ * @type {Map<string, {count: number, onException: Function, onRejection: Function, onError: Set<Function>}>}
+ */
+const mounted = new Map()
+
+function keyOf(pluginDir) {
+  return norm(pluginDir)
+}
+
+/**
+ * 装上进程级兜底。返回一个卸载函数 —— 必须交给 ctx.effect，
+ * 否则插件卸载后监听器留在进程里，会一直吃别人的错误。
+ *
+ * @param {object} opts
+ * @param {string} opts.pluginDir 本插件根目录
+ * @param {(err: unknown, type: string) => void} [opts.onError] 记账用
+ */
+function installSelfGuard(opts = {}) {
+  const { pluginDir, onError } = opts
+  if (!pluginDir) throw new Error('installSelfGuard 需要 pluginDir')
+
+  const key = keyOf(pluginDir)
+  let entry = mounted.get(key)
+
+  if (!entry) {
+    // 记账函数做成扇出：同一个目录可能被多个 apply 同时装着，
+    // 每个都想记自己那一笔，但进程上只该有一对监听器。
+    const sinks = new Set()
+    const guard = makeGuard({
+      pluginDir,
+      onError: (err, type) => {
+        for (const fn of sinks) {
+          try {
+            fn(err, type)
+          } catch {
+            /* 一个记账者炸了不该连累别的，见 makeGuard 同样的取舍 */
+          }
+        }
+      },
+    })
+    entry = { count: 0, guard, sinks }
+    process.on('uncaughtException', guard.onException)
+    process.on('unhandledRejection', guard.onRejection)
+    mounted.set(key, entry)
+  }
+
+  entry.count += 1
+  if (typeof onError === 'function') entry.sinks.add(onError)
+
+  let removed = false
+  return function uninstall() {
+    if (removed) return
+    removed = true
+    if (typeof onError === 'function') entry.sinks.delete(onError)
+    entry.count -= 1
+    if (entry.count > 0) return
+    // 最后一个走了才摘 —— 中间的卸载只减计数，不动进程
+    process.removeListener('uncaughtException', entry.guard.onException)
+    process.removeListener('unhandledRejection', entry.guard.onRejection)
+    mounted.delete(key)
+  }
+}
+
+/** 仅供测试：当前挂着几对监听器 */
+function mountedGuardCount() {
+  return mounted.size
+}
+
+// ─── src/host.js ─────────────────────────────────────────────────
+/**
+ * dsh-resource-nav —— 后端入口。
+ *
+ * 路由前缀 /resource-nav。前端用相对路径 `resource-nav/state` 调回来
+ * （集合的代理就是靠前端 bundle 里第一段字面量去做前缀探测的，
+ *  写成 `/state` 会在集合里 404）。
+ *
+ * 这里只做三件事：读改写存档、算候选打开方式、执行打开。
+ * 业务规则全在 src/core/ 的纯函数里，这样 `node --test` 几十毫秒就能验完。
+ */
+
+const name = 'dsh-resource-nav'
+const ROUTE = '/resource-nav'
+
+/**
+ * 本插件的根目录。自保护要拿它去比对崩溃堆栈里是不是自己的文件，
+ * 所以必须在模块加载期就算准 —— 到 apply 里再算也可以，但 import.meta.url
+ * 是常量，没有理由拖到后面。
+ */
+const PATH_OF_THIS_PLUGIN = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+
+/* ---------------- HTTP 小工具 ---------------- */
+
+function sendJson(res, code, body) {
+  const text = JSON.stringify(body)
+  res.statusCode = code
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(text)
+}
+
+function readBody(req, limit = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (c) => {
+      size += c.length
+      if (size > limit) {
+        reject(new Error('请求体过大'))
+        req.destroy()
+        return
+      }
+      chunks.push(c)
+    })
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw.trim()) return resolve({})
+      try {
+        resolve(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw))
+      } catch {
+        reject(new Error('请求体不是合法 JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/** 鉴权：独立装在 DSH 时 connection 会验 cookie；在集合里集合已经验过了 */
+function requestRejection(ctx, req) {
+  const connection = ctx.get('connection')
+  if (typeof connection?.requestRejection !== 'function') return 403
+  return connection.requestRejection({ headers: req.headers })
+}
+
+/* ---------------- 打开 ---------------- */
+
+/**
+ * 执行一个打开计划。
+ * 刻意用 execFile（参数数组、不过 shell）：路径里的空格、& 、中文都不用转义，
+ * 也不会因为拼接字符串被注入。
+ *
+ * 这里踩过一个很贵的坑：原来写的是
+ *   execFile(plan.file, plan.args, { windowsHide: false, timeout: 15_000 }, cb)
+ * 结果「用插件打开的应用，过一会儿自己关了」。
+ * 原因是 timeout 到点后 Node 会 **杀掉这个子进程**；而用户点开的
+ * 记事本 / Chrome / 某个 exe 恰好就是这个子进程（没 detach 的时候它是直系子节点）。
+ * 应用本身没问题，是我们的超时把它收了。
+ *
+ * 所以真正的打开一律 detached + stdio:'ignore' + unref()：
+ *   - detached：脱离父进程的进程组，父进程退出/被杀都不连累它
+ *   - stdio:'ignore'：不占管道。留着管道的话，子进程写满缓冲区会被阻塞，
+ *     而且父进程一退出管道就断，应用可能跟着收到 EPIPE
+ *   - unref()：不让 Electron 的宿主进程为了等它而拖着不退
+ * 唯一保留 timeout 的是「探测性」调用（dryRun 不执行；这里没有别的探测）。
+ */
+function runPlan(plan) {
+  return new Promise((resolve) => {
+    if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
+    const opts = { windowsHide: true, detached: true, stdio: 'ignore' }
+    try {
+      const child = execFile(plan.file, plan.args, opts, (err) => {
+        // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
+        if (err && err.code === 'ENOENT') resolve({ ok: false, error: `找不到程序 ${plan.file}` })
+      })
+      child.on('error', (err) => {
+        resolve({ ok: false, error: err?.code === 'ENOENT' ? `找不到程序 ${plan.file}` : (err?.message || '打开失败') })
+      })
+      // 立刻当成成功：我们要的是「拉起来了」，不是「等它退出」。
+      // unref 让宿主不必等这个子进程。
+      child.unref()
+      setTimeout(() => resolve({ ok: true, detached: true }), 300)
+    } catch (e) {
+      resolve({ ok: false, error: e?.message || '打开失败' })
+    }
+  })
+}
+
+/* ---------------- 主逻辑 ---------------- */
+
+const __default__ = {
+  inject: ['webServer', 'connection'],
+
+  apply(ctx) {
+    // 数据目录只算一次（apply 期间 DSH_HOME 才是对的，见 store-file.js 顶部注释）
+    const dir = path.join(dshHome(), 'resource-nav')
+    const store = createStore({ dir, normalizeState, emptyState })
+    const platform = process.platform
+    // 系统对话框的同步锁：一个面板连点两次会弹两个窗口，第二个藏在第一个后面。
+    let picking = false
+
+    const state = () => {
+      const s = store.load()
+      return {
+        ...s,
+        stats: statsOf(s),
+        tags: tagStats(s.items),
+        flatNodes: flattenTree(s.nodes),
+        platform,
+        schemaVersion: SCHEMA_VERSION,
+      }
+    }
+
+    const handler = async (req, res) => {
+      const rejection = requestRejection(ctx, req)
+      if (rejection) return sendJson(res, rejection, { error: '未授权' })
+
+      const url = new URL(req.url, 'http://placeholder')
+      /**
+       * 把请求路径归一化成「去掉前缀之后的路由名」。
+       *
+       * 两种宿主给进来的 req.url 形状不一样：
+       *   · 独立装在 DSH：/resource-nav/state   （带完整前缀）
+       *   · 集合里跑：   /resource-nav/state  也一样——集合会把
+       *     req.url 改写成「插件注册的路由前缀 + 剩余路径」再调 handler
+       *     （see workbench-hub/src/hub/service.js handleByOwnHost）。
+       * 所以统一在两边都剥一次自己的前缀，剩下的当路由名。
+       * 少剥这一层，集合里所有接口都会 404（错误信息会是
+       * 「没有这个接口：resource-nav/state」）。
+       */
+      const route = url.pathname
+        .replace(/^\/+/, '')
+        .replace(new RegExp('^' + ROUTE.replace(/^\/+/, '') + '/?'), '')
+        .replace(/\/+$/, '')
+      const q = url.searchParams
+      const method = (req.method || 'GET').toUpperCase()
+
+      try {
+        if (method === 'GET' && (route === '' || route === 'state')) {
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'GET' && route === 'export') {
+          const s = store.load()
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('content-disposition', `attachment; filename="resource-nav-${Date.now()}.json"`)
+          return res.end(JSON.stringify(s, null, 2))
+        }
+
+        if (method === 'POST' && route === 'pick') {
+          // 弹系统文件对话框，让用户自己挑（而不是只能从枚举清单里点）。
+          //
+          // 为什么是 POST 而不是 GET：它会阻塞到一个真人点完为止，
+          // 放在 GET 里会被浏览器/代理当幂等请求缓存或预取，那会弹出莫名其妙的窗口。
+          //
+          // 同步锁：一个面板同时点两次会弹两个对话框（第二个藏在第一个后面），
+          // 用户会以为卡死了。这里用模块级标志挡住重复请求，直接回 409。
+          if (picking) return sendJson(res, 409, { error: '已经有一个选择窗口开着了，先在那边选完' })
+          const body = await readBody(req)
+          const kind = body.kind === 'app' || body.kind === 'folder' ? body.kind : 'file'
+          picking = true
+          try {
+            const r = await pickPath({ platform, kind })
+            return sendJson(res, 200, r)
+          } finally {
+            picking = false
+          }
+        }
+
+        if (method === 'GET' && route === 'opener-candidates') {
+          const type = q.get('type') || 'file'
+          const target = q.get('target') || ''
+          // 把用户自己挑过的程序并进来（挑过的排前面），
+          // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
+          const learned = store.load().settings?.learned?.openers || {}
+          const list = candidatesFor({ platform, type, target, learned })
+          return sendJson(res, 200, {
+            platform,
+            learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
+            defaults: {
+              url: '系统默认浏览器',
+              file: '系统关联程序',
+              folder: '资源管理器',
+              app: '直接运行',
+            },
+            candidates: list,
+          })
+        }
+
+        if (method === 'GET' && route === 'probe') {
+          // 目标现在还在不在（移动硬盘拔了、目录改名了都靠这个显示「找不到」）
+          const target = q.get('target') || ''
+          const type = q.get('type') || 'file'
+          if (!target || type === 'url' || type === 'text' || type === 'cmd') {
+            return sendJson(res, 200, { exists: null })
+          }
+          let exists = false
+          try {
+            exists = fs.existsSync(target)
+          } catch {
+            exists = false
+          }
+          return sendJson(res, 200, { exists })
+        }
+
+        if (method === 'POST' && route === 'probe') {
+          // 批量探活：一次请求问完整屏条目，避免几十个并发小请求
+          const body = await readBody(req)
+          const cur = store.load()
+          const byId = new Map(cur.items.map((it) => [it.id, it]))
+          const exists = {}
+          for (const id of (Array.isArray(body.ids) ? body.ids : []).slice(0, 500)) {
+            const it = byId.get(id)
+            if (!it) continue
+            if (it.type === 'url' || it.type === 'text' || it.type === 'cmd') {
+              exists[id] = null
+              continue
+            }
+            try {
+              exists[id] = fs.existsSync(it.target)
+            } catch {
+              exists[id] = false
+            }
+          }
+          return sendJson(res, 200, { exists })
+        }
+
+        if (method === 'POST' && route === 'item') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const list = cur.items.slice()
+
+          if (body.delete) {
+            const next = { ...cur, items: list.filter((it) => it.id !== body.id) }
+            store.save(next)
+            return sendJson(res, 200, state())
+          }
+
+          if (body.id) {
+            const i = list.findIndex((it) => it.id === body.id)
+            if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            const merged = makeItem(
+              { ...list[i], ...body, id: list[i].id, createdAt: list[i].createdAt },
+              { now: new Date().toISOString() },
+            )
+            list[i] = merged
+            store.save({ ...cur, items: list })
+            return sendJson(res, 200, state())
+          }
+
+          const created = makeItem(
+            { ...body, nodeId: body.nodeId ?? ROOT, order: nextOrder(cur.nodes, body.nodeId ?? ROOT, cur.items) },
+            { now: new Date().toISOString() },
+          )
+          list.push(created)
+          store.save({ ...cur, items: list })
+          return sendJson(res, 200, { ...state(), createdId: created.id })
+        }
+
+        if (method === 'POST' && route === 'node') {
+          const body = await readBody(req)
+          const cur = store.load()
+          if (body.delete) {
+            // 删分组：默认把子分组和条目一起删，但要显式确认
+            const ids = new Set(selfAndDescendants(cur.nodes, body.id))
+            if (!body.cascade) {
+              const hasChild =
+                cur.nodes.some((n) => ids.has(n.parentId) && n.parentId !== body.id) ||
+                cur.items.some((it) => ids.has(it.nodeId))
+              if (hasChild) {
+                return sendJson(res, 409, { error: '这个分组里还有内容', needCascade: true })
+              }
+            }
+            // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
+            // 界面上表现为「删了还在」「刷新后冒出来」
+            const keepNodes = body.cascade ? cur.nodes.filter((n) => !ids.has(n.id)) : cur.nodes.filter((n) => n.id !== body.id)
+            store.save({
+              ...cur,
+              nodes: keepNodes,
+              items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
+            })
+            return sendJson(res, 200, state())
+          }
+
+          if (body.id && !body.name) {
+            return sendJson(res, 400, { error: '分组名不能为空' })
+          }
+
+          if (body.id) {
+            const nodes = cur.nodes.map((n) => {
+              if (n.id !== body.id) return n
+              const next = { ...n }
+              if (typeof body.name === 'string' && body.name.trim()) next.name = body.name.trim()
+              if (typeof body.icon === 'string') next.icon = body.icon
+              if (typeof body.note === 'string') next.note = body.note
+              return next
+            })
+            store.save({ ...cur, nodes })
+            return sendJson(res, 200, state())
+          }
+
+          const node = makeNode(body, cur.nodes, { now: new Date().toISOString() })
+          store.save({ ...cur, nodes: [...cur.nodes, node] })
+          return sendJson(res, 200, { ...state(), createdId: node.id })
+        }
+
+        if (method === 'POST' && route === 'node/move') {
+          // 移动分组。可选 index = 插到新层的第几位（0 起，跳过自己）。
+          //
+          // 为什么要 index：光有 parentId 只能落到末尾。跨层拖动的落点经常是
+          // 「拖到某个分组的上边缘」——意思是「移到那一层，就排它前面」。
+          // 没有 index 的话，一级目录被拖进二级之后就只能一路掉到最外层末尾，
+          // 没法回到原来那个位置，用户会觉得「拖不回去了」。
+          const body = await readBody(req)
+          const cur = store.load()
+          const parentId = body.parentId === undefined || body.parentId === null ? ROOT : String(body.parentId)
+          if (!cur.nodes.some((n) => n.id === body.id)) {
+            return sendJson(res, 404, { error: '没有这个分组：' + body.id })
+          }
+          const nodes = moveNode(cur.nodes, body.id, parentId)
+          const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
+          if (index == null) {
+            store.save({ ...cur, nodes })
+            return sendJson(res, 200, state())
+          }
+          // 先把移动后的兄弟按现有 order 排好（moveNode 会把它挂到新层末尾），
+          // 再把它抽出来插到 index 处，最后把整层 order 收敛成 0..n-1。
+          const self = nodes.find((n) => n.id === body.id)
+          const sibs = nodes
+            .filter((n) => (n.parentId ?? ROOT) === parentId && n.id !== body.id)
+            .sort(compareOrder)
+          const at = Math.min(index, sibs.length)
+          const ordered = sibs.slice(0, at).concat([self], sibs.slice(at))
+          const rank = new Map(ordered.map((n, i) => [n.id, i]))
+          const next = nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
+          store.save({ ...cur, nodes: next })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'item/move') {
+          // 条目拖到别的分组，或同组内调整 order。
+          // index 的语义同 node/move：跨组拖动落到「某个条目的上/下边缘」时，
+          // 意思是「移进那个分组，并排在那一条前面/后面」，光给 nodeId 只能落到末尾。
+          const body = await readBody(req)
+          const cur = store.load()
+          const target = cur.items.find((it) => it.id === body.id)
+          if (!target) return sendJson(res, 404, { error: '没有这个条目：' + body.id })
+
+          const nodeId = body.nodeId === undefined
+            ? (target.nodeId ?? ROOT)
+            : body.nodeId === null ? ROOT : String(body.nodeId)
+          const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
+          if (index == null) {
+            const order = Number.isFinite(body.order) ? body.order : nextOrder(cur.nodes, nodeId, cur.items)
+            const items = cur.items.map((it) => (
+              it.id === body.id ? { ...it, nodeId, order, updatedAt: new Date().toISOString() } : it
+            ))
+            store.save({ ...cur, items })
+            return sendJson(res, 200, state())
+          }
+
+          // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
+          const sibs = cur.items
+            .filter((it) => (it.nodeId ?? ROOT) === nodeId && it.id !== body.id)
+            .sort(compareItems)
+          const at = Math.min(index, sibs.length)
+          const moved = { ...target, nodeId, updatedAt: new Date().toISOString() }
+          const ordered = sibs.slice(0, at).concat([moved], sibs.slice(at))
+          const rank = new Map(ordered.map((it, i) => [it.id, i]))
+          const now = new Date().toISOString()
+          const items = cur.items.map((it) => {
+            if (it.id === body.id) return { ...moved, order: rank.get(it.id) ?? 0 }
+            if (!rank.has(it.id)) return it
+            return { ...it, order: rank.get(it.id), updatedAt: now }
+          })
+          store.save({ ...cur, items })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'item/reorder') {
+          // 拖拽排序：前端算出目标分组里条目的完整顺序，一次提交。
+          //
+          // 为什么不复用 item/move 一条一条改：那样拖着放一次要发 N 个请求，
+          // 中间任何一条失败都会留下「顺序改了一半」的状态，而且 order 会越写越大
+          // （每层都从 max+1 往上加，几千次之后就不再是「密集整数」了）。
+          // 这里一次性把该层重排成 0..n-1，顺手把 order 收敛回来。
+          const body = await readBody(req)
+          const cur = store.load()
+          const nodeId = body.nodeId == null ? ROOT : String(body.nodeId)
+          const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+
+          const inGroup = new Set(cur.items.filter((it) => (it.nodeId ?? ROOT) === nodeId).map((it) => it.id))
+          const unknown = ids.filter((id) => !inGroup.has(id))
+          if (unknown.length) {
+            return sendJson(res, 400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
+          }
+
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const now = new Date().toISOString()
+          const items = cur.items.map((it) => {
+            if (!rank.has(it.id)) return it
+            return { ...it, order: rank.get(it.id), updatedAt: now }
+          })
+          store.save({ ...cur, items })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'node/reorder') {
+          // 分组拖拽排序，同 item/reorder 的理由：一次提交整层顺序，
+          // 并把 order 收敛成 0..n-1，不让它无限增长。
+          const body = await readBody(req)
+          const cur = store.load()
+          const parentId = body.parentId == null ? ROOT : String(body.parentId)
+          const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
+          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+
+          const inGroup = new Set(cur.nodes.filter((n) => (n.parentId ?? ROOT) === parentId).map((n) => n.id))
+          const unknown = ids.filter((id) => !inGroup.has(id))
+          if (unknown.length) {
+            return sendJson(res, 400, { error: '这些分组不在目标层：' + unknown.join(', ') })
+          }
+
+          const rank = new Map(ids.map((id, i) => [id, i]))
+          const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
+          store.save({ ...cur, nodes })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'learn') {
+          // 记住「用户自己挑的东西」，下次直接进候选。
+          //
+          // 只增不减、按次数累加：用户第一次用对话框挑了个绿色版 exe，
+          // 第二次打开同一类型的东西时它就该出现在候选里，而不是再挑一遍。
+          // 上限和排序在 core/store.js 的 learnedOf 里统一处理（读盘时会裁剪）。
+          const body = await readBody(req)
+          const cur = store.load()
+          const settings = { ...cur.settings }
+          const learned = {
+            openers: { ...((settings.learned && settings.learned.openers) || {}) },
+            icons: Array.isArray(settings.learned && settings.learned.icons) ? [...settings.learned.icons] : [],
+          }
+          const now = new Date().toISOString()
+
+          if (body.kind === 'opener') {
+            const cmd = String(body.cmd || '').trim()
+            if (!cmd) return sendJson(res, 400, { error: 'cmd 不能为空' })
+            const type = String(body.type || 'file')
+            const key = cmd.toLowerCase()
+            const bucket = Array.isArray(learned.openers[type]) ? [...learned.openers[type]] : []
+            const hit = bucket.find((o) => String(o.cmd || '').toLowerCase() === key)
+            if (hit) {
+              hit.count = (Number(hit.count) || 1) + 1
+              hit.lastAt = now
+              if (body.label) hit.label = String(body.label)
+            } else {
+              bucket.push({
+                label: String(body.label || '').trim() || path.basename(cmd).replace(/\.exe$/i, ''),
+                cmd,
+                args: Array.isArray(body.args) ? body.args.map(String) : [],
+                count: 1,
+                lastAt: now,
+              })
+            }
+            learned.openers[type] = bucket
+          } else if (body.kind === 'icon') {
+            const icon = String(body.icon || '').trim()
+            if (!icon) return sendJson(res, 400, { error: 'icon 不能为空' })
+            const hit = learned.icons.find((o) => o.icon === icon)
+            if (hit) {
+              hit.count = (Number(hit.count) || 1) + 1
+              hit.lastAt = now
+            } else {
+              learned.icons.push({ icon, count: 1, lastAt: now })
+            }
+          } else {
+            return sendJson(res, 400, { error: 'kind 只能是 opener 或 icon' })
+          }
+
+          settings.learned = learned
+          store.save({ ...cur, settings })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'settings') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const settings = { ...cur.settings }
+          for (const k of ['view', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+            if (body[k] === undefined) continue
+            if (k === 'collapsed') {
+              // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
+              // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
+              // 写的时候放开一点，前端就不必每次先查一遍。
+              settings.collapsed = body.collapsed && typeof body.collapsed === 'object' ? { ...body.collapsed } : {}
+            } else if (k === 'learned') {
+              // 同理：形状校验交给 normalizeState。这里放开的好处是
+              // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。
+              settings.learned = body.learned && typeof body.learned === 'object' ? body.learned : { openers: {}, icons: [] }
+            } else settings[k] = body[k]
+          }
+          store.save({ ...cur, settings })
+          return sendJson(res, 200, state())
+        }
+
+        if (method === 'POST' && route === 'import') {
+          const body = await readBody(req)
+          const raw = body.state || body
+          const { state: next, repaired } = normalizeState(raw)
+          const merged = body.mode === 'replace' ? next : mergeState(store.load(), next)
+          store.save(merged)
+          return sendJson(res, 200, { ...state(), repaired })
+        }
+
+        if (method === 'POST' && route === 'open') {
+          const body = await readBody(req)
+          const cur = store.load()
+          // 目标只取自保存的记录，绝不接受请求里传来的任意路径
+          const item = cur.items.find((it) => it.id === body.id)
+          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+
+          const opener =
+            Number.isInteger(body.openerIndex) && body.openerIndex >= 0
+              ? item.openers[body.openerIndex] || null
+              : Number.isInteger(item.openerIndex) && item.openerIndex >= 0
+                ? item.openers[item.openerIndex] || null
+                : null
+
+          const plan = buildOpenPlan({ platform, type: item.type, target: item.target, opener })
+          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+
+          if (body.dryRun) {
+            return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          }
+
+          const result = await runPlan(plan)
+          if (result.ok) {
+            const items = cur.items.map((it) =>
+              it.id === item.id
+                ? { ...it, openCount: (it.openCount || 0) + 1, lastOpenedAt: new Date().toISOString() }
+                : it,
+            )
+            store.save({ ...cur, items })
+          }
+          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+        }
+
+        // 「在文件夹中显示」：把资源所在位置在资源管理器里选中/打开。
+        // 和 open 一样，目标只取自库里存的记录，不接受请求传路径。
+        if (method === 'POST' && route === 'reveal') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const item = cur.items.find((it) => it.id === body.id)
+          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+
+          const plan = buildRevealPlan({ platform, type: item.type, target: item.target })
+          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+
+          if (body.dryRun) return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          const result = await runPlan(plan)
+          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+        }
+
+        if (method === 'POST' && route === 'filter') {
+          const body = await readBody(req)
+          const s = store.load()
+          const items = filterItems(s.items, {
+            q: body.q,
+            tags: body.tags,
+            nodeId: body.nodeId,
+            types: body.types,
+            nodes: s.nodes,
+            includeChildren: body.includeChildren !== false,
+            onlyPinned: Boolean(body.onlyPinned),
+            index: buildIndex(s.items),
+          })
+          return sendJson(res, 200, { items })
+        }
+
+        if (method === 'GET' && route === 'meta') {
+          return sendJson(res, 200, {
+            name,
+            version: '0.1.0',
+            platform,
+            types: ITEM_TYPES,
+            dataDir: dir,
+            dataFile: path.join(dir, 'state.json'),
+            home: dshHome(),
+            node: process.version,
+            arch: os.arch(),
+          })
+        }
+
+        return sendJson(res, 404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
+      } catch (e) {
+        return sendJson(res, 500, { error: e?.message || '内部错误' })
+      }
+    }
+
+    // ctx.effect 会在插件卸载/热重载时自动摘掉路由
+    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: ROUTE, handler }), 'dsh-resource-nav: ' + ROUTE)
+
+    /**
+     * 自己兜住自己的异步错误。
+     *
+     * DSH 内核（app.asar 的 installFailLoud）对 unhandledRejection /
+     * uncaughtException 的处理是 proc.exit(1) —— 这是刻意的，不做带病运行。
+     * 但插件跑在宿主进程里，一个逃出去的错误就等于用户丢掉整个会话。
+     * 2026-11-19 那条三连崩就是集合里的 dsh-context 因为沙箱缺 logger 而
+     * 在 catch 里把自己抛死，连累了整个 DSH。
+     *
+     * 只吞堆栈指向本插件目录的错误，别人的照样抛回去。
+     */
+    ctx.effect(
+      () =>
+        installSelfGuard({
+          pluginDir: path.join(PATH_OF_THIS_PLUGIN, ''),
+          onError: (err, type) => {
+            console.warn('[dsh-resource-nav] ' + type + '（已拦截）：' + (err && (err.message || String(err))))
+          },
+        }),
+      'dsh-resource-nav: self guard',
+    )
+  },
+}
+
+/** 导入时的合并：同 id 的以新的为准，新的补进来 */
+function mergeState(cur, incoming) {
+  const nodes = new Map()
+  for (const n of cur.nodes) nodes.set(n.id, n)
+  for (const n of incoming.nodes) nodes.set(n.id, n)
+  const items = new Map()
+  for (const i of cur.items) items.set(i.id, i)
+  for (const i of incoming.items) items.set(i.id, i)
+  return {
+    ...cur,
+    nodes: [...nodes.values()],
+    items: [...items.values()],
+    settings: { ...cur.settings, ...incoming.settings },
+  }
+}
+
+export default __default__

@@ -1,0 +1,45 @@
+{
+  "name": "dsh-resource-nav",
+  "displayName": "资源导航",
+  "version": "0.1.0",
+  "private": true,
+  "description": "资源导航面板：把网址、文件、文件夹、应用快捷方式收进一棵可无限嵌套的分组树，一览式打开",
+  "type": "module",
+  "main": "dist/host.js",
+  "exports": {
+    ".": "./dist/host.js",
+    "./src/host.js": "./src/host.js",
+    "./client": "./dist/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dist",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "test": "node --test test/",
+    "build": "node scripts/build-client.mjs",
+    "verify": "node scripts/verify.mjs",
+    "live": "node scripts/live-check.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    },
+    "workbench": {
+      "panelId": "resource-nav"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

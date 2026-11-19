@@ -1,0 +1,641 @@
+# dsh-resource-nav · 资源导航
+
+给 DeepSeek Harness 用的**一览式资源看板**：把网址、文件、文件夹、应用、文本片段、命令
+收进一棵无限层级的分组树里，打标签、搜索、点一下就打开。每个条目还能单独指定
+「用哪个程序打开」，而不是死守系统默认。
+
+定位上更接近 Beekmark / 浏览器书签的**固定导航页**，不是 Raycast 那种「唤起→搜索→执行」。
+
+---
+
+## 它是什么 / 不是什么
+
+| 是 | 不是 |
+| --- | --- |
+| DSH 左侧栏常驻入口，在会话旁边就能点开项目目录、参考网址、启动脚本 | 全局键盘启动器（那用 Raycast / Powertoys Run） |
+| 混合收纳：网址 / 文件 / 文件夹 / 应用 / 文本 / 命令 | 只收网址的书签插件，或只收文件的书签插件 |
+| 无限层级分组 + 标签 + 置顶 + 拖拽排序 | 文件管理器（删文件、重命名请用资源管理器） |
+| 每条资源可选「用别的程序打开」 | 文件内容索引 / 全文搜索（这里只搜标题、路径、备注、标签） |
+| 单文件 JSON，可以整体导出、导入、放 git | 云同步服务 |
+
+---
+
+## 快速开始
+
+```powershell
+# 1) 装成 DSH 插件（本目录就是插件包，link 安装，改代码即生效）
+dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-nav
+
+# 2) 左侧栏出现「资源导航」
+#    pnpm 安装时会把它同时写进 profile 的 dsh.profile.bundles，DSH 的热装载会
+#    直接接上这个新增插入点——实测不需要重启进程，装完就有。
+
+# 3) 想同时放进工作台集合
+#    集合界面 → 添加工作台 → 填目录：D:\workspace-exercise\deepseek\resource-nav
+#    或者 POST /workbench-hub/hub/add-plugin  {"entryPath":"D:\\...\\resource-nav"}
+```
+
+两种宿主都支持，互不影响：
+
+- **独立 DSH 插件**：后端前缀 `/resource-nav`，左侧栏一个入口，数据存
+  `%DSH_HOME%\resource-nav\state.json`。
+- **工作台集合内**：集合把插件复制/链接进 `~/.dsh/workbench-hub/plugins/`，
+  路由走 `/workbench-hub/plugin/<id>/resource-nav`，数据被隔离到
+  `~/.dsh/workbench-hub/data/<id>/plugin-home/resource-nav/state.json`。
+  也就是说**集合里那份和外面的那份是两套数据**，这正是集合的设计前提。
+
+---
+
+## 功能
+
+### 六种资源类型
+
+| 类型 | 目标填什么 | 点一下做什么 |
+| --- | --- | --- |
+| 🌐 网址 | `https://…` | 用默认浏览器 / 你指定的浏览器打开 |
+| 📄 文件 | 绝对路径 | 用系统关联程序 / 你指定的程序打开 |
+| 📁 文件夹 | 绝对路径 | 资源管理器打开 |
+| 🚀 应用 | exe 或应用名 | 直接运行 |
+| ✎ 文本 | 任意文本 | 复制到剪贴板（不启动任何程序） |
+| ⌘ 命令 | 一段命令行 | 交给 shell 执行 |
+
+后两种是刻意加的：Beekmark 也有，而且「常用的一段 SQL」「启动开发服务器的命令」
+实际上比文件更常用。
+
+「应用」这一类不用手抄 exe 路径：编辑器里有「从已安装应用里选」，点开就是本机
+`App Paths` 里枚举到的程序清单（这台机器 40 个），点哪个就把路径填进目标框、
+类型顺手切成「应用」、显示名也顺手填上。
+
+### 分组、标签、搜索
+
+- **分组像资源管理器一样无限层级**。左栏每一层多 14px 缩进，并画一条竖线（用
+  `repeating-linear-gradient` 铺在缩进块上，所以层数没有上限，也不需要真嵌套 DOM）；
+  每层都能折叠，头部有「⊞ 全部展开 / ⊟ 全部折叠」一次收放整棵树。
+  `childrenOf` / `descendantIds` 都是纯函数，成环会被检测并拒绝。
+- **类型筛选和标签筛选是两行**，行首分别写「类型」「标签」，标签 chip 用虚线边框区分。
+  之前两排样式一样挤在一行里，用起来分不清哪排在筛什么——这是用户直接提出来的问题。
+- **左栏能单独搜分组**（顶栏那个搜索框只筛资源）。层级一深，问题就从「列表太长」
+  变成「滚半天找不到那个分组」。左栏搜索框的命中项会自动把**祖先链铺出来**——即使
+  那条链本来是折叠的——命中行染成主题色加粗，祖先行只是带路、不算命中；树底下写着
+  「找到 N 个分组」。清掉关键字后折叠状态原样恢复。
+- 标签是自由的字符串，条目上写逗号分隔即可，顶部标签条按使用频率排序。
+- 搜索把标题、路径、备注、标签拼起来做**全词命中**（空格分词，全部命中才算命中），
+  500 条以上也不会卡——索引是提前建好的 Map。
+- 置顶条目永远排最前，顺序依次是：置顶 → 手动 order → 创建时间 → id。
+- 拖拽：看板卡片、列表行、左栏分组都能拖，**落点位置决定做什么**（和浏览器书签
+  管理器同一套手感）。拖到某一行的**上下边缘**=同层换位置；拖到分组**中间**=放进去
+  （分组拖分组 = 变成子分组，条目拖分组 = 移进那个分组）。测试里给每行喂一份
+  `getBoundingClientRect`，所以这条判断在无头环境下也能验。
+- 排序只在**同一层**做：排序请求只重排某一层的顺序，混着别组的 id 会被后端拒掉
+  （跨组是「移动」，有专门的 `node/move` `item/move`，不该由排序偷偷替用户干）。
+  落盘时把该层 order **一次性收敛成 `0..n-1`**，不是每次 max+1，
+  所以拖几千次也不会把数字拖成天量。
+- 方向决定插前还是插后：往下拖插到目标之后，往上拖插到之前。这样相邻两张互换
+  一定成立——第一版写成「一律插到目标前面」，于是把第一张拖到第二张上等于原位
+  放置，用户会以为拖拽坏了（这是我自己踩的坑，有回归测试固定住）。
+
+### 图标：能选、也能自己填，填过的下次直接排前面
+
+每条资源、每个分组都可以有自己的图标。默认按类型给一个字形（🌐 网址 / 📄 文件 / 📁 文件夹 /
+🚀 应用 / ✍ 文本 / ⌨ 命令），想换就换：
+
+- **点「选图标」**：48 个预设，分文件 / 网页 / 工具 / 媒体 / 系统几类，每行 12 个。
+- **直接在左边框里打任意字符**：emoji、单个汉字、符号都行（限 8 个字符——超过 8 个字符的
+  多半是误贴的路径，`normalizeState` 会丢掉）。
+- **填过的进「最近用过」**：和打开程序同一套自学习（`settings.learned.icons`），下次一点就有。
+- 面板选了之后**不自动收起**——用户经常想连续挑几个对比一下。
+
+图标是纯文本字段（不是图片文件），所以：备份跟着 JSON 走、跨机器复制不会丢、也不用担心
+某天图片目录被清掉。代价是只能用字符形图标，不支持 png/svg。
+
+### 每个条目单独选打开程序
+
+这是和普通书签插件的主要差别。打开一条资源时，面板会给候选列表：
+
+- Windows：读注册表 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths`（App Paths）
+  拿到机器上装的应用，再按扩展名查 `HKCR\.<ext>` → ProgID → `shell\open\command` 拿到关联程序。
+- macOS：扫 `/Applications`（缓存 5 分钟）。
+- Linux：只给 `xdg-open`，其余靠手填。
+
+选过的程序会记在条目上（`openers[]` + `openerIndex`），下次直接用它。
+界面上还有「设为默认」把当前选择固定下来。
+
+#### 枚举不到、或者想要别的程序？自己挑
+
+候选列表是启发式的，总有漏的（绿色版软件、刚装的、注册表里没登记的）。所以编辑条目时
+有三个按钮直接开系统对话框：
+
+- **📂 挑文件** / **📁 挑文件夹**：Windows 上用 `System.Windows.Forms` 的
+  OpenFileDialog / FolderBrowserDialog，挑完把路径填进「目标」并顺手把类型切对。
+- **🔧 挑程序**：挑一个 exe，直接作为「用 XX 打开」记到这条资源上。
+
+三条硬约束都写在生成 PowerShell 的脚本里，不是可选装饰：
+
+- `-STA`：COM 控件在 MTA 线程会抛 `ThreadStateException`。
+- `$form.TopMost = $true` + `ShowInTaskbar = $false`：宿主是 Electron，子进程没有前台窗口，
+  不加 TopMost 对话框会藏在主窗口后面（用户以为点了没反应）。
+- `PICKED:` 前缀：PowerShell 启动会往 stdout 打 profile 输出和模块警告，裸路径混在里面
+  分不清哪一行是答案。
+
+取消不等于失败：退出码 0 但没有 `PICKED:` 就是用户点了取消，界面静默返回。
+把取消当失败，用户会看到莫名其妙的红字。
+
+非 Windows 平台如实说明「这个平台还没接系统对话框，先手动把路径填进来」，不假装支持。
+
+#### 挑过一次的，下次直接排在候选第一位
+
+`POST learn` 把「你自己挑的」记进 `settings.learned`（跟资源库同一份存档，备份/导出一起走）：
+
+- `learned.openers[type][]`：按类型分桶，同一命令再学一次只是 `count + 1`。
+- `learned.icons[]`：最近用过的图标。
+- 上限 40 / 60 条，超出按 `lastAt` 丢最早的——手滑把两百个 exe 都试一遍之后候选会被淹掉。
+- 顶部还有个 `'*'` 桶，对所有类型生效。
+
+界面上的表现：候选列表里手挑过的排最前面并带 `source: 'learned'`；图标面板顶部多了
+「最近用过」一行。
+
+#### 通过插件打开的应用，不会过一会儿自己关掉
+
+这条曾经是真 bug。原来 `runPlan` 是：
+
+```js
+execFile(plan.file, plan.args, { timeout: 15_000 }, cb)   // ← 这行会杀进程
+```
+
+`timeout` 到点 Node 会 `kill` 这个子进程，而用户点开的记事本/Chrome 恰好就是它——
+表现就是「通过插件打开了应用，过一会它自己关掉了；直接双击打开就不会」（双击时父进程是 explorer）。
+
+现在：
+
+```js
+{ windowsHide: true, detached: true, stdio: 'ignore' }  +  child.unref()
+```
+
+- `detached`：脱离父进程组，父进程退出/被杀都不连累它。
+- `stdio: 'ignore'`：不占管道（留管道的话子进程写满缓冲区会被阻塞，父进程退出还可能 EPIPE）。
+- `unref()`：不让 Electron 宿主为等它而拖着不退。
+- **不再有 timeout**：对「拉起来」这件事，超时毫无意义。
+
+300ms 后 resolve `{ok: true, detached: true}`，只代表「进程起来了」，不代表它退出了。
+
+### 数据安全上的几个刻意设计
+
+- **目标只从库里取**。`POST open` 只接受条目 id，绝不接受请求里传来的路径。
+  这样即使面板被 XSS，能打开的也只是你已经收进库里的东西。
+- **不过 shell**。所有打开都用 `execFile(file, args[])`，参数是数组。
+  路径里有空格、`&`、中文、括号都不用转义，也没有引号注入的余地。
+- **路径类型只做格式校验**，不校验文件是否存在——常见用法是先记下还没 clone 的仓库、
+  现在没插的移动硬盘。找不到时界面上会显示一个小标，而不是把条目删掉。
+- **写盘是原子的**：先写 `.tmp` 再 rename，中途断电不会留半个 JSON。
+- **任何脏数据都不该让面板打不开**：`normalizeState()` 永不抛错，遇到
+  版本不符 / 条目缺目标 / id 重复 / 父分组不存在 / openerIndex 越界，都会就地修好
+  并返回一句中文说明，界面上以「已修复 N 处」提示。
+
+### 后端接口（前缀 `/resource-nav`，集合里是 `/workbench-hub/plugin/<id>/resource-nav`）
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `state` / `` | 整份资源库（含 stats / tags） |
+| GET | `meta` | 平台、数据文件真实路径（界面统计条用它） |
+| GET | `export` | 导出 JSON（带 `content-disposition`） |
+| GET | `opener-candidates?type=&target=` | 这个条目能用哪些程序打开 |
+| POST | `item` | 增 / 改 / 删（`{...}` / `{id,...}` / `{id,delete:true}`） |
+| POST | `node` | 分组增 / 改 / 删（删除要 `cascade`，否则 409 让你确认） |
+| POST | `node/move` | 换父分组（成环会被拒），可带 `index` 指定插到另一位 |
+| POST | `item/move` | 条目换分组，可带 `index`；`nodeId: null` = 取消分组 |
+| POST | `item/reorder` | **拖拽排序**：一次提交该层完整顺序，order 收敛成 0..n-1 |
+| POST | `node/reorder` | 同上，分组层 |
+| POST | `settings` | 视图等偏好 |
+| POST | `import` | 导入（`mode:'replace'` 覆盖，默认按 id 合并） |
+| POST | `open` | 打开一条（`{id, openerIndex?, dryRun?}`，目标只从库里取） |
+| POST | `filter` | 按关键词 / 标签 / 分组 / 类型筛（GET 会 404，只收 POST） |
+| POST | `probe` | 批量探活路径是否存在（最多 500 条） |
+| POST | `reveal` | 在系统文件管理器里定位一条（`{id, dryRun?}`，同样只从库里取） |
+| POST | `pick` | 开系统对话框挑文件/文件夹/程序（阻塞到真人点完，并发请求回 409） |
+| POST | `learn` | 记下你手挑的程序/图标（`{kind: opener 或 icon, ...}`） |
+
+`item/reorder` 和 `node/reorder` 为什么不复用 `item/move` 一条条改：拖着放一次
+要发 N 个请求，中间任何一条失败都会留下「顺序改了一半」的状态；而且 order 每次
+max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，又能把 order 收敛回来。
+
+**跨层移动为什么不能也走 reorder**：`reorder` 的前提是「这些 id 都属于同一层」。
+把一级目录拖进一个二级目录之后，源分组已经不在目标那一层里了——这时再发 reorder，
+后端只会回「这些分组不在目标层」。所以拖到目标行的**上下边缘**时：
+
+- 同层 → `node/reorder`（一次原子重排）
+- 跨层 → `node/move {id, parentId, index}`（后端一次落好位，order 一起收敛）
+
+这条修的是用户报的「一级目录拖进二级之后就拖不回一级了」。
+除「拖到某个一级目录的上下边缘」，左栏树底下还有一片 `拖到这片 = 移回最外层` 的落点——
+全折叠的时候屏幕上没有一级目录可见，只靠边缘拖是回不去的。
+
+---
+
+## 开发
+
+这个插件的开发循环刻意做得比 workbench-hub 那套快得多。原因写在
+`scripts/dev.mjs` 顶部：那边 191 套 / 4827 项跑 200 秒，还要起 Electron 做 CDP，
+而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
+
+```powershell
+node scripts/dev.mjs          # 全绿 2~3 秒：静态契约 + 197 个用例
+node scripts/dev.mjs --watch  # 改文件自动重跑
+node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
+node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
+node scripts/build-host.mjs   # src/**/*.js → dist/host.js（单文件后端产物）
+node scripts/cache-check.mjs  # 验「只改子模块、不重启 DSH 也能生效」（集合侧）
+node scripts/guard-check.mjs  # 子进程里真抛两种异步异常，验自保护拦得住
+node scripts/repeat-smoke.mjs smoke-ui.mjs 5   # 连跑冒烟抓随机失败
+node scripts/pick-check.mjs    # 真机验「手挑的程序/图标能直接复用」+ 对话框并发保护
+node scripts/verify.mjs       # 只跑静态契约（8 组，约 60ms）
+node scripts/test.mjs         # 只跑逻辑测试
+node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀 /resource-nav）
+node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（20 节，约 30 秒）
+node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 32 秒）
+node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空）
+node scripts/shots.mjs        # 重生成 README 用的四张预览图
+```
+
+改完 `src/host.js` 想在**集合里**看到效果，还得多两步（集合会缓存副本和模块）：
+
+```powershell
+node -e "import('./scripts/live.mjs').then(async m=>{const c=await m.connect({});
+  await c.request('/workbench-hub/hub/refresh-copy','POST',{id:'dsh-resource-nav'});
+  await c.request('/workbench-hub/hub/restart-host','POST',{id:'dsh-resource-nav'});})"
+```
+
+> **改的是 `src/host/` 下的子模块（比如 `openers.js`）时，上面两步不够。**
+> 集合的 `host-runner.js` 只给**入口文件**加 `?wbhub=<指纹>` 做 cache-bust，
+> 静态 `import` 进来的子模块没有；Node 的 ESM 模块图一旦加载就固定，
+> `restart-host` 只是重建了 ctx，没清模块图 —— 于是你改了代码、重启了工作台，
+> 跑的**还是旧逻辑**，而且不报任何错。这时候要重启整个 DSH：
+> `POST /workbench-hub/hub/restart-dsh`（约 8 秒，端口会变，`live.mjs` 会自动重新扫到）。
+
+### 这条流水线有多快（这就是「快速开发验证」的答案）
+
+| 步骤 | 命令 | 实测耗时 | 什么时候跑 |
+| --- | --- | --- | --- |
+| 静态契约 | `verify.mjs` | ~60ms | 每次保存（`--watch` 里自动） |
+| 逻辑测试 | `test.mjs` | ~2.2s | 每次保存 |
+| 构建（界面） | `build-client.mjs` | ~40ms | 改了 `client.src.js` |
+| 构建（后端） | `build-host.mjs` | ~120ms | 改了 `src/**/*.js` |
+| 真机后端 | `live-check.mjs` | ~1.5s | 改了 host 路由 |
+| 真浏览器 | `smoke-ui*.mjs` | 8s / 12s | 改了界面才跑 |
+
+日常循环 `node scripts/dev.mjs --watch` 是 **1~3 秒**级的反馈。作为对照，
+workbench-hub 那套全量是 191 套 / 4827 项 / 200 秒，而且并发化之前是 171 秒。
+
+差距不在「谁的测试更严谨」，在**分层**：
+
+- 能用纯函数测的，就不要起进程（打开命令构造、树操作、筛选全是纯函数）。
+- 能进程内调 handler 的，就不要监听端口（假 req/res 足够，一套路由契约 80ms）。
+- 界面的**逻辑**用迷你 React 在 Node 里测（300ms）；界面**真的能挂载**这件事
+  只由两个 Playwright 脚本证明，各点一次，不重复覆盖。
+- 只有「必须真浏览器才知道」的东西才留给 Playwright —— 比如「侧栏折叠态按钮不可见」
+  这种坑，纯 DOM 断言发现不了。
+
+**为什么不学 workbench-hub 那 13 个 CDP 脚本：** 那套是为了在没有 playwright 的
+环境里手搓 CDP 协议（`PUT /json/new`、`__reactProps` 强点、等 `innerHTML` 三帧稳定）。
+本机 profile 里就有 `playwright-core`，用它写一个 200 行的脚本顶十几个 CDP 脚本，
+而且真跑浏览器。前提是 `import` 得走绝对路径：
+
+```js
+const { chromium } = await import(pathToFileURL(path.join(
+  os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'playwright-core', 'index.mjs')).href)
+await chromium.launch({ channel: 'msedge', headless: true })
+```
+
+直接 `import 'playwright-core'` 会 `ERR_MODULE_NOT_FOUND`，因为它不在本项目的
+`node_modules` 里。
+
+### 为什么不用 `node --test`
+
+`node --test` 会为每个测试文件 spawn 一个带管道的子进程，在受限沙箱里直接
+`spawn EPERM`。`scripts/test.mjs` 改成在一个进程里依次 `await import()`
+每个 `*.test.js`，全量 160 例只要 2.3 秒——顺带还省掉了进程启动开销。
+
+### 测试分四层
+
+| 层 | 文件 | 测什么 | 耗时 |
+| --- | --- | --- | --- |
+| 纯函数 | `test/tree|query|openplan|store.test.js` | 树操作、筛选、打开命令构造、脏数据修复 | ~60ms |
+| 平台解析 | `test/openers.test.js` | 注册表输出解析（中文 Windows 的 `(默认)`、GBK 乱码、带引号路径） | ~10ms |
+| 路由契约 | `test/host.routes.test.js` | 直接调 handler，不监听端口：增删改、级联删除、导入合并、打开拒绝注入、缓存失效、拖拽排序 | ~90ms |
+| 组件渲染 | `test/client.render.test.js` | 加载**真的** `dist/client.js`，用自写的迷你 React 渲染，点按钮、填表单、拖放、断言落盘 | ~320ms |
+
+`test/openers.test.js` 的夹具全部是**本机真实抓到的字符串**，不是手编的理想格式。
+它存在的原因很直接：注册表解析这一层原本一行测试都没有，于是两个 bug 一起漏了过去——
+中文 Windows 把默认值名字本地化成 `(默认)`（经 GBK 乱码成 `(Ĭ��)`），`reg.exe` 输出的
+又是系统 ANSI 代码页，只看 `name === '(Default)'` 就一个值都匹配不到，而且**不抛任何错**，
+界面表现是「候选程序列表永远是空的」。
+
+`test/helpers/mini-react.js` 是本机没有 react/react-dom/jsdom 时的替代品：
+它实现了 `createElement` / `useState` / `useEffect` / `useMemo` / `useCallback` /
+`useRef` / `Fragment`，按渲染路径缓存组件实例，并且**像真 React 一样把
+`props.children` 传给组件**（少了这一步，所有 `<Dialog>…</Dialog>` 都会渲染成空盒子）。
+
+它还实现了真 React 的另一条硬规则：**同一次渲染里 hook 的数量和顺序必须和上次一致**，
+不一致就抛错（React 报的是 #310）。这条是踩过一次之后补的——
+
+> 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
+> 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
+> 而当时 152 个用例全绿。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
+> 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
+> `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：
+> 造一个故意犯错的组件，断言 mini-react 必须报错。
+
+### 界面验证：为什么是两个脚本而不是十几个 CDP 脚本
+
+workbench-hub 那边有 13 个 `cdp-*.mjs`，要手搓 CDP 协议（`PUT /json/new`、
+用 `__reactProps` 强点、等 `body.innerHTML` 连续三帧不变…）。这里的做法是
+用 profile 里已有的 `playwright-core` 驱动本机 Edge，两个文件覆盖两种宿主：
+
+| 脚本 | 宿主 | 验的东西 |
+| --- | --- | --- |
+| `smoke-ui.mjs` | 独立插件 | boot 里有本插件 → 点侧栏入口 → 面板挂载 → 建条目 → 刷新后还在 → 右键换程序 → 拖拽换位 → 从应用清单挑应用 → 四层嵌套 + 左栏条数含子分组 → 回车提交弹窗 → 左栏搜分组（折叠着也能搜到）→ 键盘（Esc 关菜单 / 上下键走）→ **图标能选能填** → **挑文件的按钮在** → **一级目录拖进二级后能拖回一级** → 清掉（**20 节**） |
+| `smoke-ui-hub.mjs` | 工作台集合 | 后端前缀 200 → 进「工作台」→ 点卡片 → 面板挂载 → **数据落在集合隔离目录** → 建条目 → 换程序 → 拖拽 → 挑应用 → 四层嵌套（集合隔离路径再验一遍）→ 左栏搜分组 → 回车提交弹窗 → 键盘 → **集合里也能拖回最外层** → 清掉（**16 节**） |
+
+`smoke-ui-hub.mjs` 里有一条断言值得单独说：
+它断言统计条里的数据文件路径必须包含 `workbench-hub` 和 `plugin-home`，
+且**不能**是 `~/.dsh/resource-nav/state.json`——那说明插件在集合里串到了独立插件的数据。
+这条是「集合里的插件和外面的不一样」这类事故的直接探针。
+
+两个实测坑（用真浏览器才发现的，写进脚本注释免得下次又踩）：
+
+- DSH 侧栏默认收成 20px 宽的 icon rail，里面所有面板按钮 `getBoundingClientRect()`
+  都是 `0x0`，Playwright 判定 `not visible`，`locator.click()` 会重试到超时。
+  入口按钮只能用 DOM 的 `.click()` 触发——走的还是 React 自己的 `onClick`，
+  只是跳过 Playwright 的可见性前置检查。
+- 集合里的条目是 `<div class="wh-card" onClick>` 不是 `<button>`，
+  而且要按 `.wh-card-t` 的文本精确匹配，否则会点到导航栏里同名的列表项。
+- **卡片名不是包名**。集合的 `resolveDisplayName` 有四段回退：用户改过的名字 →
+  `package.json` 的 `displayName` → 市场目录里的中文名 → 从描述里捞一个。
+  一开始只写了 `description`，于是它被捞成「资源导航**面板**」，而脚本按
+  `dsh-resource-nav` 精确匹配卡片 → 永远点不到。现在 `package.json` 里显式写了
+  `"displayName": "资源导航"`，脚本也改成先查 `/workbench-hub/hub` 用 **id** 找到这条、
+  再拿它的 `name` 去点（用户以后自己改名也不会让冒烟假红）。
+- **页面内外的 URL 前缀规则相反**。面板一挂载，集合客户端就给 `window.fetch` 打了补丁，
+  会把 `resource-nav/state` 这类相对路径补成 `/workbench-hub/plugin/<id>/...`。
+  所以在 `page.evaluate` 里必须用**相对前缀**；而页面外 `conn.request()` 直连 DSH，
+  必须用**完整前缀**。两边写反的表现是 404 `{"error":"这个工作台没有可用的后端"}`
+  （双重前缀）或误操作到独立插件那份数据（清理永远清不掉、复核永远看到旧数据）。
+
+#### 一个花了很久才定位的假 bug：面板 600ms 后自己消失
+
+如果你自己写界面测试，点完入口面板正常渲染、约 600ms 后 DOM 整棵被换回会话视图，
+`error` / `unhandledrejection` / `console.error` **全都是空的**——别怀疑插件写错了。
+
+定位过程与结论：
+
+- 对照组排除了「本插件特有」：内置的「插件」面板、集合的「工作台」面板
+  在同一个时间窗里点击，表现完全一样（挂载几百毫秒后被顶掉）。
+- 只要点得够晚（>3s）就 100% 稳定。
+- 所以这是 **shell 启动期恢复会话** 的行为，它会把已经选中的 `main` 槽位重置回
+  `conversation`，跟插件本身无关。
+
+两个脚本里的 `waitForShellQuiet()` 就是干这个的：等 `body.innerText` 连续 600ms
+长度不变（实测收敛点 4.0~4.7s），代表恢复阶段的批量渲染已经收敛。
+用「正文静止」而不是固定 `sleep(5000)`，是为了机器一忙也不假红。
+
+### 自保护：不让一个插件拖垮整个 DSH
+
+DSH 内核的 `installFailLoud()` 对**任何**未捕获的 rejection / exception 都直接
+`proc.exit(1)` —— 这是刻意的（不做带病运行）。所以插件在宿主进程里必须自己
+兜住属于自己的错误，否则一次 `undefined.warn` 就能让整个应用消失。
+
+`src/host/self-guard.js` 就是这么一层：装上 `uncaughtException` 和
+`unhandledRejection` 两个监听，**只吞堆栈指向本插件目录的**，别人的原样抛回。
+两个细节值得知道：
+
+- 监听器按插件目录**引用计数共享**一对。不共享的话，热重载时「新 apply 早于
+  旧 dispose」会让监听器越堆越多，跑到第 11 个就 `MaxListenersExceededWarning`。
+- 判不出来（异常没有 stack）时**保守认为是自己的**并记日志。宁可多记一行，
+  也不放一个可能属于自己的错误去杀进程。
+
+`scripts/guard-check.mjs` 在**子进程**里真装自保护、真抛两种异步异常，断言进程
+还活着。为什么必须开子进程：往真 DSH 里注入探针再重启验证行不通 —— agent 自己
+就跑在被重启的 DSH 里，`restart-dsh.cmd` 会把会话一起杀掉，用户看到的是
+「DSH 又崩了」。**验证手段本身不能造成故障**，这是踩过一次才学会的。
+
+### 一个差点被缓存吃掉的 bug（顺手记下，因为很难查）
+
+`store-file.js` 的 `load()` 原本只比 `mtimeMs` 决定要不要重读文件。NTFS 的 mtime
+精度有限，两次写盘落在同一毫秒时 mtime 完全相同 —— 缓存会误判成「文件没变」，
+继续返回内存里的旧数据。表现是：**你手改了 `state.json`，界面上一点反应都没有。**
+
+它是被一条随机失败的测试暴露出来的（`存档被手改坏 → 仍然能读出来`，跑十次红一次）。
+修法是把指纹从 `mtimeMs` 换成 `mtimeMs + ':' + size`，多一次 `statSync`、不用读文件。
+`test/host.routes.test.js` 里留了一条专门的回归用例：先写一份，再换成另一份并把
+`utimesSync` 把 mtime 改回原值，然后断言读到的是新内容 —— 回退成只看 mtime 立即变红。
+
+顺带一提：**随机失败的测试要么修掉、要么删掉，不能重跑到绿就算过。**
+这条一跑就绿的用例，掩盖的是一个用户真会遇到的数据不同步问题。
+
+### 构建
+
+不打包。`dist/client.js` 是从 `dist/client.src.js` 剥注释生成的，理由和
+`@liustack/modlens` 一样：这个 bundle 只有 react 一个外部依赖，由宿主提供，
+引入 esbuild/rollup 只会多一层「构建产物和源不一致」的事故面。
+`build-client.mjs` 用 `new Function(source)` 让 JS 引擎自己做语法检查，
+再断言几条加载期契约（`__ModuleLoader__.load`、main / sidebar.panellist 两个 slot、
+`var API = 'resource-nav/'` 这个字面量），最后拒绝以 `/` 开头的 `fetch` 路径。
+
+**后端也是单文件产物：`dist/host.js`。** `build-host.mjs` 把 9 个模块按依赖顺序
+内联进一个文件，剥掉所有相对 `import`，并在合并后的作用域里查顶层重名
+（真撞了会 `SyntaxError: Identifier 'x' has already been declared`）。
+它用 `node --check` 而不是 `new Function` 做语法自检 —— 产物里有 `import.meta.url`，
+而 `import.meta` 只在真模块里合法，`new Function` 会报
+`Cannot use 'import.meta' outside a module`（是自检手段不对，不是产物错）。
+
+> **为什么后端也必须单文件**：工作台集合的 `host-runner.js` 只给**入口文件**加
+> `?wbhub=<指纹>` 做 cache-bust，入口静态 `import` 的子模块**没有指纹**。
+> Node 的 ESM 模块图一旦加载就固定，`refresh-copy` + `restart-host` 只重建 ctx、
+> 不清模块图。于是「改了 `core/openplan.js`、部署副本里明明有新函数、进程里却是
+> 旧版本」——表现是 `加载 host 模块失败：The requested module './core/openplan.js'
+> does not provide an export named 'buildRevealPlan'`，以及随后的接口 404。
+> 这个坑踩了三次，单文件之后指纹挂在唯一那个文件上，`scripts/cache-check.mjs`
+> 就是专门用来盯着它不再复发的。
+
+> `var API = 'resource-nav/'` 这一行不要改。工作台集合的 `detectClientPrefixes()`
+> 就是靠 bundle 源码里的这个字面量来推断「这个插件的后端前缀是什么」，
+> 扒不到就整个后端 404。
+
+---
+
+## 目录结构
+
+```
+resource-nav/
+├── package.json            # DSH 靠 dsh.bundle.patch / dsh.client / dsh.workbench 发现插件
+├── cordis.patch.yml        # 插件插入点，name 必须等于包名
+├── src/
+│   ├── host.js             # 只做路由 + 执行打开；业务规则都在 core/
+│   ├── core/
+│   │   ├── ids.js          # 带随机前缀 id（自增 id 在两份库合并时会撞号）
+│   │   ├── tree.js         # 分组树：子节点/路径/后代/移动/成环检测/扁平化
+│   │   ├── query.js        # 搜索索引、标签统计、筛选、排序
+│   │   ├── openplan.js     # 纯函数：算出「要执行什么程序 + 什么参数」，不做 IO
+│   │   └── store.js        # schema 版本、脏数据修复、条目/分组的构造与校验
+│   └── host/
+│       ├── openers.js      # 注册表 / /Applications 里扒候选程序（解析部分是纯函数）
+│       ├── store-file.js   # 单文件 JSON，原子写，按 mtime 缓存
+│       └── self-guard.js   # 拦住本插件逃出来的异步异常，别让它拖垮 DSH（见下）
+├── dist/
+│   ├── host.js             # 生成的单文件后端产物（package.json 的 main 指这份）
+│   ├── client.src.js       # 手写客户端，唯一来源
+│   └── client.js           # 生成的，不要手改
+├── test/                   # 四层测试 + 三个 helper
+└── scripts/                # dev / verify / test / build-client / build-host / cache-check
+                            # / guard-check / live-check / smoke-ui / smoke-ui-hub
+                            # / repeat-smoke / pick-check / demo-seed / shots
+```
+
+---
+
+## 边界与已知限制（如实说明）
+
+1. **打开外部程序这一层不受 DSH 沙箱保护。** 集合的沙箱里 `ctx.get('shell')` 会抛
+   `SHELL_UNAVAILABLE`，所以本插件直接 `import('node:child_process')` —— 沙箱只拦
+   服务调用和 fs 路径穿越，不拦模块导入。这属于既定边界：能装插件的用户本来就能跑
+   任意代码，但**要在装之前知道这一点**。
+2. **候选程序列表是启发式的。** App Paths 注册表覆盖不到便携版程序（很多绿色软件
+   不写注册表），所以界面上永远留了手填 exe 路径的入口。
+3. **没有全文索引。** 大目录里找文件名请用系统搜索；这个面板的目的是「把你已经知道
+   要用的东西放在手边」。
+4. **没有云同步。** 导出 JSON 丢进你的同步盘或 git 即可；不做账号体系。
+5. **Agent 工具还没做。** 给 Agent 开放 `list_resources` / `open_resource` 是 V0.2 的
+   核心增值点，但当前 DSH 版本没有已验证的插件侧 tool 注册 API（`cordis_inspect`
+   的 host Tool provider 只列出内置工具），所以这一版先把面板和人用好。
+6. **应用类型不校验是不是真的可执行。** 填错会在打开时报错，不会在保存时拦住你。
+
+---
+
+## 路线图
+
+- **V0.2**：Agent 工具（`list_resources` / `open_resource` / `search_resource_by_tag`）。
+  卡在 API 上，不是卡在实现上：当前 DSH 没有已验证的插件侧 tool 注册入口
+  （`cordis_inspect_query` 的 host `Tool` provider 只列出内置工具，profile 里
+  所有第三方插件的 `src/host.js` 也都没有 `registerTool` 的用法）。等这个 API 露出来
+  再接，接法已经想好：三个纯函数直接复用 `src/core/query.js` 和 `openplan.js`。
+- **V0.2**：条目右键菜单贡献（`contextMenu.content` 这个 keyed slot 的已占 key 只有
+  `session` / `tab`，`resource-nav` 可用），让会话里的文件路径一键收进资源库。
+- **V0.3**：图标自动抓取（favicon / exe 图标）、导入浏览器书签 HTML、
+  导入 Beekmark 备份、相对路径支持（整个项目目录搬迁后不用改条目）。
+- **V0.4**：多标签页拖拽排序、批量导入文件夹、Windows 开始菜单枚举。
+
+---
+
+## 右键菜单（这次打磨的重点）
+
+![条目右键菜单](dist/preview-menu-item.png)
+
+![分组右键菜单](dist/preview-menu-node.png)
+
+左图是条目菜单：第一行告诉你这是什么类型、有没有置顶；「打开」在最上面（最常用
+的东西不该要滚屏才找得到）；候选程序收进「▸ 用其它程序打开」子菜单——之前 40 个
+候选直接铺开，菜单比屏幕还长；「复制路径」「复制打开命令」「在文件夹中显示」是
+整理目录时真正会用到的动作；删除单独隔开并且是红的。
+
+右图是分组菜单：新建子分组 / 在这里添加资源 / 重命名改图标 / 只看这一组 / 删除分组。
+删分组会先说清「连同 N 个子分组、M 条资源一起删除」，不会再弹浏览器的 confirm。
+
+两张图都是真机 Edge 拍的，不是设计稿。
+
+### 键盘也能用
+
+菜单和确认框不能只认鼠标，否则用惯了键盘的人会被困在浮层里。现在：
+
+- `Esc` 关掉最上层的浮层。顺序是**确认框 → 菜单 → 分组编辑 → 条目编辑**，
+  因为确认框带遮罩压在菜单之上。顺序反了会出现「按 Esc 关掉了下面的编辑器、
+  确认框还在」这种怪事（这个顺序 bug 真的存在过，有回归测试钉住）。
+- 菜单打开时 `↑` `↓` 在菜单项之间移动（首尾会绕回），`Enter` 执行当前聚焦项，
+  没有聚焦时走第一项。
+- 菜单没开时按 `↑` `↓` `Enter` 什么都不做——不能偷偷把资源打开。
+
+---
+
+### 左栏的条数算的是「这一组一共兜了多少」
+
+分组行右边的数字有两个形态：
+
+- `8` —— 这一组没有子分组，就是 8 条。
+- `3/8` —— 本层直属 3 条，**含子分组一共 8 条**。悬停会写清这两个数字。
+
+只显示直属条数时，"常用网站" 有 3 条、它的子分组里还有 5 条，光看左栏会以为只有 3 条 ——
+整理目录时最想知道的恰恰是"这个分组一共兜了多少东西"。
+
+```js
+// 一次遍历算完整棵树（自底向上累加），不是每行都重新递归
+var totalByNode = (function () { ... memo[id] = n ... })()
+```
+
+### 左栏拖回最外层：三条路，不用绕
+
+用户报过的死路：**一级目录拖进二级之后，就拖不回一级了**——只剩「拖成三级子目录」和
+「跟同层换位置」两条。根因是落点判断只分了「放进去 / 换位置」，而「换位置」在后端是
+按整层重排走的，源分组根本不在目标那一层里。
+
+现在拖到目标行的不同位置，含义不同（和浏览器书签管理器一致）：
+
+| 拖到 | 效果 |
+| --- | --- |
+| 行的**中间** | 放进去，变成它的子分组 |
+| 行的**上边缘** | 排到它前面（同一层） |
+| 行的**下边缘** | 排到它后面（同一层） |
+| 树底的**「拖到这片」** | 移回最外层，放在最后 |
+
+树底那条是必需的：全折叠的时候屏幕上根本没有一级目录可见，只靠「拖到某个一级目录边缘」
+是回不去的。
+
+顺带两条：把条目拖到分组行上 = 移进这个分组（不是把条目当分组去移动）；「未分组」那一行
+也接受条目拖放，等于取消分组。
+
+### 左栏也能搜分组
+
+顶栏搜索框筛的是**资源**，左栏那个筛的是**分组**——两件事，层级一深就都需要。
+
+命中项会把祖先链一起铺出来，即使那条链本来是折叠的；命中行加粗染成主题色，
+祖先行只是带路、不染色（不然满屏都是"命中"，等于没说清到底命中在哪）。
+树底下写「找到 N 个分组（直接上级都铺出来了）」。清掉关键字后折叠状态原样恢复。
+
+```
+外层            ▸ （折叠着，看不到里面）
+  中间层
+    要找的仓库  ← 搜"仓库"时，这一行和上面两行一起被铺出来
+完全无关        ← 被收起来
+```
+
+弹窗里 **Enter 直接保存**（备注是多行框，那里的 Enter 留给换行；Shift+Enter 也不提交）。
+Esc 按层级从外到内关：确认框 → 右键菜单 → 分组编辑 → 条目编辑。
+
+搜索状态下的折叠箭头会变成**静态、不可点**的样子（变淡、光标 default、带 title 说明）：
+此时展开与否由关键字接管，箭头还挂着点击只会让人点了没反应，像坏了一样。
+
+![左栏搜索分组](dist/preview-side-search.png)
+
+## 这份交付里有什么
+
+```
+resource-nav/           插件本体（也是一个可 link 安装的 DSH 包）
+  README.md             你正在看的这份
+  dist/preview-board.png      看板视图（类型/标签两行筛选 + 卡片一览）
+  dist/preview-list.png       列表视图
+  dist/preview-node.png       四层嵌套的左栏（缩进 0 / 14 / 28 / 42px）
+  dist/preview-app-picker.png 编辑器里的「从已安装应用里选」（25 个去噪后的应用）
+  dist/preview-side-search.png 左栏搜分组（折叠着也能搜到里层，祖先一起铺出来）
+  dist/smoke.png              独立插件冒烟截图（脚本自动产出）
+  dist/smoke-hub.png          集合内冒烟截图（脚本自动产出）
+```
+
+两条安装路径（互相独立、数据隔离）：
+
+1. **独立 DSH 插件** —— `dsh plugin --profile desktop add link:<本目录>`，
+   左侧栏出现「资源导航」，数据在 `%DSH_HOME%\resource-nav\state.json`。
+2. **工作台集合** —— 集合界面「添加工作台」填本目录，或
+   `POST /workbench-hub/hub/add-plugin {"entryPath":"<本目录>"}`；
+   数据隔离到 `~/.dsh/workbench-hub/data/dsh-resource-nav/plugin-home/resource-nav/state.json`。
+
+想先看点内容再动手：`node scripts/demo-seed.mjs --clear` 会灌一份示例资源库
+（4 个分组 / 11 条资源 / 8 个标签，覆盖全部六种类型），走的是和界面完全相同的
+HTTP 接口，顺带把后端也验了一遍。

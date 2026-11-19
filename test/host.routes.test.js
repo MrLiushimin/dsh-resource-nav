@@ -1,0 +1,587 @@
+/**
+ * host.js 路由的进程内集成测试。
+ *
+ * 不打端口、不连 DSH、不要 cookie —— handler 就是一个 async 函数，
+ * 直接给它一个假 req/res 就行。整套接口契约 100ms 内跑完。
+ *
+ * 每个用例用独立的临时 DSH_HOME，这样并发/顺序都不会互相污染数据。
+ */
+
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { mountPlugin } from './helpers/fake-ctx.js'
+
+function tmpHome() {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
+  return d
+}
+
+async function fresh(opts = {}) {
+  const home = tmpHome()
+  const p = await mountPlugin({ dshHome: home, ...opts })
+  return { ...p, home, stateFile: path.join(home, 'resource-nav', 'state.json') }
+}
+
+test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）', async () => {
+  const { call } = await fresh()
+  const r = await call('state')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.schemaVersion, 1)
+  assert.deepEqual(r.json.items, [])
+  assert.deepEqual(r.json.nodes, [])
+  assert.deepEqual(r.json.stats, { nodes: 0, items: 0, tags: 0, byType: {} })
+  assert.deepEqual(r.json.tags, [])
+  assert.deepEqual(r.json.flatNodes, [])
+  assert.ok(['win32', 'darwin', 'linux'].includes(r.json.platform))
+})
+
+test('路径空串与 state 等价（集合代理可能不带尾段）', async () => {
+  const { call } = await fresh()
+  const a = await call('')
+  const b = await call('state')
+  assert.equal(a.status, 200)
+  assert.deepEqual(a.json.items, b.json.items)
+})
+
+test('鉴权：connection 返回 401 时必须挡住，不能返回数据', async () => {
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  const r = await call('state')
+  assert.equal(r.status, 401)
+  assert.equal(r.json.items, undefined, '未授权时绝不能泄露数据')
+})
+
+test('鉴权：connection 不存在（缺服务）时给 403 而不是放行', async () => {
+  const { call } = await fresh({ connection: null })
+  const r = await call('state')
+  assert.equal(r.status, 403)
+})
+
+test('新建分组 → 新建条目 → 存档落盘', async () => {
+  const { call, stateFile } = await fresh()
+  const g = await call('node', { method: 'POST', body: { name: '项目' } })
+  assert.equal(g.status, 200)
+  const nodeId = g.json.createdId
+  assert.ok(nodeId)
+  assert.equal(g.json.nodes.length, 1)
+  assert.equal(g.json.flatNodes[0].depth, 0)
+
+  const it = await call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\workspace', nodeId, tags: ['开发'] } })
+  assert.equal(it.status, 200)
+  assert.equal(it.json.items.length, 1)
+  assert.equal(it.json.items[0].nodeId, nodeId)
+  assert.deepEqual(it.json.tags, [{ tag: '开发', count: 1 }])
+  assert.equal(it.json.stats.byType.folder, 1)
+
+  assert.ok(fs.existsSync(stateFile), 'state.json 必须真的写出来')
+  const onDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+  assert.equal(onDisk.items.length, 1)
+  assert.ok(onDisk.updatedAt, 'updatedAt 要盖上时间戳')
+})
+
+test('嵌套分组：三级 + flatNodes 深度正确', async () => {
+  const { call } = await fresh()
+  let parentId = null
+  const expectedDepth = [0, 1, 2]
+  for (const [i, name] of ['一', '二', '三'].entries()) {
+    const r = await call('node', { method: 'POST', body: { name, parentId } })
+    parentId = r.json.createdId
+    assert.equal(r.json.flatNodes[i].depth, expectedDepth[i], `第 ${i} 层深度`)
+  }
+  const s = await call('state')
+  assert.equal(s.json.nodes.length, 3)
+  assert.deepEqual(s.json.flatNodes.map((n) => n.name), ['一', '二', '三'])
+})
+
+test('移动分组：非法移动被拒（不会把树弄成环）', async () => {
+  const { call } = await fresh()
+  const a = (await call('node', { method: 'POST', body: { name: 'A' } })).json.createdId
+  const b = (await call('node', { method: 'POST', body: { name: 'B', parentId: a } })).json.createdId
+
+  const bad = await call('node/move', { method: 'POST', body: { id: a, parentId: b } })
+  assert.equal(bad.status, 500)
+  assert.match(bad.json.error, /子分组/)
+
+  const ok = await call('node/move', { method: 'POST', body: { id: b, parentId: null } })
+  assert.equal(ok.status, 200)
+  assert.equal(ok.json.nodes.find((n) => n.id === b).parentId, null)
+})
+
+test('删分组：有内容时先要 cascade，确认后才连子分组一起删', async () => {
+  const { call } = await fresh()
+  const g = (await call('node', { method: 'POST', body: { name: '要删的' } })).json.createdId
+  const child = (await call('node', { method: 'POST', body: { name: '子', parentId: g } })).json.createdId
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', nodeId: child } })
+
+  const refused = await call('node', { method: 'POST', body: { id: g, delete: true } })
+  assert.equal(refused.status, 409)
+  assert.equal(refused.json.needCascade, true)
+  assert.equal((await call('state')).json.nodes.length, 2, '拒绝时不能动数据')
+
+  const done = await call('node', { method: 'POST', body: { id: g, delete: true, cascade: true } })
+  assert.equal(done.status, 200)
+  assert.equal(done.json.nodes.length, 0)
+  assert.equal(done.json.items.length, 0, '条目也一起删')
+})
+
+test('删空分组不需要 cascade', async () => {
+  const { call } = await fresh()
+  const g = (await call('node', { method: 'POST', body: { name: '空' } })).json.createdId
+  const r = await call('node', { method: 'POST', body: { id: g, delete: true } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.nodes.length, 0)
+})
+
+test('改条目：只传部分字段，未传的保留', async () => {
+  const { call } = await fresh()
+  const created = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A', tags: ['x'] } }))
+    .json.createdId
+  const r = await call('item', { method: 'POST', body: { id: created, title: '改名了' } })
+  assert.equal(r.status, 200)
+  const it = r.json.items[0]
+  assert.equal(it.title, '改名了')
+  assert.equal(it.target, 'https://a.com', '目标不能被空值覆盖掉')
+  assert.deepEqual(it.tags, ['x'], '标签保留')
+})
+
+test('改不存在的条目 → 404', async () => {
+  const { call } = await fresh()
+  const r = await call('item', { method: 'POST', body: { id: '幽灵', title: 'x' } })
+  assert.equal(r.status, 404)
+})
+
+test('删条目', async () => {
+  const { call } = await fresh()
+  const id = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  const r = await call('item', { method: 'POST', body: { id, delete: true } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.items.length, 0)
+})
+
+test('条目在分组间移动，order 自动排到目标层末尾', async () => {
+  const { call } = await fresh()
+  const g = (await call('node', { method: 'POST', body: { name: 'G' } })).json.createdId
+  const id = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', nodeId: g } })
+
+  const r = await call('item/move', { method: 'POST', body: { id, nodeId: g } })
+  assert.equal(r.status, 200)
+  const moved = r.json.items.find((x) => x.id === id)
+  assert.equal(moved.nodeId, g)
+  assert.equal(moved.order, 1, '目标层已有一条 order 0')
+})
+
+test('filter 接口与纯函数结果一致', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://github.com', title: 'GitHub', tags: ['开发'] } })
+  await call('item', { method: 'POST', body: { type: 'file', target: 'D:\\a.pdf', title: '合同', tags: ['文档'] } })
+
+  const q = await call('filter', { method: 'POST', body: { q: 'github' } })
+  assert.deepEqual(q.json.items.map((x) => x.title), ['GitHub'])
+
+  const t = await call('filter', { method: 'POST', body: { tags: ['文档'] } })
+  assert.deepEqual(t.json.items.map((x) => x.title), ['合同'])
+
+  const ty = await call('filter', { method: 'POST', body: { types: ['file'] } })
+  assert.deepEqual(ty.json.items.map((x) => x.title), ['合同'])
+})
+
+test('settings 只接受已知键，非法值不改', async () => {
+  const { call } = await fresh()
+  const r = await call('settings', { method: 'POST', body: { view: 'list', theme: 'dark' } })
+  assert.equal(r.json.settings.view, 'list')
+  assert.equal(r.json.settings.theme, 'dark')
+
+  const bad = await call('settings', { method: 'POST', body: { 乱写: 1 } })
+  assert.equal(bad.json.settings.view, 'list', '未知键被忽略')
+})
+
+test('open 接口：只认库里的 id，拒绝请求里传来的任意路径', async () => {
+  const { call } = await fresh()
+  const r = await call('open', { method: 'POST', body: { id: '不存在', target: 'C:\\Windows\\System32\\calc.exe' } })
+  assert.equal(r.status, 404)
+  assert.match(r.json.error, /条目不存在/)
+})
+
+test('open dryRun 只返回命令，不真的启动进程', async () => {
+  const { call } = await fresh()
+  const id = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://example.com' } })).json.createdId
+  const r = await call('open', { method: 'POST', body: { id, dryRun: true } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.dryRun, true)
+  assert.match(r.json.command, /example\.com/)
+  assert.ok(r.json.plan.file)
+})
+
+test('open dryRun：非法网址被拒，且给出人能懂的错', async () => {
+  const { call } = await fresh()
+  const id = (await call('item', { method: 'POST', body: { type: 'url', target: 'javascript:alert(1)' } })).json.createdId
+  const r = await call('open', { method: 'POST', body: { id, dryRun: true } })
+  assert.equal(r.status, 400)
+  assert.match(r.json.error, /不是可打开的网址/)
+})
+
+test('open dryRun 用条目自带的 openers 下标', async () => {
+  const { call } = await fresh()
+  const body = {
+    type: 'file',
+    target: 'D:\\a.pdf',
+    openers: [{ label: 'WPS', cmd: 'C:\\WPS\\wps.exe', args: ['/wps'] }],
+    openerIndex: 0,
+  }
+  const id = (await call('item', { method: 'POST', body })).json.createdId
+  const r = await call('open', { method: 'POST', body: { id, dryRun: true } })
+  assert.equal(r.status, 200)
+  assert.match(r.json.plan.file, /wps\.exe$/i)
+  assert.deepEqual(r.json.plan.args, ['/wps', 'D:\\a.pdf'])
+})
+
+test('open 请求里传的 openerIndex 优先于条目默认值', async () => {
+  const { call } = await fresh()
+  const body = {
+    type: 'file',
+    target: 'D:\\a.pdf',
+    openers: [
+      { label: 'A', cmd: 'C:\\a.exe', args: [] },
+      { label: 'B', cmd: 'C:\\b.exe', args: [] },
+    ],
+    openerIndex: 0,
+  }
+  const id = (await call('item', { method: 'POST', body })).json.createdId
+  const r = await call('open', { method: 'POST', body: { id, dryRun: true, openerIndex: 1 } })
+  assert.match(r.json.plan.file, /b\.exe$/i)
+})
+
+test('probe 批量探活：url 返回 null，本地路径返回布尔', async () => {
+  const { call, home } = await fresh()
+  const u = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  const f = (await call('item', { method: 'POST', body: { type: 'folder', target: home } })).json.createdId
+  const g = (await call('item', { method: 'POST', body: { type: 'folder', target: path.join(home, '不存在的目录') } }))
+    .json.createdId
+
+  const r = await call('probe', { method: 'POST', body: { ids: [u, f, g] } })
+  assert.equal(r.json.exists[u], null)
+  assert.equal(r.json.exists[f], true)
+  assert.equal(r.json.exists[g], false)
+})
+
+test('opener-candidates 返回候选列表与平台默认说明', async () => {
+  const { call } = await fresh()
+  const r = await call('opener-candidates?type=folder&target=D%3A%5Cworkspace')
+  assert.equal(r.status, 200)
+  assert.ok(r.json.defaults.folder)
+  assert.ok(Array.isArray(r.json.candidates))
+})
+
+test('import replace 模式覆盖，并回报修了什么', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://旧.com' } })
+  const r = await call('import', {
+    method: 'POST',
+    body: {
+      mode: 'replace',
+      state: {
+        schemaVersion: 1,
+        nodes: [],
+        items: [
+          { id: 'a', type: 'url', target: 'https://新.com' },
+          { id: 'a', type: 'url', target: 'https://重复.com' },
+        ],
+      },
+    },
+  })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.items.length, 2, '旧数据被替换，新数据两条都在')
+  assert.ok(r.json.repaired.length >= 1, '要如实回报修复项')
+})
+
+test('import 默认是合并，不丢已有数据', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://旧.com' } })
+  const r = await call('import', { method: 'POST', body: { state: { schemaVersion: 1, nodes: [], items: [{ id: 'n', type: 'url', target: 'https://新.com' }] } } })
+  assert.equal(r.json.items.length, 2)
+})
+
+test('export 返回可直接保存的完整存档', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  const r = await call('export')
+  assert.equal(r.status, 200)
+  assert.match(String(r.headers['content-disposition']), /resource-nav-.*\.json/)
+  assert.equal(r.json.items.length, 1)
+  assert.equal(r.json.schemaVersion, 1)
+})
+
+test('meta 暴露数据目录/平台/类型，便于排查', async () => {
+  const { call, home } = await fresh()
+  const r = await call('meta')
+  assert.equal(r.json.name, 'dsh-resource-nav')
+  assert.equal(r.json.dataDir, path.join(home, 'resource-nav'))
+  assert.deepEqual(r.json.types, ['url', 'file', 'folder', 'app', 'text', 'cmd'])
+})
+
+test('未知路由给 404 并提示前缀', async () => {
+  const { call } = await fresh()
+  const r = await call('nope')
+  assert.equal(r.status, 404)
+  assert.match(r.json.hint, /\/resource-nav/)
+})
+
+test('坏 JSON 请求体 → 500 带说明，不崩进程', async () => {
+  const { call } = await fresh()
+  const r = await call('item', { method: 'POST', body: '{不是 json' })
+  assert.equal(r.status, 500)
+  assert.match(r.json.error, /JSON/)
+})
+
+test('存档被手改坏 → 仍然能读出来（修复后可用）', async () => {
+  const { call, stateFile } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  // 造一份带 BOM、id 重复、条目挂到不存在分组的存档
+  const broken =
+    '\uFEFF' +
+    JSON.stringify({
+      schemaVersion: 1,
+      nodes: [],
+      items: [
+        { id: 'dup', type: 'url', target: 'https://a.com', nodeId: '幽灵' },
+        { id: 'dup', type: 'url', target: 'https://b.com' },
+        { type: 'url', target: '' },
+      ],
+    })
+  fs.writeFileSync(stateFile, broken, 'utf8')
+  const r = await call('state')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.items.length, 2, '空目标被丢，两条有目标的都留下')
+  assert.ok(r.json.items.every((x) => x.nodeId === null))
+})
+
+test('同一毫秒内被外部改写 → 缓存必须失效（mtime 精度陷阱）', async () => {
+  const { call, stateFile } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://old.com' } })
+  // 把文件换成另一份内容，并把 mtime 强行改回读缓存时的值，制造「mtime 相同、
+  // 内容不同」的最坏情况。缓存只比 mtime 就会继续吐旧数据 —— 那时用户手改
+  // 存档后看到的还是老内容，是那种「明明改了却不生效」的诡异 bug。
+  const st = fs.statSync(stateFile)
+  const swapped = { schemaVersion: 1, nodes: [], items: [{ id: 'x', type: 'url', target: 'https://new.com' }] }
+  fs.writeFileSync(stateFile, JSON.stringify(swapped), 'utf8')
+  fs.utimesSync(stateFile, st.atime, st.mtime)
+  const r = await call('state')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.items.length, 1)
+  assert.equal(r.json.items[0].target, 'https://new.com', '文件被换过，就不能再返回缓存里的旧条目')
+})
+
+test('拖拽排序：一次提交整层顺序，order 收敛成 0..n-1', async () => {
+  const { call } = await fresh()
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'B' } })).json.createdId
+  const c = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://c.com', title: 'C' } })).json.createdId
+
+  // 拖成 C, A, B
+  const r = await call('item/reorder', { method: 'POST', body: { nodeId: null, ids: [c, a, b] } })
+  assert.equal(r.status, 200)
+  const byId = new Map(r.json.items.map((x) => [x.id, x]))
+  assert.equal(byId.get(c).order, 0)
+  assert.equal(byId.get(a).order, 1)
+  assert.equal(byId.get(b).order, 2)
+  // 顺序必须是密集整数：不然 order 会随拖拽次数无限增长
+  assert.deepEqual(r.json.items.map((x) => x.order).sort((x, y) => x - y), [0, 1, 2])
+})
+
+test('拖拽排序：不在该分组里的 id 要拒绝（不能悄悄改到别处）', async () => {
+  const { call } = await fresh()
+  const n1 = (await call('node', { method: 'POST', body: { name: '组一' } })).json.createdId
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', nodeId: n1 } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com' } })).json.createdId
+
+  const r = await call('item/reorder', { method: 'POST', body: { nodeId: n1, ids: [a, b] } })
+  assert.equal(r.status, 400)
+  assert.ok(r.json.error.includes(b), '错误里要指出是哪个 id 不在这个分组')
+})
+
+test('拖拽排序：空 ids 直接拒绝，别把整层顺序清空', async () => {
+  const { call, home } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  const r = await call('item/reorder', { method: 'POST', body: { nodeId: null, ids: [] } })
+  assert.equal(r.status, 400)
+  // 文件不能被这次请求动过
+  const raw = JSON.parse(fs.readFileSync(path.join(home, 'resource-nav', 'state.json'), 'utf8'))
+  assert.equal(raw.items.length, 1)
+})
+
+test('分组拖拽排序：同层重排，跨层 id 被拒', async () => {
+  const { call } = await fresh()
+  const n1 = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  const n2 = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
+  const kid = (await call('node', { method: 'POST', body: { name: '乙的子', parentId: n2 } })).json.createdId
+
+  const ok = await call('node/reorder', { method: 'POST', body: { parentId: null, ids: [n2, n1] } })
+  assert.equal(ok.status, 200)
+  const byId = new Map(ok.json.nodes.map((x) => [x.id, x]))
+  assert.equal(byId.get(n2).order, 0)
+  assert.equal(byId.get(n1).order, 1)
+
+  // 把子分组混进根层排序里，必须拒
+  const bad = await call('node/reorder', { method: 'POST', body: { parentId: null, ids: [n1, kid] } })
+  assert.equal(bad.status, 400)
+  assert.ok(bad.json.error.includes(kid))
+})
+
+test('跨层移动分组：给 index 就插到那一位，不是掉到末尾', async () => {
+  // 用户的原始抱怨：「一个一级目录，拖到二级之后，就拖不回一级目录了」。
+  // 根因是移动只带 parentId，落点只能是新层末尾；想回到原来的位置就得能指定下标。
+  const { call } = await fresh()
+  const a = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  const b = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
+  const c = (await call('node', { method: 'POST', body: { name: '丙' } })).json.createdId
+
+  // 丙 是根层第三个。先把它塞进 甲 里面
+  const into = await call('node/move', { method: 'POST', body: { id: c, parentId: a } })
+  assert.equal(into.status, 200)
+  assert.equal(into.json.nodes.find((n) => n.id === c).parentId, a)
+
+  // 再拖回根层，插在第 1 位（甲乙之间）
+  const back = await call('node/move', { method: 'POST', body: { id: c, parentId: null, index: 1 } })
+  assert.equal(back.status, 200)
+  const rootOrder = back.json.nodes
+    .filter((n) => (n.parentId ?? null) === null)
+    .sort((x, y) => x.order - y.order)
+    .map((n) => n.name)
+  assert.deepEqual(rootOrder, ['甲', '丙', '乙'], '丙 要回到甲乙之间，不能掉到末尾')
+  // order 收敛成 0..n-1，不能无限增长
+  assert.deepEqual(
+    back.json.nodes.filter((n) => (n.parentId ?? null) === null).map((n) => n.order).sort((x, y) => x - y),
+    [0, 1, 2],
+  )
+})
+
+test('跨层移动分组：目标下平移到了末尾（index 超长也不报错）', async () => {
+  const { call } = await fresh()
+  const a = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  const b = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
+  await call('node/move', { method: 'POST', body: { id: a, parentId: b } })
+  const back = await call('node/move', { method: 'POST', body: { id: a, parentId: null, index: 999 } })
+  assert.equal(back.status, 200)
+  assert.equal(back.json.nodes.find((n) => n.id === a).parentId, null)
+})
+
+test('跨层移动分组：不存在的 id → 404，不静默成功', async () => {
+  const { call } = await fresh()
+  const r = await call('node/move', { method: 'POST', body: { id: 'nope', parentId: null } })
+  assert.equal(r.status, 404)
+  assert.ok(r.json.error.includes('nope'))
+})
+
+test('跨层移动条目：给 index 就插到那一位，order 一起收敛', async () => {
+  const { call } = await fresh()
+  const g = (await call('node', { method: 'POST', body: { name: '组' } })).json.createdId
+  const one = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://1.com', title: '一' } })).json.createdId
+  const two = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://2.com', title: '二' } })).json.createdId
+  const three = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://3.com', title: '三' } })).json.createdId
+
+  // 把「一」拖进分组，插在最前面
+  const r = await call('item/move', { method: 'POST', body: { id: one, nodeId: g, index: 0 } })
+  assert.equal(r.status, 200)
+  const moved = r.json.items.find((it) => it.id === one)
+  assert.equal(moved.nodeId, g)
+  assert.equal(moved.order, 0, '插到第 0 位就该是 order 0（不是 max+1）')
+  // 其余两条还在根层
+  assert.equal(r.json.items.find((it) => it.id === two).nodeId, null)
+  assert.equal(r.json.items.find((it) => it.id === three).nodeId, null)
+})
+
+test('跨层移动条目：nodeId 传 null = 取消分组', async () => {
+  const { call } = await fresh()
+  const g = (await call('node', { method: 'POST', body: { name: '组' } })).json.createdId
+  const it = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', nodeId: g } })).json.createdId
+  const r = await call('item/move', { method: 'POST', body: { id: it, nodeId: null } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.items.find((x) => x.id === it).nodeId, null)
+})
+
+
+test('写盘是原子的（不留 .tmp 残留）', async () => {
+  const { call, home } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  const files = fs.readdirSync(path.join(home, 'resource-nav'))
+  assert.deepEqual(files.filter((f) => f.endsWith('.tmp')), [])
+  assert.ok(files.includes('state.json'))
+})
+
+test('请求期间不改 process.env.DSH_HOME（防串台）', async () => {
+  const { call, home } = await fresh()
+  const before = process.env.DSH_HOME
+  await call('state')
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  assert.equal(process.env.DSH_HOME, before, 'handler 里绝不能碰 env')
+  assert.ok(fs.existsSync(path.join(home, 'resource-nav', 'state.json')))
+})
+
+test('learn：手挑的程序记进存档，下次 opener-candidates 里排在第一位', async () => {
+  const { call } = await fresh()
+  await call('learn', { method: 'POST', body: { kind: 'opener', type: 'url', label: '我的浏览器', cmd: 'D:\\nav.exe' } })
+  const st = await call('state')
+  const list = st.json.settings.learned.openers.url
+  assert.equal(list.length, 1)
+  assert.equal(list[0].cmd, 'D:\\nav.exe')
+  assert.equal(list[0].count, 1)
+
+  const c = await call('opener-candidates?type=url&target=https%3A%2F%2Fa.com')
+  assert.equal(c.status, 200)
+  assert.equal(c.json.candidates[0].cmd, 'D:\\nav.exe', '学过的要排最前面')
+  assert.equal(c.json.candidates[0].source, 'learned')
+})
+
+test('learn：同一条命令再学一次只是 count+1，不会出现两条', async () => {
+  const { call } = await fresh()
+  const body = { kind: 'opener', type: 'url', label: 'A', cmd: 'D:\\p.exe' }
+  await call('learn', { method: 'POST', body })
+  await call('learn', { method: 'POST', body })
+  await call('learn', { method: 'POST', body: { kind: 'opener', type: 'url', label: 'A', cmd: 'd:\\P.EXE' } })
+  const list = (await call('state')).json.settings.learned.openers.url
+  assert.equal(list.length, 1, '大小写不同也算同一条')
+  assert.equal(list[0].count, 3)
+})
+
+test('learn：cmd 为空直接 400，别把空候选记进去', async () => {
+  const { call } = await fresh()
+  const r = await call('learn', { method: 'POST', body: { kind: 'opener', type: 'url', cmd: '   ' } })
+  assert.equal(r.status, 400)
+})
+
+test('learn：图标记进去，opener-candidates 会带 learnedIcons 回来', async () => {
+  const { call } = await fresh()
+  await call('learn', { method: 'POST', body: { kind: 'icon', icon: '🚀' } })
+  await call('learn', { method: 'POST', body: { kind: 'icon', icon: '🚀' } })
+  await call('learn', { method: 'POST', body: { kind: 'icon', icon: '📁' } })
+  const list = (await call('state')).json.settings.learned.icons
+  assert.deepEqual(list.map((x) => x.icon), ['🚀', '📁'], '用得多的排前面')
+
+  const c = await call('opener-candidates?type=folder&target=D%3A%5Cworkspace')
+  assert.deepEqual(c.json.learnedIcons, ['🚀', '📁'])
+})
+
+test('settings 能写 learned（清掉一条学习记录不需要专门的删接口）', async () => {
+  const { call } = await fresh()
+  await call('learn', { method: 'POST', body: { kind: 'opener', type: 'url', label: 'A', cmd: 'D:\\a.exe' } })
+  await call('learn', { method: 'POST', body: { kind: 'icon', icon: '🚀' } })
+  assert.equal((await call('state')).json.settings.learned.openers.url.length, 1)
+
+  // 直接 POST 一份空的进去 —— 这一条曾经静默失败：settings 的白名单里没有 learned，
+  // 于是「清掉」看起来执行了、其实什么都没写。
+  const r = await call('settings', { method: 'POST', body: { learned: { openers: {}, icons: [] } } })
+  assert.equal(r.status, 200)
+  const st = (await call('state')).json
+  assert.deepEqual(st.settings.learned, { openers: {}, icons: [] })
+})
+
+test('settings 写 learned 时形状不对也不炸（交给 normalizeState 兜）', async () => {
+  const { call } = await fresh()
+  const r = await call('settings', { method: 'POST', body: { learned: 'nonsense' } })
+  assert.equal(r.status, 200)
+  assert.deepEqual((await call('state')).json.settings.learned, { openers: {}, icons: [] })
+})

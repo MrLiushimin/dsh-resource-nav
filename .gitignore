@@ -1,0 +1,45 @@
+# ---------------------------------------------------------------------------
+# resource-nav .gitignore
+#
+# 原则同 workbench-hub：忽略「生成物 / 缓存 / 本机残留」，
+# 保留「构建输入 + 构建产物」——dist/client.js 和 dist/host.js 都是
+# package.json 里 exports 指向的发布产物，少了插件根本装不起来。
+# 注意脚本 `_` 前缀的临时探针在这里也是忽略的（verify.mjs 会拦住残留）。
+# ---------------------------------------------------------------------------
+
+# 依赖
+node_modules/
+
+# 日志与临时产物
+*.log
+*.tmp
+*.bak
+*.orig
+*.old
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# 构建脚本的语法自检临时文件（build-host.mjs 会写 dist/.host-check.mjs）
+dist/.host-check.mjs
+
+# 运行时探测的临时脚本 / 截图中间产物
+scripts/_*.mjs
+/_*.txt
+/_*.log
+/_*.json
+
+# 预览截图是交付物（README 用它），要保留；
+# 但冒烟脚本会不断刷新 smoke*.png，属于「跑一次就变的证据」，
+# 仍然保留 —— 它们是「当时长什么样」的唯一记录。
+# 这里不忽略。
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 测试运行时的临时目录
+/wb-*/
