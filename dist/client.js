@@ -614,6 +614,17 @@ window.__ModuleLoader__.load({
           h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + ' 条重名' : '✓ 没有重名'),
         ),
 
+        props.bookmarkSummary
+          ? h(
+              'p',
+              { className: 'rnv-hintline' },
+              '从书签文件读出 ' + props.bookmarkSummary.bookmarks + ' 条书签、' + props.bookmarkSummary.folders + ' 个目录' +
+                (props.bookmarkSummary.skipped
+                  ? '；另有 ' + props.bookmarkSummary.skipped + ' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过'
+                  : ''),
+            )
+          : null,
+
         (plan.nodes || []).length
           ? h(
               'div',

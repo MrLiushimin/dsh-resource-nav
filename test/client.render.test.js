@@ -821,6 +821,8 @@ test('导入浏览器书签：书签里的文件夹变成分组，冲突同样�
     assert.match(MR.textOf(view.tree), /前端/, '书签里的文件夹要作为分组出现在预览里')
     assert.match(MR.textOf(view.tree), /会新建 \/ 合并这些分组/, '得先让人看见会多出哪些目录')
     assert.match(MR.textOf(view.tree), /＋ 前端/, '「前端」这个目录名要点出来')
+    assert.match(MR.textOf(view.tree), /从书签文件读出 2 条书签、1 个目录/, '得说清这个 html 里到底读出了什么')
+    assert.match(MR.textOf(view.tree), /1 条不是能打开的网址/, '被丢掉的那条要交代，不能默默吞掉')
     assert.match(MR.textOf(view.tree), /跳过 1/, '默认是跳过那一条')
   } finally {
     globalThis.FileReader = realFileReader

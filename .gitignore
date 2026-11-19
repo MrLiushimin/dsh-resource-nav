@@ -47,3 +47,4 @@ desktop.ini
 # 破坏性脚本自动落盘的备份（含真实资源数据，不进仓库）
 /backups/
 
+dist/_dbg-*.png

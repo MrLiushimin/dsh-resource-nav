@@ -672,6 +672,18 @@ window.__ModuleLoader__.load({
           h('span', null, '📦 ' + plan.counts.items + ' 条资源'),
           h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + ' 条重名' : '✓ 没有重名'),
         ),
+        // 从书签导入时，得让人看到「这个 html 里到底读出了什么」。
+        // 只在 flash 里晃一下不够 —— 那个几秒就没了，用户回头想核对就没得看。
+        props.bookmarkSummary
+          ? h(
+              'p',
+              { className: 'rnv-hintline' },
+              '从书签文件读出 ' + props.bookmarkSummary.bookmarks + ' 条书签、' + props.bookmarkSummary.folders + ' 个目录' +
+                (props.bookmarkSummary.skipped
+                  ? '；另有 ' + props.bookmarkSummary.skipped + ' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过'
+                  : ''),
+            )
+          : null,
         // 分组名要列出来：从浏览器书签导入时，这些名字就是左栏要新长出来的目录。
         // 只报个数字的话，用户点完「开始导入」才知道会多出哪些分组。
         (plan.nodes || []).length
