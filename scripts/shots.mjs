@@ -3,14 +3,24 @@
 // 为什么要重拍：旧图是「类型/标签挤在一行」「应用清单 40 项带噪音」那版，
 // 用户看到的界面早就不是那样了。文档里的图必须是当前代码拍出来的。
 //
-// 用法：node scripts/shots.mjs [--headed]
+// 用法：
+//   node scripts/shots.mjs             # 库里是空的就直接灌示例数据拍；库里有东西先备份再停下
+//   node scripts/shots.mjs --keep      # 不灌示例数据，直接拍你库里的真实内容
+//   node scripts/shots.mjs --allow-clear  # 确认清库（已自动备份到 backups/）
+//
+// ★ 这里踩过一次大坑：早期版本无条件「清空 + 灌示例」，有人在真实资源库上跑它，
+//   一整库的资源就这么没了（HTTP 接口没有任何隔离，DSH_HOME 指向的就是真库）。
+//   所以现在动数据之前必须过 guard()：非空库先自动备份，然后默认拒绝执行。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { connect, readSecret, makeCookie } from './live.mjs'
+import { guardDestructive } from './lib/destructive-guard.mjs'
 
 const headed = process.argv.includes('--headed')
+const KEEP = process.argv.includes('--keep')
+const ALLOW_CLEAR = process.argv.includes('--allow-clear')
 const OUT = path.join(import.meta.dirname, '..', 'dist')
 
 const conn = await connect({ verbose: false })
@@ -19,6 +29,9 @@ const API = '/resource-nav'
 
 const pw = path.join(os.homedir(), '.dsh', 'profiles', 'desktop', 'node_modules', 'playwright-core', 'index.mjs')
 const { chromium } = await import(pathToFileURL(pw).href)
+
+// ---------- 动数据之前先问过这一关 ----------
+const guard = async () => guardDestructive({ conn, API, tag: 'before-shots' })
 
 // ---------- 先灌一份示例数据 ----------
 async function seed() {
@@ -58,8 +71,14 @@ async function seed() {
   return { proj, ds, web, tool }
 }
 
-console.log('灌示例数据…')
-await seed()
+if (KEEP) {
+  console.log('--keep：不灌示例数据，直接拍你库里的真实内容。')
+} else {
+  const g = await guard()
+  if (!g.ok) process.exit(2)
+  console.log('灌示例数据…')
+  await seed()
+}
 
 // ---------- 开浏览器 ----------
 const browser = await chromium.launch({ channel: 'msedge', headless: !headed })

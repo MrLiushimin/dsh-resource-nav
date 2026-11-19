@@ -368,9 +368,35 @@ node scripts/test.mjs         # 只跑逻辑测试
 node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀 /resource-nav）
 node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（25 节，约 60 秒）
 node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 40 秒）
-node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空）
-node scripts/shots.mjs        # 重生成 README 用的预览图
+node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空；非空库会先备份并要求 --allow-clear）
+node scripts/shots.mjs        # 重生成预览图（--keep 拍真实内容不动数据；灌示例前同样要过安全门）
 ```
+
+### 会动数据的脚本都有安全门
+
+`demo-seed.mjs --clear` 和 `shots.mjs`（默认模式）都要先删掉现有内容再灌示例数据。
+这两个脚本以前**没有任何防护**，我在自己的真实资源库上跑了一次 `shots.mjs`，
+整库 4 个分组 / 15 条资源当场被清空 —— 而且是走 HTTP 接口删的，
+和你在界面上点删除走的是同一条路，没有任何隔离。
+
+现在它们都必须过 `scripts/lib/destructive-guard.mjs`：
+
+| 库的状态 | 行为 |
+| --- | --- |
+| 空的 | 直接放行，不备份也不啰嗦（第一次用不该被挡） |
+| 有内容 | **先自动导出到 `backups/<用途>-<时刻>.json`，然后停下并 exit 2** |
+| 有内容 + `--allow-clear` | 备份之后放行 |
+
+`shots.mjs` 还有第三个模式 `--keep`：不灌示例数据，直接拿你库里的真实内容拍图。
+平时重拍预览图该用这个 —— 它一个字都不会改你的数据。
+
+**这些脚本以后长什么样都行，这条规矩不能破**：任何「先清空再写入」的脚本，
+第一步必须是把当前内容导出成文件落盘，第二步才是问要不要继续。
+顺序不能反 —— 问的时候用户可能已经忘了自己库里有什么，
+而「他点错了」不构成丢数据的理由。
+
+测试盯着这一层：`test/guard.test.js` 五例，其中一例专门断言
+「拒绝的时候备份也已经写好了」。
 
 改完 `src/host.js` 想在**集合里**看到效果，还得多两步（集合会缓存副本和模块）：
 

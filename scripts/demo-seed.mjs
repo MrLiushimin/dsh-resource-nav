@@ -10,8 +10,9 @@
 // 用法：
 //   node scripts/demo-seed.mjs                  # 独立插件（/resource-nav）
 //   node scripts/demo-seed.mjs --via hub --id dsh-resource-nav   # 集合里那份
-//   node scripts/demo-seed.mjs --clear          # 先清空
+//   node scripts/demo-seed.mjs --clear          # 先清空（会先备份，非空库还要求 --allow-clear）
 import { connect } from './live.mjs'
+import { guardDestructive } from './lib/destructive-guard.mjs'
 
 const args = process.argv.slice(2)
 const viaHub = args.includes('--via') && args.includes('hub')
@@ -51,6 +52,9 @@ async function makeItem(item, parentId) {
 console.log('\n连上 DSH（' + (viaHub ? '集合内：' + PREFIX : '独立插件：' + PREFIX) + '）')
 
 if (clear) {
+  // 清库前先过安全门：非空库自动备份，并默认拒绝（要 --allow-clear）
+  const g = await guardDestructive({ conn, API: PREFIX, tag: 'before-demo-seed' })
+  if (!g.ok) process.exit(2)
   const s = await api('/state')
   const roots = (s.nodes || []).filter((n) => !n.parentId)
   for (const n of roots) await api('/node', 'POST', { id: n.id, delete: true, cascade: true })
