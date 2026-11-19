@@ -16,7 +16,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
+import { bookmarksToDoc, parseBookmarksHtml } from './core/bookmarks.js'
 import { buildIndex, compareItems, filterItems, findDuplicate, tagStats, ITEM_TYPES } from './core/query.js'
+import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { candidatesFor } from './host/openers.js'
@@ -613,7 +615,69 @@ export default {
           return sendJson(res, 200, state())
         }
 
+        if (method === 'POST' && route === 'export/select') {
+          // 只导一部分：前端传来勾中的分组 id / 条目 id。
+          // 分组会自动带上整棵子树，散落的条目在文档里变成「游离条目」，
+          // 导入时统一挂到用户选的那个分组下。
+          const body = await readBody(req)
+          const cur = store.load()
+          const { doc, counts } = buildExportDoc(cur, {
+            nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds.map(String) : null,
+            itemIds: Array.isArray(body.itemIds) ? body.itemIds.map(String) : null,
+          })
+          void counts
+          return sendJson(res, 200, doc)
+        }
+
+        if (method === 'POST' && route === 'import/preview') {
+          // 只算不写。前端拿到这份计划后让用户逐条选「跳过/覆盖/改名」。
+          // 预览与执行共用 planImport —— 看到的和最后落盘的必须是同一套结果。
+          const body = await readBody(req)
+          const cur = store.load()
+          const plan = planImport(cur, body.doc || body.state || body, {
+            parentId: body.parentId,
+            mergeNodes: body.mergeNodes !== false,
+          })
+          return sendJson(res, 200, plan)
+        }
+
+        if (method === 'POST' && route === 'import/apply') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const out = applyImport(cur, body.doc || body.state || body, {
+            parentId: body.parentId,
+            mergeNodes: body.mergeNodes !== false,
+            decisions: body.decisions,
+          })
+          // 落盘前过一遍 normalizeState：导入是唯一「外部数据直接进来」的入口，
+          // 手改过的 json、坏的 id、越界的 openerIndex 都会在这里被理顺。
+          const { state: safe, repaired } = normalizeState(out.state)
+          store.save(safe)
+          return sendJson(res, 200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+        }
+
+        if (method === 'POST' && route === 'import/bookmarks') {
+          // 浏览器书签：前端把文件全文丢过来（或只丢解析结果），这里解析 + 转成导入文档。
+          // 走「解析 → 预览 → apply」三步，和 json 导入完全同一条路 ——
+          // 用户对书签同样要能逐条决定冲突怎么办。
+          const body = await readBody(req)
+          const parsed = parseBookmarksHtml(String(body.html || ''))
+          const doc = bookmarksToDoc(parsed, {
+            prefix: body.prefix,
+            keepRootFolders: body.keepRootFolders !== false,
+          })
+          const cur = store.load()
+          const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
+          return sendJson(res, 200, {
+            parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
+            doc: body.withDoc ? doc : undefined,
+            plan,
+          })
+        }
+
         if (method === 'POST' && route === 'import') {
+          // 老接口，保留兼容：整份合并 / 整份替换。
+          // 新的界面不再走这条 —— 它不给用户逐条决定的机会。
           const body = await readBody(req)
           const raw = body.state || body
           const { state: next, repaired } = normalizeState(raw)

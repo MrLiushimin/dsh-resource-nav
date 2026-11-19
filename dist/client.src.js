@@ -187,6 +187,48 @@ window.__ModuleLoader__.load({
       '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
       '.rnv-groupsel{flex:1;min-width:0;padding:3px 4px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px}',
       '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
+      // ---- 数据搬迁：挑着导出 / 逐条决策导入 ----
+      // 分组树（导出多选、导入单选都用它）
+      '.rnv-grouptree{max-height:190px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
+      '.rnv-gtrow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px;cursor:pointer}',
+      '.rnv-gtrow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
+      '.rnv-gtrow[data-on="1"]{background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12))}',
+      '.rnv-gtbox{width:13px;height:13px;flex:0 0 auto;margin:0;cursor:pointer}',
+      '.rnv-gtname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-gtcount{font-size:10px;opacity:.5;flex:0 0 auto}',
+      '.rnv-gtrootrow{border-bottom:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.12));padding-bottom:4px;margin-bottom:2px;font-weight:600}',
+      '.rnv-gtempty{font-size:11px;opacity:.55;padding:6px 4px}',
+      // 导入向导
+      '.rnv-imp-sum{font-size:12px;line-height:1.7;opacity:.85}',
+      '.rnv-imp-sum b{font-weight:600}',
+      '.rnv-imp-opts{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px}',
+      '.rnv-imp-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer}',
+      '.rnv-imp-chead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8}',
+      '.rnv-imp-bulk{display:flex;gap:5px;flex-wrap:wrap}',
+      '.rnv-imp-conflicts{max-height:210px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px}',
+      '.rnv-impc{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px}',
+      '.rnv-impc[data-how="overwrite"]{border-color:rgba(229,72,77,.5);background:rgba(229,72,77,.06)}',
+      '.rnv-impc[data-how="rename"]{border-color:rgba(46,160,67,.5);background:rgba(46,160,67,.06)}',
+      '.rnv-impc-t{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-impc-w{font-size:11px;opacity:.7;line-height:1.5;word-break:break-all}',
+      '.rnv-impc-act{display:flex;gap:4px;flex-wrap:wrap}',
+      '.rnv-cbtn{padding:2px 7px;font-size:11px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:4px;background:none;color:inherit;cursor:pointer}',
+      '.rnv-cbtn:hover{border-color:var(--dsw-alias-brand-primary,#6b5cff)}',
+      '.rnv-cbtn[data-on="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12));font-weight:600}',
+      '.rnv-imp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;opacity:.75}',
+      '.rnv-impshow{font-size:12px;line-height:1.6;max-height:150px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(0,0,0,.035));word-break:break-all}',
+      '.rnv-impok{display:inline-flex;align-items:center;gap:4px}',
+      // 导出对话框
+      '.rnv-expsect{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8;margin-top:2px}',
+      '.rnv-explist{max-height:150px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
+      '.rnv-exprow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px}',
+      '.rnv-exprow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
+      '.rnv-exprow-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-exprow-g{font-size:10px;opacity:.5;flex:0 0 auto}',
+      '.rnv-expfoot{display:flex;align-items:center;justify-content:space-between;gap:10px}',
+      '.rnv-expcount{font-size:11px;opacity:.75}',
+      '.rnv-hintline{font-size:11px;opacity:.65;line-height:1.6;margin:2px 0}',
+      '.rnv-imp-nodes{max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -216,8 +258,12 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'rnv-toast' }, props.text)
     }
 
-    // 「备份」下拉。三个动作都跟「我的数据在谁手上」有关，收在一个按钮里，
-    // 免得顶栏被四个按钮挤满。
+    // 「备份 / 导入」下拉。全都跟「我的数据在谁手上」有关，收在一个按钮里，
+    // 免得顶栏被四五个按钮挤满。
+    //
+    // 「导出成 JSON」和「挑着导出」是两件事，必须分开摆：
+    //   前者是应急备份（整份、无选项、点了就下载），后者是「从大库里挑几条搬到另一个库」。
+    //   混成一个带选项的对话框，应急的时候反而要多点几下。
     function DataMenu(props) {
       var openSt = useState(false)
       var open = openSt[0]
@@ -234,13 +280,512 @@ window.__ModuleLoader__.load({
                 style: { left: 'auto', right: 0, top: 'calc(100% + 4px)', position: 'absolute' },
                 onMouseDown: function (e) { e.stopPropagation() },
               },
-              h('button', { onClick: function () { setOpen(false); props.onExport() } }, '⬇ 导出成 JSON 文件'),
-              h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入并合并'),
+              h('button', { onClick: function () { setOpen(false); props.onExport() } }, '⬇ 导出成 JSON 文件（全量备份）'),
+              h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, '🎯 挑着导出…（只导一部分）'),
+              h('hr'),
+              h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入…（逐条决定冲突）'),
+              h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, '🔖 导入浏览器书签…'),
               h('hr'),
               h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, '⇄ 用备份替换全部'),
             )
           : null,
         open ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 54 }, onMouseDown: function () { setOpen(false) } }) : null,
+      )
+    }
+
+    /* ---------------- 文件选择 / 下载 ---------------- */
+
+    /**
+     * 弹一个文件选择框，读出文本交给回调。
+     *
+     * 为什么不用 <input> 直接读：这里要能读 .html（书签）和 .json（备份），
+     * 而且读失败要能给出人话（「这个文件不是有效 JSON」而不是一个 SyntaxError）。
+     */
+    function pickFile(accept, onText, onError) {
+      var input = document.createElement('input')
+      input.type = 'file'
+      input.accept = accept
+      input.onchange = function () {
+        var file = input.files && input.files[0]
+        if (!file) return
+        var reader = new FileReader()
+        reader.onload = function () {
+          try {
+            onText(String(reader.result || ''), file)
+          } catch (e) {
+            if (onError) onError(e)
+          }
+        }
+        reader.onerror = function () { if (onError) onError(new Error('读不了这个文件')) }
+        reader.readAsText(file)
+      }
+      input.click()
+    }
+
+    /** 把一段文本落成本地文件。走 Blob + <a download>，不请求后端。 */
+    function downloadText(filename, text) {
+      var blob = new Blob([text], { type: 'application/json' })
+      var url = URL.createObjectURL(blob)
+      var a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      // 立刻 revoke 偶尔会让下载拿不到内容，稍等一下再放
+      setTimeout(function () { URL.revokeObjectURL(url) }, 2000)
+    }
+
+    /**
+     * 分组树 + 复选框。导出挑分组、导入选父分组都用它。
+     *
+     * 为什么要自己画而不是 <select multiple>：
+     * 层级是这插件的核心（无限嵌套），下拉里只能靠缩进暗示父子关系，
+     * 而这里要「勾一个父分组 = 连子树一起要」，得看得见勾选状态沿树传下去。
+     */
+    function GroupTreePicker(props) {
+      var nodes = props.nodes || []
+      var checked = props.checked || {}
+      var expanded = props.expanded || {}
+      var mode = props.mode || 'multi'
+
+      var kids = {}
+      for (var i = 0; i < nodes.length; i += 1) {
+        var p = nodes[i].parentId == null ? 'ROOT' : String(nodes[i].parentId)
+        if (!kids[p]) kids[p] = []
+        kids[p].push(nodes[i])
+      }
+      for (var g in kids) kids[g].sort(function (a, b) { return (a.order || 0) - (b.order || 0) })
+
+      // 一个分组底下（含所有后代）有多少条资源 —— 勾之前先让人知道会带走多少
+      var counts = {}
+      var collect = function (id) {
+        if (counts[id] != null) return counts[id]
+        var direct = (props.items || []).filter(function (it) { return it.nodeId === id }).length
+        var sub = 0
+        ;(kids[id] || []).forEach(function (k) { sub += collect(k.id) })
+        counts[id] = direct + sub
+        return counts[id]
+      }
+      for (var n0 = 0; n0 < nodes.length; n0 += 1) collect(nodes[n0].id)
+
+      var rows = []
+      var guard = 0
+      var walk = function (parentKey, depth) {
+        var list = kids[parentKey] || []
+        for (var j = 0; j < list.length; j += 1) {
+          if (guard > 2000) return
+          guard += 1
+          var n = list[j]
+          var key = String(n.id)
+          var hasKids = (kids[key] || []).length > 0
+          var isChecked = mode === 'single' ? checked === key : !!checked[key]
+          rows.push(
+            h(
+              'div',
+              {
+                key: 'gt' + key,
+                className: 'rnv-gtrow',
+                'data-on': isChecked ? '1' : '0',
+                'data-depth': depth,
+                onClick: function (k, checkedNow) {
+                  return function (e) {
+                    e.stopPropagation()
+                    if (mode === 'single') props.onPick(k)
+                    else props.onToggle(k, !checkedNow)
+                  }
+                }(key, isChecked),
+              },
+              h('span', { className: 'rnv-indent', style: { width: depth * 14 } }),
+              hasKids && mode !== 'single'
+                ? h('span', {
+                    className: 'rnv-caret',
+                    'data-open': expanded[key] ? '1' : '0',
+                    onClick: function (k) { return function (e) { e.stopPropagation(); props.onExpand(k) } }(key),
+                  }, expanded[key] ? '▾' : '▸')
+                : h('span', { style: { width: 12, display: 'inline-block' } }),
+              h('span', { className: 'rnv-gtbox', 'data-on': isChecked ? '1' : '0' }, isChecked ? '✓' : ''),
+              h('span', { className: 'rnv-gtname' }, (n.icon ? n.icon + ' ' : '') + n.name),
+              h('span', { className: 'rnv-gtcount' }, String(counts[n.id] || 0)),
+            ),
+          )
+          if (hasKids && (mode === 'single' || expanded[key])) walk(key, depth + 1)
+        }
+      }
+      walk('ROOT', 0)
+
+      var ungroupedCount = (props.items || []).filter(function (it) { return it.nodeId == null }).length
+      return h(
+        'div',
+        { className: 'rnv-grouptree' },
+        mode === 'single'
+          ? h(
+              'div',
+              {
+                className: 'rnv-gtrow rnv-gtrootrow',
+                'data-on': checked === 'ROOT' ? '1' : '0',
+                onClick: function () { props.onPick('ROOT') },
+              },
+              h('span', { className: 'rnv-gtbox', 'data-on': checked === 'ROOT' ? '1' : '0' }, checked === 'ROOT' ? '✓' : ''),
+              h('span', { className: 'rnv-gtname' }, '（最外层，不放进任何分组）'),
+            )
+          : null,
+        rows.length ? rows : h('div', { className: 'rnv-gtempty' }, '还没有分组'),
+        ungroupedCount
+          ? h(
+              'div',
+              { className: 'rnv-gtrow rnv-gtrootrow', 'data-on': checked === 'ROOT' ? '1' : '0', onClick: function () { if (mode !== 'single') props.onPick && props.onPick('ROOT') } },
+              h('span', { className: 'rnv-gtbox', 'data-on': checked === 'ROOT' ? '1' : '0' }, checked === 'ROOT' ? '✓' : ''),
+              h('span', { className: 'rnv-gtname' }, '未分组'),
+              h('span', { className: 'rnv-gtcount' }, String(ungroupedCount)),
+            )
+          : null,
+      )
+    }
+
+    /* ---------------- 挑着导出 ---------------- */
+
+    /**
+     * 「只导一部分」的选择器。
+     *
+     * 三个要点：
+     *   1) 勾父分组 = 连子树一起（后端也这么算，这里只是把结果画出来）
+     *   2) 条目可以单独勾 —— 从大库里挑几条搬到另一个库是真实需求
+     *   3) 「选了 N 个分组 / M 条资源」必须一直可见：用户点完一通得知道自己选了啥
+     */
+    function ExportDialog(props) {
+      var state = props.state || {}
+      var nodes = state.nodes || []
+      var items = state.items || []
+      var checkedSt = useState({})
+      var checked = checkedSt[0]
+      var setChecked = checkedSt[1]
+      var itemSt = useState({})
+      var pickedItems = itemSt[0]
+      var setPickedItems = itemSt[1]
+      var expandSt = useState({})
+      var expanded = expandSt[0]
+      var setExpanded = expandSt[1]
+      var listSt = useState(false)
+      var showItems = listSt[0]
+      var setShowItems = listSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+
+      var nodeKeys = Object.keys(checked).filter(function (k) { return checked[k] })
+      var itemKeys = Object.keys(pickedItems).filter(function (k) { return pickedItems[k] })
+
+      // 勾一个分组时，把它的所有后代一起勾上/去掉。
+      // 只勾自己会让「导出这个分组」变成「导出这个空壳」—— 必然踩坑。
+      function descendants(id) {
+        var out = [id]
+        var changed = true
+        while (changed) {
+          changed = false
+          for (var i = 0; i < nodes.length; i += 1) {
+            var n = nodes[i]
+            if (n.parentId && out.indexOf(String(n.parentId)) >= 0 && out.indexOf(String(n.id)) < 0) {
+              out.push(String(n.id))
+              changed = true
+            }
+          }
+        }
+        return out
+      }
+
+      function toggleNode(id, on) {
+        var affect = descendants(id)
+        var next = {}
+        for (var k in checked) if (checked[k]) next[k] = true
+        for (var i = 0; i < affect.length; i += 1) {
+          if (on) next[affect[i]] = true
+          else delete next[affect[i]]
+        }
+        setChecked(next)
+      }
+
+      function doExport() {
+        setBusy(true)
+        req('export/select', {
+          method: 'POST',
+          body: { nodeIds: nodeKeys, itemIds: itemKeys },
+        })
+          .then(function (doc) {
+            downloadText('resource-nav-' + Date.now() + '.json', JSON.stringify(doc, null, 2))
+            props.onDone('已挑着导出：' + (doc.nodes || []).length + ' 个分组 / ' + (doc.items || []).length + ' 条资源')
+          })
+          .catch(function (e) { props.onDone('导出失败：' + e.message) })
+          .then(function () { setBusy(false) })
+      }
+
+      var nothing = !nodeKeys.length && !itemKeys.length
+
+      return h(
+        Dialog,
+        { onCancel: props.onCancel, onSubmit: function () { if (!nothing && !busy) doExport() } },
+        h('h3', null, '挑着导出'),
+        h('p', { className: 'rnv-hintline' }, '勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。'),
+        h(GroupTreePicker, {
+          nodes: nodes,
+          items: items,
+          checked: checked,
+          expanded: expanded,
+          mode: 'multi',
+          onToggle: toggleNode,
+          onExpand: function (id) {
+            var next = {}
+            for (var k in expanded) if (expanded[k]) next[k] = true
+            if (next[id]) delete next[id]
+            else next[id] = true
+            setExpanded(next)
+          },
+          onPick: function (k) { toggleNode(k, !checked[k]) },
+        }),
+        h(
+          'div',
+          { className: 'rnv-expsect' },
+          h(
+            'button',
+            { className: 'rnv-btn', onClick: function () { setShowItems(!showItems) } },
+            (showItems ? '▾' : '▸') + ' 单独挑资源（' + itemKeys.length + ' 条已选）',
+          ),
+          showItems
+            ? h(
+                'div',
+                { className: 'rnv-explist' },
+                items.length
+                  ? items.map(function (it) {
+                      var on = !!pickedItems[it.id]
+                      return h(
+                        'div',
+                        {
+                          key: 'exp' + it.id,
+                          className: 'rnv-exprow',
+                          'data-on': on ? '1' : '0',
+                          onClick: function (id) {
+                            return function () {
+                              var next = {}
+                              for (var k in pickedItems) if (pickedItems[k]) next[k] = true
+                              if (next[id]) delete next[id]
+                              else next[id] = true
+                              setPickedItems(next)
+                            }
+                          }(it.id),
+                        },
+                        h('span', { className: 'rnv-gtbox', 'data-on': on ? '1' : '0' }, on ? '✓' : ''),
+                        h('span', { className: 'rnv-exprow-t' }, it.title || it.target),
+                        h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
+                      )
+                    })
+                  : h('div', { className: 'rnv-gtempty' }, '库里还没有资源'),
+              )
+            : null,
+        ),
+        h(
+          'div',
+          { className: 'rnv-expfoot' },
+          h('span', { className: 'rnv-expcount' }, '将导出 ' + nodeKeys.length + ' 个分组 / ' + (itemKeys.length) + ' 条手挑的资源'),
+        ),
+        h(
+          'div',
+          { className: 'rnv-dialog-foot' },
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: nothing || busy, onClick: doExport },
+            busy ? '导出中…' : (nothing ? '先勾点东西' : '导出选中')),
+        ),
+      )
+    }
+
+    /* ---------------- 导入向导 ---------------- */
+
+    /**
+     * 导入预览 + 逐条决策。
+     *
+     * 为什么必须分两步（预览 → 应用）：
+     * 用户的原话是「不能粗暴的覆盖导入」。要让人放心点下去，
+     * 就得在动手之前把「哪几条撞了、撞的是谁、我打算怎么处理」全摊开。
+     *
+     * 默认决策一律「跳过」：猜错方向会毁数据，而少导一条只是麻烦。
+     */
+    function ImportWizard(props) {
+      var plan = props.plan
+      var state = props.state || {}
+      var decSt = useState({})
+      var decisions = decSt[0]
+      var setDecisions = decSt[1]
+      var parentSt = useState('ROOT')
+      var parent = parentSt[0]
+      var setParent = parentSt[1]
+      var mergeSt = useState(true)
+      var mergeNodes = mergeSt[0]
+      var setMergeNodes = mergeSt[1]
+      var expandSt = useState({})
+      var expanded = expandSt[0]
+      var setExpanded = expandSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+      var showOkSt = useState(false)
+      var showOk = showOkSt[0]
+      var setShowOk = showOkSt[1]
+
+      var conflicts = (plan.items || []).filter(function (x) { return x.conflict })
+      var clean = (plan.items || []).filter(function (x) { return !x.conflict })
+
+      function decide(id, how) {
+        var next = {}
+        for (var k in decisions) next[k] = decisions[k]
+        next[id] = how
+        setDecisions(next)
+      }
+
+      function decideAll(how) {
+        var next = {}
+        for (var k in decisions) next[k] = decisions[k]
+        for (var i = 0; i < conflicts.length; i += 1) next[conflicts[i].docId] = how
+        setDecisions(next)
+      }
+
+      function countOf(how) {
+        return conflicts.filter(function (x) { return (decisions[x.docId] || 'skip') === how }).length
+      }
+
+      // 分组名查表，用来把 conflict.withNodeId 说成人话（「在『常用网站』里」）
+      var nodeName = {}
+      for (var i2 = 0; i2 < (state.nodes || []).length; i2 += 1) nodeName[String(state.nodes[i2].id)] = state.nodes[i2].name
+
+      function apply() {
+        setBusy(true)
+        props.onApply({ decisions: decisions, parentId: parent === 'ROOT' ? null : parent, mergeNodes: mergeNodes })
+          .catch(function () { setBusy(false) })
+      }
+
+      return h(
+        Dialog,
+        { onCancel: props.onCancel, onSubmit: function () { if (!busy) apply() } },
+        h('h3', null, '导入这份备份'),
+        h(
+          'div',
+          { className: 'rnv-imp-sum' },
+          h('span', null, '📁 ' + plan.counts.nodes + ' 个分组' + (plan.counts.mergedNodes ? '（' + plan.counts.mergedNodes + ' 个同名会并进现有的）' : '')),
+          h('span', null, '📦 ' + plan.counts.items + ' 条资源'),
+          h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + ' 条重名' : '✓ 没有重名'),
+        ),
+        // 分组名要列出来：从浏览器书签导入时，这些名字就是左栏要新长出来的目录。
+        // 只报个数字的话，用户点完「开始导入」才知道会多出哪些分组。
+        (plan.nodes || []).length
+          ? h(
+              'div',
+              { className: 'rnv-imp-nodes' },
+              h('div', { className: 'rnv-imp-chead' }, h('span', null, '会新建 / 合并这些分组')),
+              (plan.nodes || []).slice(0, 60).map(function (n) {
+                return h('div', { key: 'nd' + n.docId, className: 'rnv-impok' },
+                  (n.merged ? '⊂ 并进「' : '＋ ') + n.name + (n.merged ? '」' : ''),
+                )
+              }),
+              (plan.nodes || []).length > 60
+                ? h('div', { className: 'rnv-hintline' }, '…还有 ' + ((plan.nodes || []).length - 60) + ' 个')
+                : null,
+            )
+          : null,
+        h(
+          'div',
+          { className: 'rnv-imp-opts' },
+          h(Field, { label: '导入到哪个分组（可选）' },
+            h(
+              GroupTreePicker,
+              {
+                nodes: state.nodes || [],
+                items: state.items || [],
+                checked: parent,
+                expanded: expanded,
+                mode: 'single',
+                onPick: setParent,
+                onExpand: function (id) {
+                  var next = {}
+                  for (var k in expanded) if (expanded[k]) next[k] = true
+                  if (next[id]) delete next[id]
+                  else next[id] = true
+                  setExpanded(next)
+                },
+                onToggle: function () {},
+              },
+            ),
+          ),
+          h('label', { className: 'rnv-imp-check' },
+            h('input', {
+              type: 'checkbox',
+              checked: mergeNodes,
+              onChange: function (e) { setMergeNodes(Boolean(e.target.checked)) },
+            }),
+            ' 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）',
+          ),
+        ),
+        conflicts.length
+          ? h(
+              'div',
+              { className: 'rnv-imp-conflicts' },
+              h(
+                'div',
+                { className: 'rnv-imp-chead' },
+                h('span', null, '这 ' + conflicts.length + ' 条库里已经有了'),
+                h('span', { className: 'rnv-imp-bulk' },
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('skip') } }, '全跳过'),
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('overwrite') } }, '全覆盖'),
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('rename') } }, '全改名'),
+                ),
+              ),
+              conflicts.map(function (c) {
+                var how = decisions[c.docId] || 'skip'
+                var where = c.conflict.withNodeId == null ? '最外层' : (nodeName[String(c.conflict.withNodeId)] || '（别处）')
+                return h(
+                  'div',
+                  { key: 'cf' + c.docId, className: 'rnv-impc', 'data-how': how },
+                  h('div', { className: 'rnv-impc-t' }, c.title),
+                  h('div', { className: 'rnv-impc-w' },
+                    c.conflict.kind === 'dup-inside'
+                      ? '这份文件里本身就重复了一次'
+                      : '库里已有「' + c.conflict.withTitle + '」，在「' + where + '」里',
+                  ),
+                  h(
+                    'div',
+                    { className: 'rnv-impc-act' },
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'skip' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'skip') } }(c.docId) }, '跳过'),
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'overwrite' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'overwrite') } }(c.docId) }, '覆盖'),
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'rename' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'rename') } }(c.docId) }, '改名新增'),
+                  ),
+                )
+              }),
+            )
+          : null,
+        !conflicts.length && clean.length
+          ? h('p', { className: 'rnv-hintline' }, '这 ' + clean.length + ' 条库里有没，会直接加进来。')
+          : null,
+        showOk
+          ? h('div', { className: 'rnv-impshow' },
+              clean.slice(0, 200).map(function (c) {
+                return h('div', { key: 'ok' + c.docId, className: 'rnv-impok' }, '＋ ' + c.title)
+              }),
+            )
+          : null,
+        clean.length
+          ? h('button', { className: 'rnv-clear', onClick: function () { setShowOk(!showOk) } },
+              (showOk ? '▾' : '▸') + ' 看看这 ' + clean.length + ' 条会新增什么')
+          : null,
+        h(
+          'div',
+          { className: 'rnv-imp-foot' },
+          h('span', { className: 'rnv-expcount' },
+            '跳过 ' + countOf('skip') + ' · 覆盖 ' + countOf('overwrite') + ' · 改名 ' + countOf('rename') +
+            ' · 新增 ' + clean.length),
+        ),
+        h(
+          'div',
+          { className: 'rnv-dialog-foot' },
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: busy, onClick: apply }, busy ? '导入中…' : '开始导入'),
+        ),
       )
     }
 
@@ -1044,71 +1589,105 @@ window.__ModuleLoader__.load({
         fetch(API + 'export')
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
           .then(function (text) {
-            var blob = new Blob([text], { type: 'application/json' })
-            var url = URL.createObjectURL(blob)
-            var a = document.createElement('a')
-            a.href = url
-            a.download = 'resource-nav-' + Date.now() + '.json'
-            document.body.appendChild(a)
-            a.click()
-            document.body.removeChild(a)
-            // 立刻 revoke 偶尔会让下载拿不到内容，稍等一下再放
-            setTimeout(function () { URL.revokeObjectURL(url) }, 2000)
-            flash('已导出备份文件')
+            downloadText('resource-nav-' + Date.now() + '.json', text)
+            flash('已导出全量备份')
           })
           .catch(function (e) { flash('导出失败：' + e.message) })
       }
 
-      function importAll() {
-        var input = document.createElement('input')
-        input.type = 'file'
-        input.accept = 'application/json,.json'
-        input.onchange = function () {
-          var file = input.files && input.files[0]
-          if (!file) return
-          var reader = new FileReader()
-          reader.onload = function () {
+      // 挑着导出：弹一个带分组树的对话框。
+      function openExportPick() {
+        setExportPick(true)
+      }
+
+      // 导入：选文件 → 预览 → 逐条决策 → 应用。
+      //
+      // 为什么不在 pickFile 里直接 POST import/apply：
+      // 用户明确说了「不能粗暴的覆盖导入」。要么让人逐条选，
+      // 要么就等着挨骂 —— 后者代价大得多。
+      function openImport() {
+        pickFile(
+          'application/json,.json',
+          function (text) {
             var parsed = null
             try {
-              parsed = JSON.parse(String(reader.result || ''))
+              parsed = JSON.parse(text)
             } catch (e) {
               flash('这个文件不是有效 JSON')
               return
             }
-            askConfirm({
-              title: '导入这份备份？',
-              text: '默认是合并：同 id 的条目/分组用文件里的覆盖，其它保留。要整份替换请用「替换全部」。',
-              okText: '合并进来',
-              danger: false,
-              onOk: function () {
-                req('import', { method: 'POST', body: { state: parsed, mode: 'merge' } })
-                  .then(function (j) {
-                    applyState(j)
-                    var rep = (j && j.repaired) || []
-                    flash(rep.length ? '已合并，修掉了 ' + rep.length + ' 处问题：' + rep.slice(0, 3).join('；') : '已合并导入')
-                  })
-                  .catch(function (e) { flash('导入失败：' + e.message) })
-              },
-            })
-          }
-          reader.onerror = function () { flash('读不了这个文件') }
-          reader.readAsText(file)
-        }
-        input.click()
+            req('import/preview', { method: 'POST', body: { doc: parsed } })
+              .then(function (plan) {
+                if (!plan.counts.items && !plan.counts.nodes) {
+                  flash('这份备份里没有能导入的分组或资源')
+                  return
+                }
+                setImportFlow({ doc: parsed, plan: plan })
+              })
+              .catch(function (e) { flash('读不了这份备份：' + e.message) })
+          },
+          function (e) { flash(e.message) },
+        )
+      }
+
+      // 浏览器书签：解析 → 预览（和 json 导入同一个向导，冲突同样逐条决定）
+      function openBookmarks() {
+        pickFile(
+          'text/html,.html,.htm',
+          function (text) {
+            req('import/bookmarks', { method: 'POST', body: { html: text, withDoc: true } })
+              .then(function (r) {
+                if (!r.plan.counts.items) {
+                  flash(r.parsed.skipped
+                    ? '这个文件里有 ' + r.parsed.skipped + ' 条书签，但都不是能打开的网址'
+                    : '没从这个文件里读出书签')
+                  return
+                }
+                setImportFlow({
+                  doc: r.doc,
+                  plan: r.plan,
+                  bookmarkSummary: r.parsed,
+                })
+                if (r.parsed.skipped) {
+                  flash('读出 ' + r.parsed.bookmarks + ' 条书签，' + r.parsed.skipped + ' 条打不开的已跳过')
+                }
+              })
+              .catch(function (e) { flash('解析书签失败：' + e.message) })
+          },
+          function (e) { flash(e.message) },
+        )
+      }
+
+      function applyImportFlow(payload) {
+        return req('import/apply', {
+          method: 'POST',
+          body: {
+            doc: importFlow.doc,
+            parentId: payload.parentId,
+            mergeNodes: payload.mergeNodes,
+            decisions: payload.decisions,
+          },
+        }).then(function (j) {
+          applyState(j)
+          setImportFlow(null)
+          var a = j.applied || {}
+          var bits = []
+          if (a.items) bits.push('新增 ' + a.items)
+          if (a.renamed) bits.push('改名新增 ' + a.renamed)
+          if (a.overwritten) bits.push('覆盖 ' + a.overwritten)
+          if (a.skipped) bits.push('跳过 ' + a.skipped)
+          if (a.nodes) bits.push('分组 ' + a.nodes)
+          flash('导入完成：' + (bits.join(' · ') || '什么都没变'))
+        })
       }
 
       function replaceAll() {
-        var input = document.createElement('input')
-        input.type = 'file'
-        input.accept = 'application/json,.json'
-        input.onchange = function () {
-          var file = input.files && input.files[0]
-          if (!file) return
-          var reader = new FileReader()
-          reader.onload = function () {
+        pickFile(
+          'application/json,.json',
+          function (text) {
             var parsed = null
             try {
-              parsed = JSON.parse(String(reader.result || ''))
+              parsed = JSON.parse(text)
             } catch (e) { flash('这个文件不是有效 JSON'); return }
             askConfirm({
               title: '用这份备份替换整个资源库？',
@@ -1121,11 +1700,9 @@ window.__ModuleLoader__.load({
                   .catch(function (e) { flash('替换失败：' + e.message) })
               },
             })
-          }
-          reader.onerror = function () { flash('读不了这个文件') }
-          reader.readAsText(file)
-        }
-        input.click()
+          },
+          function (e) { flash(e.message) },
+        )
       }
 
       function revealItem(item) {
@@ -1163,6 +1740,17 @@ window.__ModuleLoader__.load({
       var confirmSt = useState(null) // {title, text, danger, okText, onOk}
       var confirmBox = confirmSt[0]
       var setConfirmBox = confirmSt[1]
+
+      // 两个数据搬迁对话框的状态。
+      // 注意：这两个 hook 必须在这个函数里、且在 `if (!s) return` 早退之前 ——
+      // 早退之后再挂 hook 会让 hook 数量在数据到达那一帧变化，真 React 会抛 #310，
+      // 整个 main 槽位直接崩掉（本项目踩过一次，见 README「渲染崩掉的三个坑」）。
+      var expPickSt = useState(false)
+      var exportPick = expPickSt[0]
+      var setExportPick = expPickSt[1]
+      var impFlowSt = useState(null) // {doc, plan, bookmarkSummary?}
+      var importFlow = impFlowSt[0]
+      var setImportFlow = impFlowSt[1]
 
       function askConfirm(spec) {
         setConfirmBox({
@@ -1942,7 +2530,13 @@ window.__ModuleLoader__.load({
                 : '现在按你自己拖的顺序排（点一下换成最近打开的）',
               onClick: function () { setSort(sortMode === 'recent' ? 'order' : 'recent') },
             }, sortMode === 'recent' ? '🕘 最近打开' : '⇅ 手动顺序'),
-            h(DataMenu, { onExport: exportAll, onImport: importAll, onReplace: replaceAll }),
+            h(DataMenu, {
+              onExport: exportAll,
+              onExportPick: openExportPick,
+              onImport: openImport,
+              onBookmarks: openBookmarks,
+              onReplace: replaceAll,
+            }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
           ),
           h(
@@ -2101,6 +2695,23 @@ window.__ModuleLoader__.load({
           : null,
         h(Toast, { text: toast }),
         renderConfirm(),
+        // 两个数据搬迁对话框。放在最后一层，遮罩才能压住菜单和编辑器。
+        exportPick
+          ? h(ExportDialog, {
+              state: s,
+              onCancel: function () { setExportPick(false) },
+              onDone: function (msg) { setExportPick(false); flash(msg) },
+            })
+          : null,
+        importFlow
+          ? h(ImportWizard, {
+              state: s,
+              plan: importFlow.plan,
+              bookmarkSummary: importFlow.bookmarkSummary,
+              onCancel: function () { setImportFlow(null) },
+              onApply: applyImportFlow,
+            })
+          : null,
       )
     }
 

@@ -44,6 +44,8 @@ const ORDER = [
   'core/store.js',
   'core/openplan.js',
   'core/ids.js',
+  'core/transfer.js',
+  'core/bookmarks.js',
   'host/openers.js',
   'host/picker.js',
   'host/store-file.js',

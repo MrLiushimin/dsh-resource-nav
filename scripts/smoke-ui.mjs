@@ -1121,11 +1121,11 @@ try {
     check(left === 0, '拖回冒烟的临时分组清干净了')
   }
 
-  console.log('\n[19] 备份：下拉三项齐、导出真的下载了一个能解析的 json')
+  console.log('\n[19] 备份：下拉五项齐、导出真的下载了一个能解析的 json')
   {
     // 这一节验的是「数据在谁手上」：后端早就有 export/import，但界面上一直没入口。
     // 不点「导入」和「替换」—— 它们要选本地文件，而且会改数据；
-    // 这里只验三项都在、导出能落地。
+    // 这里只验五项都在、导出能落地。
     const openedOk = await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
       if (!btn) return false
@@ -1138,9 +1138,11 @@ try {
     const items = await page.evaluate(() =>
       Array.from(document.querySelectorAll('.rnv-menu button')).map((b) => (b.textContent || '').trim()),
     )
-    check(items.some((t) => t.includes('导出')), '下拉里有「导出成 JSON 文件」', JSON.stringify(items))
-    check(items.some((t) => t.includes('导入并合并')), '下拉里有「导入并合并」')
-    check(items.some((t) => t.includes('替换全部')), '下拉里有「用备份替换全部」')
+    check(items.some((t) => t.includes('导出成 JSON')), '下拉里有「导出成 JSON 文件（全量备份）」', JSON.stringify(items))
+    check(items.some((t) => t.includes('挑着导出')), '下拉里有「🎯 挑着导出…（只导一部分）」')
+    check(items.some((t) => t.includes('导入…')), '下拉里有「⬆ 导入…（逐条决定冲突）」')
+    check(items.some((t) => t.includes('浏览器书签')), '下拉里有「🔖 导入浏览器书签…」')
+    check(items.some((t) => t.includes('替换全部')), '下拉里有「⇄ 用备份替换全部」')
 
     // 真的点下去，接住浏览器下载
     let dl = null
@@ -1148,7 +1150,7 @@ try {
       const [download] = await Promise.all([
         page.waitForEvent('download', { timeout: 10000 }),
         page.evaluate(() => {
-          const btn = Array.from(document.querySelectorAll('.rnv-menu button')).find((b) => (b.textContent || '').includes('导出'))
+          const btn = Array.from(document.querySelectorAll('.rnv-menu button')).find((b) => (b.textContent || '').includes('导出成 JSON'))
           if (btn) btn.click()
         }),
       ])
@@ -1170,6 +1172,58 @@ try {
       check(dl.bytes > 20, '备份文件不是空的（' + dl.bytes + ' 字节）')
       check(dl.nodes >= 0 && dl.items >= 0, '备份里分组和条目都是数组（' + dl.nodes + ' 组 / ' + dl.items + ' 条）')
     }
+  }
+
+  console.log('\n[19b] 挑着导出：分组树能展开、勾了才算数、空选不给导')
+  {
+    // 不点「导出选中」—— 那会再落一个下载文件，没必要；
+    // 这里验的是「让人挑」这件事本身：树在、勾了有反馈、没勾时按钮是禁的。
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
+      if (btn) btn.click()
+    })
+    await page.waitForTimeout(250)
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-menu button')).find((b) => (b.textContent || '').includes('挑着导出'))
+      if (btn) btn.click()
+    })
+    await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
+
+    const box = await page.evaluate(() => {
+      const rows = Array.from(document.querySelectorAll('.rnv-gtrow'))
+      const foot = document.querySelector('.rnv-dialog-foot')
+      const btns = foot ? Array.from(foot.querySelectorAll('button')).map((b) => ({ t: (b.textContent || '').trim(), d: b.disabled })) : []
+      return {
+        rows: rows.length,
+        names: rows.slice(0, 4).map((r) => (r.textContent || '').trim()),
+        btns,
+      }
+    })
+    check(box.rows > 0, '分组树里列出了分组（' + box.rows + ' 行：' + JSON.stringify(box.names) + '）')
+    const disabled = box.btns.some((b) => b.d === true && /先勾点东西/.test(b.t))
+    check(disabled, '一条都没勾时，「导出选中」是禁用的并写着「先勾点东西」', JSON.stringify(box.btns))
+
+    // 勾一个分组，按钮应该活过来
+    await page.evaluate(() => {
+      const row = document.querySelector('.rnv-gtrow')
+      if (row) row.click()
+    })
+    await page.waitForTimeout(250)
+    const after = await page.evaluate(() => {
+      const foot = document.querySelector('.rnv-dialog-foot')
+      const btns = foot ? Array.from(foot.querySelectorAll('button')).map((b) => ({ t: (b.textContent || '').trim(), d: b.disabled })) : []
+      const count = document.querySelector('.rnv-expcount')
+      return { btns, count: count ? (count.textContent || '').trim() : '' }
+    })
+    check(after.btns.some((b) => b.d === false && /导出选中/.test(b.t)), '勾了一个分组后就能导了', JSON.stringify(after.btns))
+    check(/将导出 \d+ 个分组/.test(after.count), '底部实时报出会导走多少（' + after.count + '）')
+
+    await page.evaluate(() => {
+      const f = document.querySelector('.rnv-dialog-foot')
+      const btn = f ? Array.from(f.querySelectorAll('button')).find((b) => /取消/.test(b.textContent || '')) : null
+      if (btn) btn.click()
+    })
+    await page.waitForTimeout(200)
   }
 
   console.log('\n[20] 查重：同一个目标不让你默默存两份')

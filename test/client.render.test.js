@@ -551,7 +551,7 @@ test('备份：导出会真的去取 export，并把内容交给下载', async (
     await settle()
     view.rerender()
     await settle()
-    MR.fire(MR.byText(view.tree, '⬇ 导出成 JSON 文件')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⬇ 导出成 JSON 文件（全量备份）')[0], 'click')
     await settle()
     await new Promise((r) => setTimeout(r, 30))
 
@@ -567,7 +567,7 @@ test('备份：导出会真的去取 export，并把内容交给下载', async (
   }
 })
 
-test('备份：导入走确认框，合并后库里的条数真的变多', async () => {
+test('备份：导入先预览，冲突逐条选，默认跳过、选了改名才加一条', async () => {
   const { Panel, host, fetchStub, doc } = await boot()
   await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://mine.com', title: '我的' } })
   const view = render(Panel)
@@ -576,11 +576,15 @@ test('备份：导入走确认框，合并后库里的条数真的变多', async
   await settle()
   const before = (await host.call('state')).json.items.length
 
-  // 直接调按钮链：点「⇅ 备份」→「⬆ 导入并合并」，再用假 FileReader 喂一份备份
+  // 这份备份里有一条和库里 target 完全一样 —— 必须被判成冲突，
+  // 而不是默默又加一条一模一样的。
   const backup = {
     schemaVersion: 1,
     nodes: [],
-    items: [{ id: 'x1', type: 'url', target: 'https://frombackup.com', title: '备份里的' }],
+    items: [
+      { id: 'd1', type: 'url', target: 'https://mine.com', title: '我的（备份里的）' },
+      { id: 'd2', type: 'url', target: 'https://frombackup.com', title: '备份里的新的' },
+    ],
   }
   const realFileReader = globalThis.FileReader
   globalThis.FileReader = class {
@@ -598,7 +602,7 @@ test('备份：导入走确认框，合并后库里的条数真的变多', async
     await settle()
     view.rerender()
     await settle()
-    MR.fire(MR.byText(view.tree, '⬆ 导入并合并')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⬆ 导入…（逐条决定冲突）')[0], 'click')
     await settle()
 
     // 模拟用户选中一个 json 文件
@@ -607,27 +611,217 @@ test('备份：导入走确认框，合并后库里的条数真的变多', async
     input.files = [{ name: 'backup.json', size: 100 }]
     input.onchange()
     await settle()
+    await new Promise((r) => setTimeout(r, 30))
 
-    // importAll 会 createElement('input') 再 input.click()；测试里模拟 onchange
-    // —— harness 的 createElement 会记下 click，但不会自己派发 onchange，
-    //    所以这里直接断言：点了导入之后出现了确认框（说明文件读进来了）。
+    // 只预览，不能已经改了库
+    assert.equal((await host.call('state')).json.items.length, before, '预览阶段一条都不能落库')
+    const previews = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/preview')
+    assert.equal(previews.length, 1, '要先问后端算一遍计划')
+
     view.rerender()
     await settle()
-    const confirmBox = MR.byClass(view.tree, 'rnv-confirm')[0]
-    assert.ok(confirmBox, '导入要先问一句，别默默改数据')
-    assert.match(MR.textOf(confirmBox), /导入这份备份/)
+    const cards = MR.byClass(view.tree, 'rnv-impc')
+    assert.equal(cards.length, 1, '撞车的那一条要单独列出来让人决定')
+    assert.equal(cards[0].props['data-how'], 'skip', '默认必须是跳过，不能替用户做主')
+    assert.match(MR.textOf(cards[0]), /库里已经有了|库里已有/)
 
-    // 确认后应发 import，且 mode 是 merge（默认不替换）
-    const importsBefore = fetchStub.calls.filter((c) => c.url === 'resource-nav/import').length
-    MR.fire(MR.byText(confirmBox, '合并进来')[0], 'click')
+    // 什么都不改直接导入：库里只多那条不撞的
+    MR.fire(MR.byText(view.tree, '开始导入')[0], 'click')
     await settle()
     await new Promise((r) => setTimeout(r, 30))
-    const imports = fetchStub.calls.filter((c) => c.url === 'resource-nav/import')
-    assert.equal(imports.length, importsBefore + 1, '确认后要真的发 import')
-    assert.equal(imports[imports.length - 1].body.mode, 'merge', '默认是合并，不是替换')
+    const applies = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/apply')
+    assert.equal(applies.length, 1, '要点一下才真的导入')
+    assert.equal(applies[0].body.decisions.d1, undefined, '没动过的决策不要硬塞进去')
+    assert.equal((await host.call('state')).json.items.length, before + 1, '撞的那条被跳过，只多了新的那条')
+  } finally {
+    globalThis.FileReader = realFileReader
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
 
-    const after = (await host.call('state')).json.items.length
-    assert.equal(after, before + 1, '合并后库里要多一条')
+test('备份：导入时把冲突改成「改名新增」，就真的多出一条而不是覆盖', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://mine.com', title: '我的' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  const before = (await host.call('state')).json.items.length
+
+  const backup = {
+    schemaVersion: 1,
+    nodes: [],
+    items: [{ id: 'd1', type: 'url', target: 'https://mine.com', title: '我的' }],
+  }
+  const realFileReader = globalThis.FileReader
+  globalThis.FileReader = class {
+    readAsText() { this.result = JSON.stringify(backup); this.onload && this.onload() }
+  }
+  const inputs = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'input') inputs.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '⬆ 导入…（逐条决定冲突）')[0], 'click')
+    await settle()
+    const input = inputs[inputs.length - 1]
+    input.files = [{ name: 'backup.json', size: 100 }]
+    input.onchange()
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+    view.rerender()
+    await settle()
+
+    MR.fire(MR.byText(view.tree, '改名新增')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    const cards = MR.byClass(view.tree, 'rnv-impc')
+    assert.equal(cards[0].props['data-how'], 'rename', '点过之后要变成「改名新增」')
+
+    MR.fire(MR.byText(view.tree, '开始导入')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+    const applies = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/apply')
+    assert.equal(applies[0].body.decisions.d1, 'rename')
+    assert.equal((await host.call('state')).json.items.length, before + 1, '改名新增应该让库里多一条')
+  } finally {
+    globalThis.FileReader = realFileReader
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
+test('挑着导出：勾一个父分组会连带整棵子树，导出的分组树没被拍扁', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  // 甲 > 乙 > 丙 三层，再把一条资源放进最里层
+  const top = (await host.call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  const mid = (await host.call('node', { method: 'POST', body: { name: '乙', parentId: top } })).json.createdId
+  const deep = (await host.call('node', { method: 'POST', body: { name: '丙', parentId: mid } })).json.createdId
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://deep.com', title: '深的', nodeId: deep } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const anchors = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'a') anchors.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '🎯 挑着导出…（只导一部分）')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    // 没勾任何东西时不给导
+    assert.equal(MR.byText(view.tree, '先勾点东西').length, 1, '空选时要拦住，不能导出一个空文件')
+
+    // 勾最外层「甲」—— 它底下的乙、丙都得跟着走
+    const rows = MR.byClass(view.tree, 'rnv-gtrow')
+    // 行的文字是「▸甲0」这种：前面有展开箭头、后面有计数，所以用 contains 不用 startsWith
+    const jia = rows.find((r) => MR.textOf(r).indexOf('甲') >= 0)
+    assert.ok(jia, '分组树里要能看到「甲」，实际行：' + rows.map((r) => JSON.stringify(MR.textOf(r))).join(' / '))
+    MR.fire(jia, 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    MR.fire(MR.byText(view.tree, '导出选中')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/export/select')
+    assert.equal(calls.length, 1, '挑着导出要真的请求 export/select')
+    const sent = calls[0].body.nodeIds
+    assert.equal(sent.length, 3, '勾父分组要带整棵子树（3 个分组），实际 ' + sent.length)
+    assert.equal(anchors.length >= 1, true, '要生成一个 <a download>')
+    assert.equal(anchors[anchors.length - 1].__clicked, 1, '要真的点一下才会开始下载')
+  } finally {
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
+test('导入浏览器书签：书签里的文件夹变成分组，冲突同样进逐条决策', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  // 库里先放一条，和书签里某条同 target —— 这样能一并验证「书签也走同一套冲突决策」
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://mdn.dev', title: '早就在库里的' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const html = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<DL><p>',
+    '  <DT><H3>前端</H3>',
+    '  <DL><p>',
+    '    <DT><A HREF="https://mdn.dev">MDN</A>',
+    '    <DT><A HREF="https://caniuse.com">caniuse</A>',
+    '  </DL><p>',
+    '  <DT><A HREF="javascript:void(0)">打不开的</A>',
+    '</DL><p>',
+  ].join('\n')
+
+  const realFileReader = globalThis.FileReader
+  globalThis.FileReader = class {
+    readAsText() { this.result = html; this.onload && this.onload() }
+  }
+  const inputs = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'input') inputs.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '🔖 导入浏览器书签…')[0], 'click')
+    await settle()
+
+    const input = inputs[inputs.length - 1]
+    assert.ok(input, '书签导入要创建一个 file input')
+    assert.match(String(input.accept || ''), /html/, '书签要按 html 挑文件')
+    input.files = [{ name: 'bookmarks.html', size: 900 }]
+    input.onchange()
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/bookmarks')
+    assert.equal(calls.length, 1, '要真的把 html 发给 import/bookmarks')
+    assert.match(String(calls[0].body.html || ''), /NETSCAPE-Bookmark-file/, '发的是原文，不是解析后的')
+    assert.equal((await host.call('state')).json.items.length, 1, '预览阶段一条都不能落库')
+
+    // 解析出的文档要真的带着「前端」这个文件夹，而且冲突的 MDN 要进决策列表
+    const plan = calls[0].__plan
+    void plan
+    view.rerender()
+    await settle()
+    const cards = MR.byClass(view.tree, 'rnv-impc')
+    assert.equal(cards.length, 1, 'MDN 早就在库里，要列出来让人决定')
+    assert.match(MR.textOf(view.tree), /前端/, '书签里的文件夹要作为分组出现在预览里')
+    assert.match(MR.textOf(view.tree), /会新建 \/ 合并这些分组/, '得先让人看见会多出哪些目录')
+    assert.match(MR.textOf(view.tree), /＋ 前端/, '「前端」这个目录名要点出来')
+    assert.match(MR.textOf(view.tree), /跳过 1/, '默认是跳过那一条')
   } finally {
     globalThis.FileReader = realFileReader
     doc.createElement = realCreate
