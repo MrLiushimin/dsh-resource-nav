@@ -29,6 +29,7 @@
     "guard": "node scripts/guard-check.mjs",
     "cache": "node scripts/cache-check.mjs",
     "pick": "node scripts/pick-check.mjs",
+    "alive": "node scripts/alive-check.mjs",
     "seed": "node scripts/demo-seed.mjs",
     "shots": "node scripts/shots.mjs"
   },

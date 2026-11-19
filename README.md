@@ -186,6 +186,15 @@ execFile(plan.file, plan.args, { timeout: 15_000 }, cb)   // ← 这行会杀进
 
 300ms 后 resolve `{ok: true, detached: true}`，只代表「进程起来了」，不代表它退出了。
 
+这条 bug 有专门的回归脚本，因为它最容易被「顺手加个超时」改回去：
+
+```bash
+node scripts/alive-check.mjs
+```
+
+它会真的打开记事本，等 22 秒（旧的 `timeout` 是 15 秒，早就该杀了），
+再用 `tasklist` 确认那个 PID 还活着。挂了说明又有人给它加回去了。
+
 ### 备份与恢复：导出成一个 json，或者换台机器接着用
 
 顶栏「⇅ 备份」下拉里有三件事：
@@ -267,22 +276,23 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 2~3 秒：静态契约 + 197 个用例
+node scripts/dev.mjs          # 全绿 2~3 秒：静态契约 + 201 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
 node scripts/build-host.mjs   # src/**/*.js → dist/host.js（单文件后端产物）
 node scripts/cache-check.mjs  # 验「只改子模块、不重启 DSH 也能生效」（集合侧）
 node scripts/guard-check.mjs  # 子进程里真抛两种异步异常，验自保护拦得住
+node scripts/alive-check.mjs  # 真打开记事本等 22 秒，验「应用不会被插件收掉」（约 25 秒）
 node scripts/repeat-smoke.mjs smoke-ui.mjs 5   # 连跑冒烟抓随机失败
 node scripts/pick-check.mjs    # 真机验「手挑的程序/图标能直接复用」+ 对话框并发保护
 node scripts/verify.mjs       # 只跑静态契约（8 组，约 60ms）
 node scripts/test.mjs         # 只跑逻辑测试
 node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀 /resource-nav）
-node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（20 节，约 30 秒）
+node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（21 节，约 40 秒）
 node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 32 秒）
 node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空）
-node scripts/shots.mjs        # 重生成 README 用的四张预览图
+node scripts/shots.mjs        # 重生成 README 用的预览图
 ```
 
 改完 `src/host.js` 想在**集合里**看到效果，还得多两步（集合会缓存副本和模块）：
@@ -382,8 +392,15 @@ workbench-hub 那边有 13 个 `cdp-*.mjs`，要手搓 CDP 协议（`PUT /json/n
 
 | 脚本 | 宿主 | 验的东西 |
 | --- | --- | --- |
-| `smoke-ui.mjs` | 独立插件 | boot 里有本插件 → 点侧栏入口 → 面板挂载 → 建条目 → 刷新后还在 → 右键换程序 → 拖拽换位 → 从应用清单挑应用 → 四层嵌套 + 左栏条数含子分组 → 回车提交弹窗 → 左栏搜分组（折叠着也能搜到）→ 键盘（Esc 关菜单 / 上下键走）→ **图标能选能填** → **挑文件的按钮在** → **一级目录拖进二级后能拖回一级** → 清掉（**20 节**） |
+| `smoke-ui.mjs` | 独立插件 | boot 里有本插件 → 点侧栏入口 → 面板挂载 → 建条目 → 刷新后还在 → 右键换程序 → 拖拽换位 → 从应用清单挑应用 → 四层嵌套 + 左栏条数含子分组 → 回车提交弹窗 → 左栏搜分组（折叠着也能搜到）→ 键盘（Esc 关菜单 / 上下键走）→ **图标能选能填** → **挑文件的按钮在** → **一级目录拖进二级后能拖回一级** → **备份下拉三项齐、导出的 json 能解析** → 清掉（**21 节**） |
 | `smoke-ui-hub.mjs` | 工作台集合 | 后端前缀 200 → 进「工作台」→ 点卡片 → 面板挂载 → **数据落在集合隔离目录** → 建条目 → 换程序 → 拖拽 → 挑应用 → 四层嵌套（集合隔离路径再验一遍）→ 左栏搜分组 → 回车提交弹窗 → 键盘 → **集合里也能拖回最外层** → 清掉（**16 节**） |
+
+另外两个脚本不打界面，但会真的碰系统：
+
+| 脚本 | 验的东西 |
+| --- | --- |
+| `pick-check.mjs` | 手挑过的程序/图标进了 `settings.learned`，下次 `opener-candidates` 里排第一；并发请求选择框时第二个回 409 |
+| `alive-check.mjs` | 真开一个记事本，等 22 秒（旧的 `timeout` 是 15 秒），确认它没被插件收掉 |
 
 `smoke-ui-hub.mjs` 里有一条断言值得单独说：
 它断言统计条里的数据文件路径必须包含 `workbench-hub` 和 `plugin-home`，
