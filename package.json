@@ -39,7 +39,8 @@
     "pick": "node scripts/pick-check.mjs",
     "alive": "node scripts/alive-check.mjs",
     "seed": "node scripts/demo-seed.mjs",
-    "shots": "node scripts/shots.mjs"
+    "shots": "node scripts/shots.mjs",
+    "pack": "npm pack --dry-run"
   },
   "dsh": {
     "bundle": {
