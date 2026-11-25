@@ -27,11 +27,11 @@ const HUB_API = '/workbench-hub/plugin/dsh-resource-nav/resource-nav'
 /**
  * 集合里这条工作台「显示成什么名字」不能靠猜。
  *
- * resolveDisplayName 的四级回退：用户改名 → package.json 的 displayName →
- * 市场目录 → 从描述里捞一个。我们一开始只写了 description，于是它被捞成
- * 「资源导航面板」，而脚本按 'dsh-resource-nav' 精确匹配卡片 → 永远点不到。
- * 现在按 id 查（id 是稳定的），名字跟着集合说什么走 —— 用户以后自己改名
- * 也不会让冒烟假红。
+ * resolveDisplayName 的回退链：用户改名 → 插件左栏 label → package.json 的
+ * displayName → locale 的 meta.title → 市场目录 → 从描述里捞一个。
+ * 我们一开始只写了 description，于是它被捞成「资源导航面板」，而脚本按
+ * 'dsh-resource-nav' 精确匹配卡片 → 永远点不到。现在按 id 查（id 是稳定的），
+ * 名字跟着集合说什么走 —— 用户以后自己改名也不会让冒烟假红。
  */
 async function resolveItemLabel(conn) {
   try {

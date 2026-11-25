@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Resource navigation",
+    "description": "One sidebar entry that collects URLs, files, folders, apps, text snippets and commands into one infinitely nestable group tree. Tag, search, pin and drag to reorder, and give any item its own \"open with this app\" choice. Data is a single JSON file you can export and import.",
+    "detail": "docs/DETAIL.md"
+  }
+}

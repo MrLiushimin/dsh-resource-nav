@@ -43,6 +43,17 @@ console.log('\n[2] exports 里的每个入口都能解析到真文件')
 for (const [key, rel] of Object.entries(pkg.exports || {})) {
   const target = typeof rel === 'string' ? rel : null
   if (!target) { bad(key + ' → 不是字符串，当前版本不支持条件导出'); continue }
+  // `./locale/*.json` 是 DSH 规范要求的通配导出（插件中心按 locale 名单去取），
+  // 它不是一条真实路径 —— 直接 existsSync 会恒假。按通配语义展开再查。
+  if (target.includes('*')) {
+    const dir = path.dirname(path.join(ROOT, target))
+    const ext = path.extname(target)
+    const hits = fs.existsSync(dir)
+      ? fs.readdirSync(dir).filter((f) => f.endsWith(ext) && !f.startsWith('_'))
+      : []
+    check(hits.length > 0, key + ' → ' + target + '（通配，命中 ' + hits.length + ' 个）')
+    continue
+  }
   const abs = path.join(ROOT, target)
   check(fs.existsSync(abs), key + ' → ' + target)
 }

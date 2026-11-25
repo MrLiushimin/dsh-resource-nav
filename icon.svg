@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Resource navigation">
+  <!-- 底板：一块资源看板 -->
+  <rect x="4" y="8" width="56" height="48" rx="7" fill="#1f5f8b"/>
+  <!-- 左侧分组树的三个层级缩进 -->
+  <rect x="12" y="17" width="18" height="5" rx="2.5" fill="#ffffff"/>
+  <rect x="17" y="27" width="13" height="4" rx="2" fill="#ffffff" fill-opacity=".75"/>
+  <rect x="17" y="35" width="9" height="4" rx="2" fill="#ffffff" fill-opacity=".55"/>
+  <!-- 右侧三类资源：网页、文件夹、应用 -->
+  <circle cx="46" cy="19" r="5" fill="#ffd166"/>
+  <path d="M40 34h12l2 9H38z" fill="#8fd9c0"/>
+  <rect x="41" y="45" width="10" height="5" rx="1.5" fill="#ffffff" fill-opacity=".8"/>
+</svg>

@@ -1,9 +1,9 @@
 {
   "name": "dsh-resource-nav",
-  "displayName": "资源导航",
   "version": "0.1.0",
   "private": true,
-  "description": "资源导航面板：把网址、文件、文件夹、应用快捷方式收进一棵可无限嵌套的分组树，一览式打开",
+  "license": "MIT",
+  "description": "Sidebar resource navigator for DeepSeek Harness: collect URLs, files, folders, apps, text snippets and commands into one infinitely nestable group tree, with tags, search, pinning, drag-to-sort and per-item open-with.",
   "type": "module",
   "main": "dist/host.js",
   "exports": {
@@ -11,12 +11,19 @@
     "./src/host.js": "./src/host.js",
     "./client": "./dist/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "src",
     "dist",
-    "cordis.patch.yml"
+    "locale",
+    "docs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
@@ -49,6 +56,14 @@
     }
   },
   "engines": {
-    "node": ">=20"
-  }
+    "node": ">=20",
+    "dsh": ">=0.2.1-rc.5 <0.3.0"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "workbench"
+  ],
+  "icon": "./icon.svg"
 }

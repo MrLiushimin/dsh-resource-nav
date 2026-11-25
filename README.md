@@ -595,12 +595,14 @@ workbench-hub 那边有 13 个 `cdp-*.mjs`，要手搓 CDP 协议（`PUT /json/n
   只是跳过 Playwright 的可见性前置检查。
 - 集合里的条目是 `<div class="wh-card" onClick>` 不是 `<button>`，
   而且要按 `.wh-card-t` 的文本精确匹配，否则会点到导航栏里同名的列表项。
-- **卡片名不是包名**。集合的 `resolveDisplayName` 有四段回退：用户改过的名字 →
-  `package.json` 的 `displayName` → 市场目录里的中文名 → 从描述里捞一个。
+- **卡片名不是包名**。集合的 `resolveDisplayName` 有一条回退链：用户改过的名字 →
+  插件自己注册左栏时写的 label → `package.json` 的 `displayName` → `locale/zh.json`
+  的 `meta.title` → 市场目录里的中文名 → 从描述里捞一个。
   一开始只写了 `description`，于是它被捞成「资源导航**面板**」，而脚本按
-  `dsh-resource-nav` 精确匹配卡片 → 永远点不到。现在 `package.json` 里显式写了
-  `"displayName": "资源导航"`，脚本也改成先查 `/workbench-hub/hub` 用 **id** 找到这条、
-  再拿它的 `name` 去点（用户以后自己改名也不会让冒烟假红）。
+  `dsh-resource-nav` 精确匹配卡片 → 永远点不到。现在名字写在 `locale/zh.json`
+  的 `meta.title` 里（DSH 插件中心也认这一份，见 `docs/DETAIL.md`），脚本也改成
+  先查 `/workbench-hub/hub` 用 **id** 找到这条、再拿它的 `name` 去点
+  （用户以后自己改名也不会让冒烟假红）。
 - **页面内外的 URL 前缀规则相反**。面板一挂载，集合客户端就给 `window.fetch` 打了补丁，
   会把 `resource-nav/state` 这类相对路径补成 `/workbench-hub/plugin/<id>/...`。
   所以在 `page.evaluate` 里必须用**相对前缀**；而页面外 `conn.request()` 直连 DSH，
@@ -695,6 +697,14 @@ DSH 内核的 `installFailLoud()` 对**任何**未捕获的 rejection / exceptio
 resource-nav/
 ├── package.json            # DSH 靠 dsh.bundle.patch / dsh.client / dsh.workbench 发现插件
 ├── cordis.patch.yml        # 插件插入点，name 必须等于包名
+├── icon.svg                # 插件中心列表用的图标（原创，明暗主题都可读）
+├── LICENSE                 # MIT
+├── locale/                 # 插件中心读 meta.title / meta.description / meta.detail
+│   ├── zh.json
+│   └── en.json
+├── docs/
+│   ├── DETAIL.md           # 插件详情页正文（做什么 / 怎么用 / 已知限制）
+│   └── preview.svg         # 详情页唯一一张 feature image，640×300
 ├── src/
 │   ├── host.js             # 只做路由 + 执行打开；业务规则都在 core/
 │   ├── core/
@@ -719,6 +729,12 @@ resource-nav/
                             # / guard-check / live-check / smoke-ui / smoke-ui-hub / smoke-import
                             # / repeat-smoke / pick-check / alive-check / demo-seed / shots
 ```
+
+`locale/`、`docs/`、`icon.svg`、`LICENSE` 这四样不是「可选的文档」，是 DSH 插件中心
+的硬要求：没有 locale 就没有标题和描述（列表里显示包名 + 空描述），没有 icon 就是
+通用图标，声明了 `meta.detail` 就必须在 `docs/DETAIL.md` 里恰好放一张 feature image。
+`node scripts/verify.mjs` 会逐条检查，`package.json` 的 `files` 也要带上它们 ——
+`link:` 安装时 `files` 不过滤，但打包发布时少一项就少一份。
 
 ---
 
