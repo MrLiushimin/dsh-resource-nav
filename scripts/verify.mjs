@@ -39,6 +39,16 @@ check(
 check(pkg.dsh && pkg.dsh.workbench && pkg.dsh.workbench.panelId === 'resource-nav', 'dsh.workbench.panelId = resource-nav（集合直接读这个当面板 key）')
 check(!!(pkg.engines && pkg.engines.node), '声明了 engines.node')
 
+// 官方校验器 §6.1 要求有一个语法/类型门禁脚本。同时验「声明了」和「指向的
+// 脚本真的存在」—— 只验前者的话，删掉 scripts/typecheck.mjs 之后这一条仍然绿，
+// 而 `npx dsh-plugin-standard` 会开始报 WARN。
+{
+  const tc = pkg.scripts && pkg.scripts.typecheck
+  check(!!tc, 'scripts.typecheck 已声明（官方校验器 §6.1）')
+  const tcFile = String(tc || '').split(/\s+/).filter((x) => x && x !== 'node')[0]
+  check(!tcFile || fs.existsSync(path.join(ROOT, tcFile)), 'typecheck 指向的脚本真实存在')
+}
+
 console.log('\n[2] exports 里的每个入口都能解析到真文件')
 for (const [key, rel] of Object.entries(pkg.exports || {})) {
   const target = typeof rel === 'string' ? rel : null

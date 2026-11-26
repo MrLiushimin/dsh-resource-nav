@@ -27,8 +27,9 @@
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "test": "node scripts/test.mjs",
     "build": "node scripts/build-client.mjs && node scripts/build-host.mjs",
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node scripts/test.mjs",
     "verify": "node scripts/verify.mjs",
     "live": "node scripts/live-check.mjs",
     "smoke": "node scripts/smoke-ui.mjs",
