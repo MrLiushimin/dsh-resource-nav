@@ -163,6 +163,66 @@ for (const fn of ['buildOpenPlan', 'buildRevealPlan', 'normalizeState', 'install
 // 它必须跑完还原。有一轮没收干净，产物里带着哨兵进了交付 —— 这种残留只有断言才拦得住。
 check(!hostText.includes('CACHE-PROBE'), hostText.includes('CACHE-PROBE') ? '产物里还留着 CACHE-PROBE 探针（cache-check.mjs 没还原）' : '产物里没有探针残留')
 
+console.log('\n[9] 产物里的具名导出与 dist 里的图（单测照不到的那一半）')
+// 为什么放在这里而不是只放 test/：test/ 里的断言跑 `node scripts/test.mjs`，
+// 而「发布前要检查什么」是 verify 的职责。两个入口都要有，因为交付时
+// 有人只跑 verify、有人只跑 test。这条曾经真坏过：内联时把
+// `export const name = ...` 的前缀剥掉又没补回来，产物只剩 `export default`，
+// 而语法检查、真机冒烟、800+ 条单测全部照绿 —— 少一个名字不影响运行。
+const entryPath = 'src/host.js' // readText 自己会拼 ROOT，别传绝对路径
+const wantExports = [...readText(entryPath).matchAll(/^export\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1])
+const haveExports = new Set()
+for (const m of hostText.matchAll(/^export\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)) haveExports.add(m[1])
+for (const b of hostText.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+  for (const s of b[1].split(',')) {
+    const n = s.trim().split(/\s+as\s+/).pop()
+    if (n) haveExports.add(n)
+  }
+}
+const missingExports = wantExports.filter((n) => !haveExports.has(n))
+check(
+  missingExports.length === 0,
+  missingExports.length
+    ? '产物少了具名导出：' + missingExports.join(', ') + '（Cordis 从 pkg.main 上读 name 这类约定）'
+    : '产物导出了 src/host.js 的全部具名导出（' + wantExports.join(', ') + '）',
+)
+
+// 校验器 2.1.7 的字面正则只看 `export const name = '…'` 这种形态。
+// 汇总导出（export { name }）语义等价但它匹配不到，会给一句误导人的 INFO
+// 「未找到 export const name（仅 client 或非标准形态时忽略）」。
+check(
+  /export\s+const\s+name\s*=\s*['"][^'"]+['"]/.test(hostText),
+  /export\s+const\s+name\s*=\s*['"][^'"]+['"]/.test(hostText)
+    ? 'name 是字面量形态（校验器 2.1.7 能看见）'
+    : 'name 不是字面量形态：汇总导出让校验器 2.1.7 看不见（只报 INFO，容易被当成 client 插件放过去）',
+)
+
+// dist 下的图会整包发出去（files 含 dist）。没人引用的图纯属白占体积 ——
+// 曾清理过 4 张一次性探测截图，合计 173 KB。
+// 只统计**交付物**里的引用：`_` 开头的一次性探针不算（之前踩过，探针脚本里
+// 提了一次文件名，就把「孤儿图」验成了「被引用」）。
+const pngs = fs.readdirSync(path.join(ROOT, 'dist')).filter((f) => f.endsWith('.png'))
+const refTexts = []
+const collectRef = (abs) => {
+  if (path.basename(abs).startsWith('_')) return
+  try { refTexts.push(fs.readFileSync(abs, 'utf8')) } catch { /* 读不到跳过 */ }
+}
+collectRef(path.join(ROOT, 'README.md'))
+collectRef(path.join(ROOT, 'package.json'))
+for (const dir of ['docs', 'src', 'scripts', 'test']) {
+  const abs = path.join(ROOT, dir)
+  if (!fs.existsSync(abs)) continue
+  for (const e of fs.readdirSync(abs, { withFileTypes: true, recursive: true })) {
+    if (e.isFile() && /\.(md|json|js|mjs|yml|html)$/.test(e.name)) collectRef(path.join(e.parentPath || e.path, e.name))
+  }
+}
+const refHay = refTexts.join('\n')
+const orphanPngs = pngs.filter((f) => refHay.indexOf(f) < 0)
+check(
+  orphanPngs.length === 0,
+  orphanPngs.length ? 'dist 里这些图全仓零引用（会白占发布包）：' + orphanPngs.join(', ') : 'dist 下 ' + pngs.length + ' 张图都有引用',
+)
+
 console.log('')
 if (failed) {
   console.log('✖ ' + failed + ' 项不通过\n')

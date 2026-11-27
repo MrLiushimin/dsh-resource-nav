@@ -56,6 +56,8 @@ const ORDER = [
 const problems = []
 
 // ── 1. 读、剥 import/export、收集内置依赖 ───────────────
+const ENTRY = 'host.js' // 入口模块：它的具名导出要原样出现在产物上
+const exportedNames = [] // 入口的具名导出名单，最后补 `export { … }`
 const chunks = []
 const builtins = new Map() // 模块名 -> { defs: Set, names: Set }
 
@@ -89,6 +91,31 @@ for (const rel of ORDER) {
     // export 前缀剥掉（`export default` 单独处理）
     if (/^export\s+default\s/.test(line)) {
       body.push(line.replace(/^export\s+default\s/, 'const __default__ = '))
+      continue
+    }
+    // 具名导出：入口的**原样保留**，中间模块的剥掉。
+    //
+    // 只对入口（src/host.js）保留 —— 产物就是这个入口模块本身，Cordis 从
+    // 它身上读 `name`（插件名）、`inject` 之类的具名约定。中间模块的具名
+    // 导出是内部符号，保留会把私有名字漏成公开 API，还可能和入口撞名。
+    //
+    // 为什么不采用「入口也剥掉，末尾统一 export { name, ROUTE, … }」：
+    // 那样产物在语义上完全正确（ESM 里两者等价），但官方校验器 2.1.7 是用
+    // 字面正则 `/export\s+const\s+name\s*=\s*['"]([^'"]+)['"]/` 去 `pkg.main`
+    // 里找的（见 dsh-plugin-standard@2.2.1 的 extractExportName）。用汇总
+    // 导出它一条都匹配不上，只给一句
+    //   INFO [2.1.7] 未找到 export const name（仅 client 或非标准形态时忽略）
+    // 那句「可能只是 client 形态」会把真问题盖住 —— 这个插件确实是 host 插件。
+    // 保留内联 `export const name = '…'` 既是最自然的写法，也让校验器看得见。
+    //
+    // 事故背景（这条曾经真的坏过）：早先的版本剥掉前缀之后**从头到尾没补回来**，
+    // dist/host.js 里只剩一条 `export default`，于是 `import { name }` 拿到
+    // undefined，而语法检查、真机冒烟、界面验证全都发现不了 —— 产物能跑、
+    // 功能正常，只是少了一个名字。现在第 5 节会拿清单去对产物。
+    const named = /^export\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/.exec(line.trim())
+    if (named && ENTRY === rel) {
+      exportedNames.push(named[1])
+      body.push(line) // 入口的 export 前缀保留，产物里就是字面量形态
       continue
     }
     body.push(line.replace(/^export\s+(?=(?:async\s+)?(?:const|let|var|function|class)\s)/, ''))
@@ -147,6 +174,12 @@ for (const c of chunks) {
 parts.push('export default __default__')
 parts.push('')
 
+// 具名导出不用在这里补：入口模块那几行 `export const name = …` 原样保留了
+// （见上面第 1 节的说明）。这里曾经写过一段 `export { name, ROUTE, … }`
+// 汇总导出 —— 语义等价，但校验器 2.1.7 的字面正则匹配不上；而且和保留前缀
+// 的写法并存会撞成 duplicate export。两件事都说明：别为了「好看」去改写
+// 用户能直接读懂的形态。
+
 const out = parts.join(nl)
 
 // ── 4. 语法自检 ─────────────────────────────────────────
@@ -167,6 +200,33 @@ try {
   try { fs.unlinkSync(tmpFile) } catch { /* 删不掉不影响交付 */ }
 }
 
+// ── 5. 具名导出自检 ─────────────────────────────────────
+//
+// 这条断言保证「保留入口 export 前缀」那段逻辑不会悄悄失效 —— 它验的是
+// 产物，不是脚本：把 src/host.js 里每一个具名导出都拿去问产物
+// 「你有没有导出它」，一个都不能少。
+//
+// 为什么值得单占一节：这条 bug 的形态是「产物完全能跑、功能也对，只是
+// 少了一个名字」，所以语法检查、真机冒烟、界面验证全都发现不了它。
+// 只有拿清单去对产物才看得见。
+//
+// 两种形态都认（内联声明 + 汇总导出）：产物现在用内联声明，但哪天有人
+// 改成汇总导出，这条检查不该跟着失灵 —— 判据要验「导出了没有」，不是
+// 「用了哪种写法」。
+const entrySrc = fs.readFileSync(path.join(SRC, ENTRY), 'utf8')
+const wantNames = [...entrySrc.matchAll(/^export\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1])
+const haveNames = new Set()
+for (const m of out.matchAll(/^export\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm)) haveNames.add(m[1])
+for (const block of out.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+  for (const s of block[1].split(',')) {
+    const n = s.trim().split(/\s+as\s+/).pop()
+    if (n) haveNames.add(n)
+  }
+}
+for (const n of wantNames) {
+  if (!haveNames.has(n)) problems.push(`产物少了具名导出 ${n}（src/${ENTRY} 有，dist/host.js 没有）`)
+}
+
 if (problems.length) {
   console.error('✖ 构建失败：')
   for (const p of problems) console.error('  · ' + p)
@@ -180,3 +240,4 @@ const kb = (s) => (Buffer.byteLength(s, 'utf8') / 1024).toFixed(1) + ' KB'
 const srcTotal = chunks.reduce((n, c) => n + c.code.length, 0)
 console.log('✔ dist/host.js  ' + kb(out) + '  （' + chunks.length + ' 个模块，源码合计 ' + (srcTotal / 1024).toFixed(1) + ' KB）')
 console.log('  内联顺序：' + ORDER.join(' → '))
+console.log('  导出：default + ' + [...haveNames].join(', '))

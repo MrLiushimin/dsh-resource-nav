@@ -2543,8 +2543,8 @@ function mountedGuardCount() {
  * 业务规则全在 src/core/ 的纯函数里，这样 `node --test` 几十毫秒就能验完。
  */
 
-const name = 'dsh-resource-nav'
-const ROUTE = '/resource-nav'
+export const name = 'dsh-resource-nav'
+export const ROUTE = '/resource-nav'
 
 /**
  * 本插件的根目录。自保护要拿它去比对崩溃堆栈里是不是自己的文件，
@@ -2590,7 +2590,7 @@ function readBody(req, limit = 4 * 1024 * 1024) {
 }
 
 /** 鉴权：独立装在 DSH 时 connection 会验 cookie；在集合里集合已经验过了 */
-function requestRejection(ctx, req) {
+export function requestRejection(ctx, req) {
   const connection = ctx.get('connection')
   if (typeof connection?.requestRejection !== 'function') return 403
   return connection.requestRejection({ headers: req.headers })
