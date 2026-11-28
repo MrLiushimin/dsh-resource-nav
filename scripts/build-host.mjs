@@ -46,6 +46,8 @@ const ORDER = [
   'core/ids.js',
   'core/transfer.js',
   'core/bookmarks.js',
+  // 必须排在 openers / picker / host.js 之前：它们三个都 import 它
+  'host/spawn-env.js',
   'host/openers.js',
   'host/picker.js',
   'host/store-file.js',

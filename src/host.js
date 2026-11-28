@@ -24,6 +24,7 @@ import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendant
 import { candidatesFor } from './host/openers.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
 import { installSelfGuard } from './host/self-guard.js'
+import { minimalChildEnv } from './host/spawn-env.js'
 import { createStore, dshHome } from './host/store-file.js'
 
 export const name = 'dsh-resource-nav'
@@ -103,7 +104,7 @@ export function requestRejection(ctx, req) {
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
-    const opts = { windowsHide: true, detached: true, stdio: 'ignore' }
+    const opts = { windowsHide: true, detached: true, stdio: 'ignore', env: minimalChildEnv() }
     try {
       const child = execFile(plan.file, plan.args, opts, (err) => {
         // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」

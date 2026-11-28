@@ -29,6 +29,10 @@
 
 import { execFile } from 'node:child_process'
 
+// 对话框子进程只需要「能起来、能找到自己的配置」，不需要 DSH 的任何凭据
+// （STANDARD §3.6.4）。execFile 不传 env 时会继承整个 process.env。
+import { minimalChildEnv } from './spawn-env.js'
+
 /** 对话框最多开着等多久。超时后 kill 掉子进程。 */
 const PICK_TIMEOUT_MS = 5 * 60 * 1000
 
@@ -212,7 +216,7 @@ export function pickPath({ platform = process.platform, kind = 'file', timeoutMs
         child = execFile(
           'osascript',
           ['-e', buildMacPickerScript(kind)],
-          { timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8' },
+          { timeout: timeoutMs, maxBuffer: 1024 * 1024, encoding: 'utf8', env: minimalChildEnv() },
           (err, stdout, stderr) => {
             const out = String(stdout || '').trim()
             if (out) { finish({ status: 'picked', path: out }); return }
@@ -251,7 +255,7 @@ export function pickPath({ platform = process.platform, kind = 'file', timeoutMs
       child = execFile(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', buildPickerScript(kind)],
-        { windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+        { windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024, env: minimalChildEnv() },
         (err, stdout, stderr) => {
           const code = err && typeof err.code === 'number' ? err.code : (err ? 1 : 0)
           const signal = err && err.signal ? err.signal : null

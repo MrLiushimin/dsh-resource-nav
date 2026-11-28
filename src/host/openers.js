@@ -15,6 +15,10 @@
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 
+// 问注册表 / 列 .app 目录只是读本机信息，不需要 DSH 的任何凭据
+// （STANDARD §3.6.4）。execFileSync 不传 env 时会继承整个 process.env。
+import { minimalChildEnv } from './spawn-env.js'
+
 /* ---------------- 纯解析 ---------------- */
 
 /**
@@ -268,6 +272,8 @@ function reg(args) {
       timeout: 2500,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
+      // 读注册表只要「能跑起来」，不需要 DSH 的任何凭据（STANDARD §3.6.4）。
+      env: minimalChildEnv(),
     })
   } catch {
     return ''
@@ -357,7 +363,7 @@ export function listMacApps() {
       for (const dir of ['/Applications', path.join(process.env.HOME || '', 'Applications')]) {
         let names = []
         try {
-          names = execFileSync('ls', ['-1', dir], { encoding: 'utf8', timeout: 2500 }).split(/\r?\n/)
+          names = execFileSync('ls', ['-1', dir], { encoding: 'utf8', timeout: 2500, env: minimalChildEnv() }).split(/\r?\n/)
         } catch {
           continue
         }
