@@ -42,7 +42,11 @@
     "alive": "node scripts/alive-check.mjs",
     "seed": "node scripts/demo-seed.mjs",
     "shots": "node scripts/shots.mjs",
-    "pack": "npm pack --dry-run"
+    "pack": "npm pack --dry-run",
+    "test:ci": "node scripts/test.mjs",
+    "ci:sync": "node scripts/ci-sync.mjs",
+    "ci:check": "node scripts/ci-sync.mjs --check",
+    "ci": "node scripts/ci.mjs"
   },
   "dsh": {
     "bundle": {
