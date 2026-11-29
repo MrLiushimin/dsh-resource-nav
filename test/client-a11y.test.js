@@ -140,6 +140,54 @@ test('Esc 的关闭顺序与层级一致', () => {
   )
 })
 
+// §3.6.2 打开器是代码执行面：选定那一刻必须先确认。
+//
+// 这一条必须**函数体级**：`saveAsOpener` 与 `browseOpener` 各自的函数体里
+// 都要出现确认调用，且「落库 / 设成当前 opener」那个动作必须挂在确认回调里。
+// 只看全文有没有 askConfirm 的话，一个入口漏了照样通过 —— 而漏的那个入口
+// 就是「换个路就绕过了」。
+test('§3.6.2 选定打开器必须先确认', () => {
+  const saveBody = fnBody(BARE, 'function saveAsOpener(item, cand, index, cands)')
+  assert.ok(saveBody.length > 0, '找得到 saveAsOpener() 的函数体')
+  assert.match(saveBody, /askConfirm\(\{/, '右键菜单选打开器时弹确认')
+  // 落库的那次 POST 必须在 onOk 之后 —— 否则确认框只是个摆设。
+  const iAsk = saveBody.indexOf('askConfirm({')
+  const iPost = saveBody.indexOf("req('item'")
+  assert.ok(iAsk > 0 && iPost > iAsk, 'POST item 在确认回调里，不是在确认之前')
+  assert.match(saveBody, /onOk:/, '确认框带 onOk 回调')
+  // 文案要说清后果，且把完整路径摆出来。
+  assert.match(saveBody, /以后都用/, '文案说明「以后都用它」')
+  assert.match(saveBody, /cand\.cmd/, '文案显示完整 cmd 路径')
+
+  const confirmBody = fnBody(BARE, 'function confirmOpener(cand, next)')
+  assert.ok(confirmBody.length > 0, '找得到 confirmOpener() 的函数体')
+  assert.match(confirmBody, /props\.onAskOpener/, '编辑器那条路把确认交给 Panel 弹')
+  assert.match(confirmBody, /if \(next\) next\(\)/, '确认后才执行下一步')
+
+  const browseBody = fnBody(BARE, 'function browseOpener()')
+  assert.ok(browseBody.length > 0, '找得到 browseOpener() 的函数体')
+  const iCall = browseBody.indexOf('confirmOpener(')
+  const iSet = browseBody.indexOf('setOpener(cand)')
+  assert.ok(iCall > 0 && iSet > iCall, 'setOpener 在 confirmOpener 的回调里，不是先设上再问')
+
+  // 反向：不许有「直接 setOpener 就完事」的另一条路。
+  // （chip 上「取消指定」是 setOpener(null)，把权限收回来不需要确认，所以排除。）
+  // 判据是「每一处都紧跟在 confirmOpener( 后面」，不是数个数 ——
+  // 数个数会在加一条合规入口时变红，也会在「把回调拍平」时保持绿。
+  const reSet = /setOpener\((?!null)/g
+  let hit = null
+  let count = 0
+  while ((hit = reSet.exec(BARE))) {
+    count += 1
+    const back = BARE.slice(Math.max(0, hit.index - 400), hit.index)
+    assert.ok(
+      back.includes('confirmOpener('),
+      '★ 第 ' + count + ' 处 setOpener 必须在 confirmOpener 的回调里（不是先设上再问）',
+    )
+  }
+  assert.ok(count >= 2, '两条入口都要覆盖（右键候选 / 编辑器挑程序），实际 ' + count + ' 处')
+})
+
 test('判据灵敏度自证', () => {
   // 拿一段「看起来有、其实不对」的源码喂给同样的判据，必须不命中。
   const fake = 'function req(p){ return fetch(API + p) }'
@@ -154,4 +202,15 @@ test('判据灵敏度自证', () => {
 
   const withString = stripComments("var s = 'aria-modal'")
   assert.match(withString, /aria-modal/, '★ 但字符串里的 aria-modal 会保留（它是代码不是注释）')
+
+  // §3.6.2 的判据也得证明会红：给一段「先设上再问」的实现，判据必须抓到。
+  const before = 'function browseOpener(){ setOpener(cand); confirmOpener(cand, function(){}) }'
+  const hitBefore = before.indexOf('setOpener(cand)')
+  const backBefore = before.slice(Math.max(0, hitBefore - 400), hitBefore)
+  assert.ok(!backBefore.includes('confirmOpener('), '★ 先 setOpener 再问的写法抓得住')
+
+  const inside = 'function browseOpener(){ confirmOpener(cand, function(){ setOpener(cand) }) }'
+  const hitInside = inside.indexOf('setOpener(cand)')
+  const backInside = inside.slice(Math.max(0, hitInside - 400), hitInside)
+  assert.ok(backInside.includes('confirmOpener('), '★ 写在回调里的写法判得对')
 })

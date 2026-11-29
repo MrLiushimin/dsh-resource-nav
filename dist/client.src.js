@@ -998,6 +998,28 @@ window.__ModuleLoader__.load({
       var iconUse = useState(init.icon || '')
       var icon = iconUse[0]
       var setIcon = iconUse[1]
+      // 编辑器里也有「选一个程序来打开」这条路（候选 chip / 🔧 挑打开程序）。
+      // 它和右键菜单里那条是**同一个后果**：落库之后每次「打开」都用这个 exe
+      // 以用户权限启动。所以两边都得先确认，不能只堵一边 ——
+      // 只堵右键菜单等于「换个入口就绕过了」。
+      //
+      // 确认框不在这里自己画，而是通过 props.onAskOpener 交回 Panel 去弹：
+      // Panel 的 confirmBox 渲染在**编辑器之后**，遮罩天然压在对话框上面；
+      // 在这里再套一层 .rnv-mask 会落在 .rnv-dialog 的滚动容器里，
+      // 位置和层叠都要另写一套。
+      function confirmOpener(cand, next) {
+        if (typeof props.onAskOpener !== 'function') { if (next) next(); return }
+        props.onAskOpener({
+          title: '以后都用「' + cand.label + '」打开这类资源？',
+          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
+            '程序：' + String(cand.cmd || '(没有路径)') +
+            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
+            '\n选错了可以右键「改回系统默认程序」。',
+          okText: '就用它',
+          danger: true,
+          onOk: function () { if (next) next() },
+        })
+      }
       // 归到哪个分组。新建时用调用点给的 nodeId（在哪一组点「＋ 添加」就进哪一组），
       // 编辑时用条目自己的 nodeId。
       //
@@ -1095,9 +1117,14 @@ window.__ModuleLoader__.load({
             if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
             var label = r.path.split(/[\\/]/).pop().replace(/\.exe$/i, '')
             var cand = { label: label, cmd: r.path, args: [] }
-            setOpener(cand)
-            setCands({ loading: false, list: [cand].concat(candList.list.filter(function (x) { return x.cmd !== r.path })) })
-            req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: r.path, label: label } }).catch(function () {})
+            // 挑完先问一句再算数：这一下点下去之后，每次「打开」都会用它。
+            // 「先选上、保存时再问」也不行 —— 界面上此刻已经写着
+            // 「将用 X 打开」，那时候再问等于问得太晚。
+            confirmOpener(cand, function () {
+              setOpener(cand)
+              setCands({ loading: false, list: [cand].concat(candList.list.filter(function (x) { return x.cmd !== r.path })) })
+              req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: r.path, label: label } }).catch(function () {})
+            })
           })
           .catch(function (e) { setBrowseBusy(false); setErr(e.message) })
       }
@@ -1264,7 +1291,17 @@ window.__ModuleLoader__.load({
                 var on = opener && opener.cmd === c.cmd
                 return h(
                   'button',
-                  { key: c.cmd + i, className: 'rnv-chip', 'data-on': on ? '1' : '0', onClick: function () { setOpener(on ? null : c) } },
+                  {
+                    key: c.cmd + i,
+                    className: 'rnv-chip',
+                    'data-on': on ? '1' : '0',
+                    title: on ? '点一下取消指定' : '以后都用它打开（会先确认）',
+                    // 取消指定不需要确认（把权限收回来）；指定才需要。
+                    onClick: function () {
+                      if (on) { setOpener(null); return }
+                      confirmOpener(c, function () { setOpener(c) })
+                    },
+                  },
                   c.label,
                 )
               }),
@@ -1773,18 +1810,36 @@ window.__ModuleLoader__.load({
 
       // 选中某个候选程序：把它记成这个条目的「指定打开方式」并立刻打开。
       // 注意候选列表整体存下来（openers），只记 index——这样下次右键还能换回来。
+      //
+      // 为什么这里必须弹确认（STANDARD §3.6.2「特权操作要有显式确认」）：
+      // 这一下点下去之后，**以后每次「打开」都会用这个 exe 以你的权限启动**，
+      // 而用户此刻只是在候选菜单里顺手点了一个名字。打开器是纯粹的代码执
+      // 行面（host 侧 `openplan.js` 直接 spawn `opener.cmd`），选错了没有任何
+      // 兜底，也不会有第二次机会察觉到。所以把完整的 cmd 路径摆出来、把
+      // 「以后都用它」说明白，让确认动作和后果一一对应。
       function saveAsOpener(item, cand, index, cands) {
         var list = (cands && cands.length ? cands : [cand]).map(function (c) {
           return { label: c.label, cmd: c.cmd, args: c.args || [] }
         })
-        req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
-          .then(function (next) {
-            applyState(next)
-            setMenu(null)
-            flash('以后用 ' + cand.label + ' 打开')
-            openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
-          })
-          .catch(function (e) { flash(e.message) })
+        askConfirm({
+          title: '以后都用「' + cand.label + '」打开这类资源？',
+          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
+            '程序：' + String(cand.cmd || '(没有路径)') +
+            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
+            '\n选错了可以右键「改回系统默认程序」。',
+          okText: '就用它',
+          danger: true,
+          onOk: function () {
+            req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
+              .then(function (next) {
+                applyState(next)
+                setMenu(null)
+                flash('以后用 ' + cand.label + ' 打开')
+                openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
+              })
+              .catch(function (e) { flash(e.message) })
+          },
+        })
       }
 
       // 恢复成系统默认程序打开
@@ -2742,6 +2797,10 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setEditor(null) },
               onSaved: function (next) { applyState(next); setEditor(null); flash('已保存') },
+              // 编辑器里的「选打开程序」把确认交回来弹：Panel 的 confirmBox
+              // 渲染在编辑器之后，遮罩天然压在对话框上面（编辑器自己再套一层
+              // .rnv-mask 会落进 .rnv-dialog 的滚动容器，位置和层叠都得另写）。
+              onAskOpener: askConfirm,
               // 「去看看那条」：关掉编辑器，把视图跳到那条所在的分组并清掉筛选，
               // 否则它可能正被搜索词/标签筛掉，跳过去还是看不见。
               onShowDup: function (id) {

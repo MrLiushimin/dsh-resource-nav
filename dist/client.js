@@ -913,6 +913,20 @@ window.__ModuleLoader__.load({
       var icon = iconUse[0]
       var setIcon = iconUse[1]
 
+      function confirmOpener(cand, next) {
+        if (typeof props.onAskOpener !== 'function') { if (next) next(); return }
+        props.onAskOpener({
+          title: '以后都用「' + cand.label + '」打开这类资源？',
+          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
+            '程序：' + String(cand.cmd || '(没有路径)') +
+            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
+            '\n选错了可以右键「改回系统默认程序」。',
+          okText: '就用它',
+          danger: true,
+          onOk: function () { if (next) next() },
+        })
+      }
+
       var groupUse = useState(isNew ? (props.nodeId == null ? 'ROOT' : String(props.nodeId)) : (init.nodeId == null ? 'ROOT' : String(init.nodeId)))
       var groupKey = groupUse[0]
       var setGroupKey = groupUse[1]
@@ -991,9 +1005,12 @@ window.__ModuleLoader__.load({
             if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
             var label = r.path.split(/[\\/]/).pop().replace(/\.exe$/i, '')
             var cand = { label: label, cmd: r.path, args: [] }
-            setOpener(cand)
-            setCands({ loading: false, list: [cand].concat(candList.list.filter(function (x) { return x.cmd !== r.path })) })
-            req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: r.path, label: label } }).catch(function () {})
+
+            confirmOpener(cand, function () {
+              setOpener(cand)
+              setCands({ loading: false, list: [cand].concat(candList.list.filter(function (x) { return x.cmd !== r.path })) })
+              req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: r.path, label: label } }).catch(function () {})
+            })
           })
           .catch(function (e) { setBrowseBusy(false); setErr(e.message) })
       }
@@ -1147,7 +1164,17 @@ window.__ModuleLoader__.load({
                 var on = opener && opener.cmd === c.cmd
                 return h(
                   'button',
-                  { key: c.cmd + i, className: 'rnv-chip', 'data-on': on ? '1' : '0', onClick: function () { setOpener(on ? null : c) } },
+                  {
+                    key: c.cmd + i,
+                    className: 'rnv-chip',
+                    'data-on': on ? '1' : '0',
+                    title: on ? '点一下取消指定' : '以后都用它打开（会先确认）',
+
+                    onClick: function () {
+                      if (on) { setOpener(null); return }
+                      confirmOpener(c, function () { setOpener(c) })
+                    },
+                  },
                   c.label,
                 )
               }),
@@ -1594,14 +1621,25 @@ window.__ModuleLoader__.load({
         var list = (cands && cands.length ? cands : [cand]).map(function (c) {
           return { label: c.label, cmd: c.cmd, args: c.args || [] }
         })
-        req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
-          .then(function (next) {
-            applyState(next)
-            setMenu(null)
-            flash('以后用 ' + cand.label + ' 打开')
-            openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
-          })
-          .catch(function (e) { flash(e.message) })
+        askConfirm({
+          title: '以后都用「' + cand.label + '」打开这类资源？',
+          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
+            '程序：' + String(cand.cmd || '(没有路径)') +
+            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
+            '\n选错了可以右键「改回系统默认程序」。',
+          okText: '就用它',
+          danger: true,
+          onOk: function () {
+            req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
+              .then(function (next) {
+                applyState(next)
+                setMenu(null)
+                flash('以后用 ' + cand.label + ' 打开')
+                openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
+              })
+              .catch(function (e) { flash(e.message) })
+          },
+        })
       }
 
       function useSystemDefault(item) {
@@ -2437,6 +2475,8 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setEditor(null) },
               onSaved: function (next) { applyState(next); setEditor(null); flash('已保存') },
+
+              onAskOpener: askConfirm,
 
               onShowDup: function (id) {
                 var target = (s.items || []).filter(function (it) { return it.id === id })[0]
