@@ -45,6 +45,8 @@ window.__ModuleLoader__.load({
       opt = opt || {}
       var init = { method: opt.method || 'GET', headers: { 'content-type': 'application/json' } }
       if (opt.body !== undefined) init.body = JSON.stringify(opt.body)
+
+      if (init.cache === undefined) init.cache = 'no-store'
       return fetch(API + path, init).then(function (r) {
         return r.text().then(function (text) {
           var json = null
@@ -58,6 +60,10 @@ window.__ModuleLoader__.load({
           return json
         })
       })
+    }
+
+    function rawFetch(path) {
+      return fetch(API + path, { cache: 'no-store' })
     }
 
     
@@ -741,6 +747,22 @@ window.__ModuleLoader__.load({
     }
 
     function Dialog(props) {
+
+      var boxRef = useRef(null)
+      var prevRef = useRef(null)
+
+      useEffect(function () {
+        prevRef.current = document.activeElement
+        var box = boxRef.current
+        var first = box && box.querySelector('input, textarea, select, button, [tabindex]')
+        if (first && typeof first.focus === 'function') first.focus()
+        return function () {
+          var back = prevRef.current
+          prevRef.current = null
+          if (back && back.isConnected && typeof back.focus === 'function') back.focus()
+        }
+      }, [])
+
       return h(
         'div',
         {
@@ -750,6 +772,11 @@ window.__ModuleLoader__.load({
           },
 
           onKeyDown: function (e) {
+            if (e.key === 'Escape' && props.onCancel) {
+              e.preventDefault()
+              props.onCancel()
+              return
+            }
             if (e.key !== 'Enter') return
             var tag = e.target && e.target.tagName
             if (tag === 'TEXTAREA') return
@@ -760,7 +787,17 @@ window.__ModuleLoader__.load({
             }
           },
         },
-        h('div', { className: 'rnv-dialog' }, props.children),
+        h(
+          'div',
+          {
+            className: 'rnv-dialog',
+            ref: boxRef,
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': props.label || '对话框',
+          },
+          props.children,
+        ),
       )
     }
 
@@ -907,7 +944,7 @@ window.__ModuleLoader__.load({
 
       function loadApps() {
         setApps({ loading: true, list: [] })
-        fetch(API + 'opener-candidates?type=app&target=')
+        rawFetch('opener-candidates?type=app&target=')
           .then(function (r) { return r.json() })
           .then(function (j) { setApps({ loading: false, list: (j && j.candidates) || [] }) })
           .catch(function () { setApps({ loading: false, list: [] }) })
@@ -968,7 +1005,7 @@ window.__ModuleLoader__.load({
       function loadCands() {
         if (form.type === 'text' || form.type === 'cmd') { setCands({ loading: false, list: [] }); return }
         setCands({ loading: true, list: [] })
-        fetch(API + 'opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
+        rawFetch('opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
           .then(function (r) { return r.json() })
           .then(function (j) { setCands({ loading: false, list: (j && j.candidates) || [] }) })
           .catch(function () { setCands({ loading: false, list: [] }) })
@@ -1393,7 +1430,7 @@ window.__ModuleLoader__.load({
           return
         }
         setMenu({ x: x, y: y, kind: 'item', item: item, loading: true, cands: item.openers || [], showCands: false })
-        fetch(API + 'opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target))
+        rawFetch('opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target))
           .then(function (r) { return r.json() })
           .then(function (j) {
             setMenu(function (m) {
@@ -1435,7 +1472,7 @@ window.__ModuleLoader__.load({
 
       function exportAll() {
 
-        fetch(API + 'export')
+        rawFetch('export')
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
           .then(function (text) {
             downloadText('resource-nav-' + Date.now() + '.json', text)
@@ -1871,6 +1908,9 @@ window.__ModuleLoader__.load({
 
           if (key === 'Escape') {
             if (confirmBox) { setConfirmBox(null); e.stopPropagation?.(); return }
+
+            if (exportPick) { setExportPick(false); e.stopPropagation?.(); return }
+            if (importFlow) { setImportFlow(null); e.stopPropagation?.(); return }
             if (menu) { setMenu(null); e.stopPropagation?.(); return }
             if (nodeEd) { setNodeEd(null); return }
             if (editor) { setEditor(null); return }
@@ -1894,7 +1934,7 @@ window.__ModuleLoader__.load({
         }
         document.addEventListener('keydown', onKey)
         return function () { document.removeEventListener('keydown', onKey) }
-      }, [menu, editor, nodeEd, confirmBox])
+      }, [menu, editor, nodeEd, confirmBox, exportPick, importFlow])
 
       if (err0[0]) {
         return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, '加载失败：' + err0[0]))

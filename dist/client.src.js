@@ -65,6 +65,11 @@ window.__ModuleLoader__.load({
       opt = opt || {}
       var init = { method: opt.method || 'GET', headers: { 'content-type': 'application/json' } }
       if (opt.body !== undefined) init.body = JSON.stringify(opt.body)
+      // 资源库接口全是「当前状态」（树、设置、探活、候选清单）。
+      // 没有 Cache-Control 也没有 ETag 时浏览器对 GET 有启发式缓存自由裁量权，
+      // 表现是「改了设置再点一次没反应、刷新页面才生效」。服务端那边也带
+      // no-store，但客户端显式声明才能挡住中间层与 BFCache 的差异。
+      if (init.cache === undefined) init.cache = 'no-store'
       return fetch(API + path, init).then(function (r) {
         return r.text().then(function (text) {
           var json = null
@@ -78,6 +83,13 @@ window.__ModuleLoader__.load({
           return json
         })
       })
+    }
+
+    // 不走 req() 的裸请求也必须带 no-store。
+    // 这几处拿的是「候选清单 / 全量导出」，同样是当前状态；漏掉它们时
+    // 浏览器会对 GET 走启发式缓存，表现为「刚装的程序在候选里看不到」。
+    function rawFetch(path) {
+      return fetch(API + path, { cache: 'no-store' })
     }
 
     /* ---------------- 样式 ---------------- */
@@ -802,6 +814,27 @@ window.__ModuleLoader__.load({
     }
 
     function Dialog(props) {
+      // 这里是**真模态**：整块遮罩盖住面板，背后点不动。所以声明
+      // role=dialog + aria-modal 是诚实的（workbench-hub 那个卸载确认区
+      // 是行内展开、背后仍可用，那边就不该写 aria-modal）。
+      var boxRef = useRef(null)
+      var prevRef = useRef(null)
+
+      // 焦点进出：打开时把焦点搬进对话框（键盘用户不用先 Tab 一圈），
+      // 关掉时还给打开它的那个元素。只还 `isConnected` 的 —— 对话框常常
+      // 是由一次会重绘的操作打开的，原按钮可能已经不在了。
+      useEffect(function () {
+        prevRef.current = document.activeElement
+        var box = boxRef.current
+        var first = box && box.querySelector('input, textarea, select, button, [tabindex]')
+        if (first && typeof first.focus === 'function') first.focus()
+        return function () {
+          var back = prevRef.current
+          prevRef.current = null
+          if (back && back.isConnected && typeof back.focus === 'function') back.focus()
+        }
+      }, [])
+
       return h(
         'div',
         {
@@ -812,6 +845,11 @@ window.__ModuleLoader__.load({
           // Enter 提交、Esc 取消。多行输入框里的 Enter 是换行，不能抢 ——
           // 备注是 textarea，抢了就没法写第二行。
           onKeyDown: function (e) {
+            if (e.key === 'Escape' && props.onCancel) {
+              e.preventDefault()
+              props.onCancel()
+              return
+            }
             if (e.key !== 'Enter') return
             var tag = e.target && e.target.tagName
             if (tag === 'TEXTAREA') return
@@ -822,7 +860,17 @@ window.__ModuleLoader__.load({
             }
           },
         },
-        h('div', { className: 'rnv-dialog' }, props.children),
+        h(
+          'div',
+          {
+            className: 'rnv-dialog',
+            ref: boxRef,
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': props.label || '对话框',
+          },
+          props.children,
+        ),
       )
     }
 
@@ -992,7 +1040,7 @@ window.__ModuleLoader__.load({
       // 这里直接给一份可点的清单，点一下把路径和名字填进来。
       function loadApps() {
         setApps({ loading: true, list: [] })
-        fetch(API + 'opener-candidates?type=app&target=')
+        rawFetch('opener-candidates?type=app&target=')
           .then(function (r) { return r.json() })
           .then(function (j) { setApps({ loading: false, list: (j && j.candidates) || [] }) })
           .catch(function () { setApps({ loading: false, list: [] }) })
@@ -1061,7 +1109,7 @@ window.__ModuleLoader__.load({
       function loadCands() {
         if (form.type === 'text' || form.type === 'cmd') { setCands({ loading: false, list: [] }); return }
         setCands({ loading: true, list: [] })
-        fetch(API + 'opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
+        rawFetch('opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
           .then(function (r) { return r.json() })
           .then(function (j) { setCands({ loading: false, list: (j && j.candidates) || [] }) })
           .catch(function () { setCands({ loading: false, list: [] }) })
@@ -1547,7 +1595,7 @@ window.__ModuleLoader__.load({
           return
         }
         setMenu({ x: x, y: y, kind: 'item', item: item, loading: true, cands: item.openers || [], showCands: false })
-        fetch(API + 'opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target))
+        rawFetch('opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target))
           .then(function (r) { return r.json() })
           .then(function (j) {
             setMenu(function (m) {
@@ -1598,7 +1646,7 @@ window.__ModuleLoader__.load({
       function exportAll() {
         // 用 fetch 拿原文再落成文件，而不是直接开一个 <a download> 指到接口：
         // 集合里接口前缀经过代理，直接导航过去会丢掉鉴权头。
-        fetch(API + 'export')
+        rawFetch('export')
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
           .then(function (text) {
             downloadText('resource-nav-' + Date.now() + '.json', text)
@@ -2126,6 +2174,11 @@ window.__ModuleLoader__.load({
           // 顺序错了会出现「按 Esc 关掉了下面的编辑器、确认框还在」这种怪事。
           if (key === 'Escape') {
             if (confirmBox) { setConfirmBox(null); e.stopPropagation?.(); return }
+            // 两个数据搬迁对话框压在最上层（遮罩盖住菜单和编辑器），
+            // 所以它们比 menu 更该先关 —— 否则按 Esc 关掉了后面的菜单，
+            // 前面这个还在，看起来像「Esc 没反应」。
+            if (exportPick) { setExportPick(false); e.stopPropagation?.(); return }
+            if (importFlow) { setImportFlow(null); e.stopPropagation?.(); return }
             if (menu) { setMenu(null); e.stopPropagation?.(); return }
             if (nodeEd) { setNodeEd(null); return }
             if (editor) { setEditor(null); return }
@@ -2150,7 +2203,7 @@ window.__ModuleLoader__.load({
         }
         document.addEventListener('keydown', onKey)
         return function () { document.removeEventListener('keydown', onKey) }
-      }, [menu, editor, nodeEd, confirmBox])
+      }, [menu, editor, nodeEd, confirmBox, exportPick, importFlow])
 
       if (err0[0]) {
         return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, '加载失败：' + err0[0]))
