@@ -22,6 +22,7 @@ import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { candidatesFor } from './host/openers.js'
+import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
 import { installSelfGuard } from './host/self-guard.js'
 import { minimalChildEnv } from './host/spawn-env.js'
@@ -64,13 +65,39 @@ function readBody(req, limit = 4 * 1024 * 1024) {
       const raw = Buffer.concat(chunks).toString('utf8')
       if (!raw.trim()) return resolve({})
       try {
-        resolve(JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw))
+        const parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw)
+        // 审计要在「路由不知道 body 长什么样」的地方也能写，所以在这里留一份。
+        // 用 WeakMap 而不是改函数签名：handler 里有十几处 `readBody(req)`，
+        // 挨个加参数既吵又容易漏，漏一个就少一条审计。
+        try { BODY_SEEN.set(req, parsed) } catch { /* req 不是对象也就算了 */ }
+        resolve(parsed)
       } catch {
         reject(new Error('请求体不是合法 JSON'))
       }
     })
     req.on('error', reject)
   })
+}
+
+/** readBody 看过的请求体（只为了审计留痕，不参与业务） */
+const BODY_SEEN = new WeakMap()
+
+/**
+ * 把 `req.url` 归一化成「去掉前缀之后的路由名」。
+ *
+ * 两种宿主给进来的 req.url 形状不一样：
+ *   · 独立装在 DSH：/resource-nav/state   （带完整前缀）
+ *   · 集合里跑：   /resource-nav/state  也一样 —— 集合会把 req.url 改写成
+ *     「插件注册的路由前缀 + 剩余路径」再调 handler（见 workbench-hub 的
+ *     src/hub/service.js handleByOwnHost）。
+ * 所以统一在两边都剥一次自己的前缀，剩下的当路由名。少剥这一层，集合里
+ * 所有接口都会 404（错误信息是「没有这个接口：resource-nav/state」）。
+ */
+function routeNameOf(url) {
+  return url.pathname
+    .replace(/^\/+/, '')
+    .replace(new RegExp('^' + ROUTE.replace(/^\/+/, '') + '/?'), '')
+    .replace(/\/+$/, '')
 }
 
 /** 鉴权：独立装在 DSH 时 connection 会验 cookie；在集合里集合已经验过了 */
@@ -132,6 +159,9 @@ export default {
     // 数据目录只算一次（apply 期间 DSH_HOME 才是对的，见 store-file.js 顶部注释）
     const dir = path.join(dshHome(), 'resource-nav')
     const store = createStore({ dir, normalizeState, emptyState })
+    // 审计文件与 state.json 同目录，但**不是同一份文件** —— state 每次保存
+    // 都整份重写，混进去会把审计冲掉（见 audit-log.js 顶部）。
+    const audit = createAuditLog({ file: path.join(dir, 'audit.jsonl') })
     const platform = process.platform
     // 系统对话框的同步锁：一个面板连点两次会弹两个窗口，第二个藏在第一个后面。
     let picking = false
@@ -153,24 +183,34 @@ export default {
       if (rejection) return sendJson(res, rejection, { error: '未授权' })
 
       const url = new URL(req.url, 'http://placeholder')
-      /**
-       * 把请求路径归一化成「去掉前缀之后的路由名」。
-       *
-       * 两种宿主给进来的 req.url 形状不一样：
-       *   · 独立装在 DSH：/resource-nav/state   （带完整前缀）
-       *   · 集合里跑：   /resource-nav/state  也一样——集合会把
-       *     req.url 改写成「插件注册的路由前缀 + 剩余路径」再调 handler
-       *     （see workbench-hub/src/hub/service.js handleByOwnHost）。
-       * 所以统一在两边都剥一次自己的前缀，剩下的当路由名。
-       * 少剥这一层，集合里所有接口都会 404（错误信息会是
-       * 「没有这个接口：resource-nav/state」）。
-       */
-      const route = url.pathname
-        .replace(/^\/+/, '')
-        .replace(new RegExp('^' + ROUTE.replace(/^\/+/, '') + '/?'), '')
-        .replace(/\/+$/, '')
+      const route = routeNameOf(url)
       const q = url.searchParams
       const method = (req.method || 'GET').toUpperCase()
+      const isPrivileged = PRIVILEGED.has(route) && method === 'POST'
+
+      // 特权动作留痕（STANDARD §3.7.1 的「audit」那一件）。
+      //
+      // 挂在 res 的 finish 事件上，而不是逐个分支 `audit.append(...)`：
+      // 分支有 20 个，一个个加迟早漏；而漏掉的那个恰好就是没人审计的那个。
+      // 监听器在响应已发出后触发，此时 statusCode 已定，能连「成功/失败」
+      // 一起记下来 —— 只记「有人调过」而不记结果，事后仍然答不了
+      // 「那次导入到底成没成」。
+      if (isPrivileged) {
+        try {
+          res.on('finish', () => {
+            try {
+              audit.append({
+                action: route,
+                via: 'http',
+                method,
+                code: res.statusCode,
+                actor: actorOf(req),
+                target: summarizeTarget(BODY_SEEN.get(req)),
+              })
+            } catch { /* 审计失败不能把业务弄挂，append 内部已经 warn 过 */ }
+          })
+        } catch { /* 拿不到 res.on 就放弃留痕，不影响请求本身 */ }
+      }
 
       try {
         if (method === 'GET' && (route === '' || route === 'state')) {
@@ -764,6 +804,15 @@ export default {
             node: process.version,
             arch: os.arch(),
           })
+        }
+
+        if (method === 'GET' && route === 'audit') {
+          // 只读，且只回最近的若干条。审计文件本身不暴露给前端下载 ——
+          // 它记的是「谁在什么时候拉起过什么程序」，属于本机痕迹，
+          // 界面上只用来回答「刚才那次导入成没成」。
+          const limit = Number(q.get('limit'))
+          const out = audit.read(Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 50)
+          return sendJson(res, 200, { entries: out.entries, stats: out.stats })
         }
 
         return sendJson(res, 404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })

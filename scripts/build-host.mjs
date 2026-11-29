@@ -51,6 +51,8 @@ const ORDER = [
   'host/openers.js',
   'host/picker.js',
   'host/store-file.js',
+  // 依赖 store-file 的 writeTextAtomic（轮转要整份原子重写），必须排在它后面
+  'host/audit-log.js',
   'host/self-guard.js',
   'host.js', // 入口放最后：它用到上面所有符号
 ]

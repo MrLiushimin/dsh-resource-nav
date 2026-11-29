@@ -38,6 +38,23 @@ export function makeRes() {
     headers: {},
     body: '',
     finished: false,
+    // `on` / `emit` 是审计需要的：handler 挂的是 `res.on('finish', …)`，
+    // 真正的 http.ServerResponse 是 EventEmitter。少了这两个方法，审计
+    // 在测试里**一条都不会写**，而那些用例看起来仍然全绿。
+    on(event, fn) {
+      const key = String(event)
+      this._listeners[key] = this._listeners[key] || []
+      this._listeners[key].push(fn)
+      return this
+    },
+    emit(event) {
+      const key = String(event)
+      for (const fn of this._listeners[key] || []) {
+        try { fn() } catch { /* 监听器自己的错不该改变响应结果 */ }
+      }
+      return true
+    },
+    _listeners: {},
     setHeader(k, v) {
       this.headers[String(k).toLowerCase()] = v
     },
@@ -47,6 +64,8 @@ export function makeRes() {
     end(chunk) {
       if (chunk !== undefined) this.body += chunk
       this.finished = true
+      // 顺序与真 Node 一致：先 finish 再 resolve（审计在 finish 里写）
+      this.emit('finish')
       this.resolve?.()
     },
   }

@@ -42,6 +42,18 @@ export function readJson(file, fallback = null) {
 }
 
 export function writeJsonAtomic(file, data) {
+  writeTextAtomic(file, JSON.stringify(data, null, 2))
+}
+
+/**
+ * 原子写一段文本（同目录临时文件 → fsync → rename）。
+ *
+ * 为什么不把这段逻辑直接摊在 writeJsonAtomic 里：审计日志轮转要「整份重写
+ * JSONL」，它是文本不是对象，用 JSON.stringify 会把它写成一整个 JSON 值。
+ * 两条路共用同一套原子语义，比各写一份更安全 —— 因为它们失守的方式一模一样
+ * （断电后留下合法的空文件），分两份实现迟早会漂。
+ */
+export function writeTextAtomic(file, text) {
   const dir = path.dirname(file)
   fs.mkdirSync(dir, { recursive: true })
   // 临时名带 pid + 进程内递增序号：
@@ -50,7 +62,6 @@ export function writeJsonAtomic(file, data) {
   // 名字必须与目标**同目录**（跨盘的 rename 会退化成复制+删源，原子性没了）。
   writeSeq += 1
   const tmp = `${file}.${process.pid}.${writeSeq}.tmp`
-  const text = JSON.stringify(data, null, 2)
   let fd = null
   try {
     fd = fs.openSync(tmp, 'w')
