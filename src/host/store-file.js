@@ -16,6 +16,9 @@ import path from 'node:path'
 
 export const STATE_FILE = 'state.json'
 
+/** 进程内写序号：保证同一进程里两次写同一份文件的临时名不同 */
+let writeSeq = 0
+
 /** DSH 主目录（与沙箱、集合的隔离逻辑保持同一套推导） */
 export function dshHome(env = process.env) {
   return env.DSH_HOME || path.join(os.homedir(), '.dsh')
@@ -41,10 +44,34 @@ export function readJson(file, fallback = null) {
 export function writeJsonAtomic(file, data) {
   const dir = path.dirname(file)
   fs.mkdirSync(dir, { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
+  // 临时名带 pid + 进程内递增序号：
+  //   · 只用固定 `.tmp` 时，两个并发写会互相覆盖对方的中间文件；
+  //   · 只用 pid 时，同一进程里两次写同一份文件也会撞（保存按钮连点）。
+  // 名字必须与目标**同目录**（跨盘的 rename 会退化成复制+删源，原子性没了）。
+  writeSeq += 1
+  const tmp = `${file}.${process.pid}.${writeSeq}.tmp`
   const text = JSON.stringify(data, null, 2)
-  fs.writeFileSync(tmp, text, 'utf8')
-  fs.renameSync(tmp, file)
+  let fd = null
+  try {
+    fd = fs.openSync(tmp, 'w')
+    fs.writeFileSync(fd, text, 'utf8')
+    // fsync 是这一条与「写完就 rename」的唯一差别：
+    // 不 fsync 时数据可能还躺在页缓存里，rename 先落了盘 ——
+    // 断电后用户看到的是一个「合法的、空的/截断的」JSON，
+    // 而不是「文件不存在」，比丢失更难查（STANDARD §3.5.1）。
+    fs.fsyncSync(fd)
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd) } catch { /* 关不掉也只能继续，别让清理掩盖真错 */ }
+    }
+  }
+  try {
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    // 改名失败别把中间文件留在用户目录里
+    try { fs.rmSync(tmp, { force: true }) } catch { /* 清不掉就算了 */ }
+    throw err
+  }
 }
 
 /**
