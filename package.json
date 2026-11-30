@@ -1,8 +1,14 @@
 {
   "name": "dsh-resource-nav",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@47.106.136.163:10022/liushimin/dsh-resource-nav.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "description": "Sidebar resource navigator for DeepSeek Harness: collect URLs, files, folders, apps, text snippets and commands into one infinitely nestable group tree, with tags, search, pinning, drag-to-sort and per-item open-with.",
   "type": "module",
   "main": "dist/host.js",

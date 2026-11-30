@@ -39,6 +39,16 @@ check(
 check(pkg.dsh && pkg.dsh.workbench && pkg.dsh.workbench.panelId === 'resource-nav', 'dsh.workbench.panelId = resource-nav（集合直接读这个当面板 key）')
 check(!!(pkg.engines && pkg.engines.node), '声明了 engines.node')
 
+// §6.6 / §2.1.10：`private: true` 会直接挡掉 npm publish（插件中心抓不到），
+// 而 repository 是插件中心认「这东西从哪来的」的唯一字段。
+// 这两条以前只写在 docs/规范符合性对照表.md 里 —— 一句没有人执行的承诺。
+// 判据放在这里才有人执行：删掉字段，`npm run verify` 立刻红。
+check(pkg.private !== true, 'package.json 不是 private（§6.6：private 会挡掉 npm publish）')
+check(
+  Boolean(pkg.repository && String(pkg.repository.url || '').length > 0),
+  '声明了 repository（§2.1.10：插件中心靠它认来源）',
+)
+
 // 官方校验器 §6.1 要求有一个语法/类型门禁脚本。同时验「声明了」和「指向的
 // 脚本真的存在」—— 只验前者的话，删掉 scripts/typecheck.mjs 之后这一条仍然绿，
 // 而 `npx dsh-plugin-standard` 会开始报 WARN。
