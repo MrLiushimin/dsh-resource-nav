@@ -256,8 +256,14 @@ window.__ModuleLoader__.load({
       '.rnv-selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 10px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.06));background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.03))}',
       '.rnv-selcount{font-weight:600;flex:0 0 auto}',
       '.rnv-selhint{opacity:.55;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.rnv-btn[data-danger="1"]{color:#e5484d}',
-      '.rnv-btn[data-danger="1"]:disabled{opacity:.45}',
+      // 批量工具条里的删除按钮：白底 + 红字 + 红边，**不能**沿用菜单里那条实心红。
+      // 菜单里（:192）`.rnv-btn[data-danger="1"]` 是 background:#e5484d + color:#fff，
+      // 直接在工具条里复用会变成"只剩颜色重置"——背景还是红的、字也变红了，
+      // 结果是红底红字，整块按钮上的文字彻底看不见。真机截图才发现的。
+      // 用后代选择器限定在 .rnv-selbar 里，菜单那条原样不动。
+      '.rnv-selbar .rnv-btn[data-danger="1"]{background:transparent;border-color:rgba(229,72,77,.45);color:#e5484d}',
+      '.rnv-selbar .rnv-btn[data-danger="1"]:hover:not(:disabled){background:rgba(229,72,77,.08)}',
+      '.rnv-selbar .rnv-btn[data-danger="1"]:disabled{opacity:.45}',
       '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{cursor:default}',
       // 勾选框用 ::before 画，不新增 DOM 节点 —— 卡片里已经很挤了。
       '.rnv-card[data-selmode="1"]::before,.rnv-row[data-selmode="1"]::before{content:"☐";position:absolute;left:5px;top:6px;font-size:12px;line-height:1;opacity:.45}',

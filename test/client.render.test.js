@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
 import { loadClient, makeFetch, MR, pickMain, pickSidebar } from './helpers/client-harness.js'
@@ -2381,6 +2382,25 @@ test('批量删除：一条都没勾时按钮是禁用的（不能空点一场�
   assert.ok(btn, '没勾的时候按钮文字不该带数字')
   assert.equal(btn.props.disabled, true, '要禁用')
   view.unmount()
+})
+
+// 这条守的是一类「代码全绿、界面瞎了」的 bug：批量删除按钮带着 data-danger，
+// 而菜单里同一个属性是**实心红底白字**（.rnv-btn[data-danger="1"]{background:#e5484d;color:#fff}）。
+// 工具条里只重置了 color、没重置 background，于是红底红字 —— 文字彻底看不见，
+// 但 DOM 里按钮还在、还能点、单测全绿、冒烟里连点都点得到（.click() 不看颜色）。
+// 只有真机截图才看得出来。现在用后代选择器把它限定在 .rnv-selbar 里，两条都保留。
+test('批量删除按钮的样式不能跟菜单那条实心红打架（红底红字=文字看不见）', async () => {
+  const css = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'client.js'), 'utf8')
+
+  // 菜单里那条实心红还在（右键菜单要的）
+  assert.match(css, /\.rnv-btn\[data-danger="1"\]\{background:#e5484d/, '菜单里的实心红删除项不能被顺手删掉')
+
+  // 工具条里那条必须自己把背景还原掉，不能只改 color
+  const m = css.match(/\.rnv-selbar \.rnv-btn\[data-danger="1"\]\{([^}]*)\}/)
+  assert.ok(m, '工具条里的删除按钮要有自己的一条样式')
+  assert.match(m[1], /background:transparent/, '背景必须显式还原，否则继承菜单那条的红底')
+  assert.match(m[1], /color:#e5484d/, '字是红的')
+  assert.doesNotMatch(m[1], /background:#e5484d/, '不能也是实心红底')
 })
 
 test('Esc 退出多选；确认框开着时 Esc 先关确认框', async () => {
