@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { credentialKeysIn, minimalChildEnv } from '../src/host/spawn-env.js'
+import { credentialKeysIn, minimalChildEnv, userProgramEnv } from '../src/host/spawn-env.js'
 
 const root = path.resolve(import.meta.dirname, '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -193,13 +193,87 @@ test('对照：不传 env 时同一批凭据确实会漏进子进程', () => {
   assert.ok(names.includes('DEEPSEEK_API_KEY'), '不裁环境时凭据确实会被子进程看见')
 })
 
-/* ---------------- 5. 五个调用点都接线了 ---------------- */
-
-test('打开用户程序时带了最小环境（src/host.js）', () => {
+test('打开用户程序时用的是 userProgramEnv()，不是最小白名单（src/host.js）', () => {
+  // 为什么这条值得单独写死：2026-12-02 的真实事故 —— nacos/redis/admin 三个
+  // .bat 点了没反应，双击却能跑。根因是 `nacos.bat → startup.cmd` 第一行
+  // `if not exist "%JAVA_HOME%\bin\java.exe" ... EXIT /B 1`，而最小白名单里
+  // 没有 JAVA_HOME，`%JAVA_HOME%` 展开成空 → 静默 EXIT /B 1。
+  //
+  // 用户点开的程序依赖哪些变量，我们**不可能穷举**。所以给用户程序的环境
+  // 必须是「全量透传 + 按名字挡凭据」，不是白名单。
   const src = read('src/host.js')
-  assert.match(src, /import\s*\{\s*minimalChildEnv\s*\}\s*from\s*'\.\/host\/spawn-env\.js'/)
-  assert.match(src, /const opts = \{[^}]*env:\s*minimalChildEnv\(\)/)
+  assert.match(src, /import\s*\{\s*userProgramEnv\s*\}\s*from\s*'\.\/host\/spawn-env\.js'/)
+  assert.match(src, /const opts = \{[^}]*env:\s*userProgramEnv\(\)/)
+  assert.ok(
+    !/env:\s*minimalChildEnv\(\)/.test(src),
+    'src/host.js 里不该再有 minimalChildEnv() —— 打开用户程序的地方必须用 userProgramEnv()',
+  )
 })
+
+test('runPlan 不能用 windowsHide:true（否则控制台程序起来了但没窗口）', () => {
+  // cmd.exe / powershell.exe 是控制台程序。CREATE_NO_WINDOW 下它们
+  // **进程确实存在**、tasklist 看得见、退出码也正常，但用户看不到任何窗口，
+  // 表现就是「命令行打不开」。
+  const src = read('src/host.js')
+  assert.match(src, /windowsHide:\s*false/, 'runPlan 应该是 windowsHide:false')
+})
+
+test('userProgramEnv 保留 JAVA_HOME 这类「程序自己的运行前提」', () => {
+  // 这条是整个 bug 的回归点：JAVA_HOME 不在最小白名单里，
+  // 但它对 .bat 来说是必要条件，不是可选的优化项。
+  const env = userProgramEnv(Object.assign({}, FAKE_PARENT, {
+    JAVA_HOME: 'D:\\Program Files\\Java\\jdk-11',
+    MAVEN_HOME: 'D:\\Program Files\\apache-maven-3.5.4',
+    NODE_OPTIONS: '--max-old-space-size=4096',
+  }))
+  assert.equal(env.JAVA_HOME, 'D:\\Program Files\\Java\\jdk-11')
+  assert.equal(env.MAVEN_HOME, 'D:\\Program Files\\apache-maven-3.5.4')
+  assert.equal(env.NODE_OPTIONS, '--max-old-space-size=4096')
+  // 对照：最小白名单里确实没有它（证明上面不是在验一个恒真的东西）
+  assert.equal(minimalChildEnv({ JAVA_HOME: 'x' }).JAVA_HOME, undefined)
+})
+
+test('userProgramEnv 仍然挡掉凭据（放宽 ≠ 全给）', () => {
+  const env = userProgramEnv(FAKE_PARENT)
+  for (const name of CRED_SAMPLES) {
+    assert.equal(env[name], undefined, `${name} 不该被转发`)
+  }
+  assert.deepEqual(credentialKeysIn(env), [])
+  // 但普通变量都在
+  assert.equal(env.PATH, FAKE_PARENT.PATH)
+  assert.equal(env.APPDATA, FAKE_PARENT.APPDATA)
+})
+
+test('userProgramEnv 的退化输入与 minimalChildEnv 一致', () => {
+  for (const bad of [undefined, null, {}, 0, 'x']) {
+    assert.doesNotThrow(() => userProgramEnv(bad))
+  }
+  assert.deepEqual(userProgramEnv({}), {})
+  assert.deepEqual(
+    userProgramEnv({ PATH: '', TEMP: 123, TZ: 'Asia/Shanghai' }),
+    { TZ: 'Asia/Shanghai' },
+  )
+})
+
+test('真的起一个子进程：userProgramEnv 下 JAVA_HOME 在、KEY 不在', () => {
+  const env = userProgramEnv(Object.assign({}, process.env, {
+    JAVA_HOME: 'D:\\jdk-11',
+    DEEPSEEK_API_KEY: 'sk-should-not-leak',
+    GITHUB_TOKEN: 'ghp-should-not-leak',
+  }))
+  const r = spawnSync(
+    process.execPath,
+    ['-e', 'process.stdout.write(JSON.stringify(process.env))'],
+    { env, encoding: 'utf8', timeout: 20000 },
+  )
+  assert.equal(r.status, 0, '子进程应该正常退出：' + String(r.stderr || ''))
+  const got = JSON.parse(r.stdout)
+  assert.equal(got.JAVA_HOME, 'D:\\jdk-11', 'JAVA_HOME 必须到得了子进程（.bat 靠它找 java）')
+  assert.equal(got.DEEPSEEK_API_KEY, undefined)
+  assert.equal(got.GITHUB_TOKEN, undefined)
+})
+
+/* ---------------- 5. 其余调用点都接线了 ---------------- */
 
 test('两个对话框子进程都带了最小环境（src/host/picker.js）', () => {
   const src = read('src/host/picker.js')

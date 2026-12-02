@@ -54,6 +54,46 @@ const KEEP = [
 const NEVER = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|COOKIE|SESSION)/i
 
 /**
+ * 给「用户自己的程序」用的环境变量。
+ *
+ * 和 `minimalChildEnv()` 是**两件不同的事**，不要合并：
+ *
+ *   minimalChildEnv()  —— 给我们自己的辅助进程（powershell 对话框、reg、ls）。
+ *                         它们只做一件固定的事，白名单足够，给得越少越好。
+ *
+ *   userProgramEnv()   —— 给用户点开的东西。用户点开的可能是 `nacos.bat`，
+ *                         而这个 bat 第一行就是
+ *                         `if not exist "%JAVA_HOME%\bin\java.exe" ... EXIT /B 1`。
+ *                         它的运行前提**就是这台机器的环境**，不是我们能穷举的。
+ *
+ * 真实案例（2026-12-02）：nacos / redis / admin 三个 .bat 全都点不动，
+ * 双击却能跑。查下来是白名单里没有 `JAVA_HOME` —— 子进程里 `%JAVA_HOME%`
+ * 展开成空，`startup.cmd` 第一行检查直接 `EXIT /B 1`，**静默退出**，
+ * 界面上表现成「点了没反应」。
+ *
+ * 那安全边界怎么办：§3.6.4 要挡的是**凭据**（模型 key / 云 token / 代理口令），
+ * 不是「所有变量」。所以这里改成「全量透传、按名字挡凭据」：
+ * 白名单漏一个就坏一次功能（而且是静默坏），黑名单漏一个才泄一次凭据 ——
+ * 而凭据类的名字是可枚举的：`NEVER` 那几类就覆盖了绝大多数。
+ *
+ * 为什么不能干脆把父进程的 process.env 原样丢过去：那连 DSH 自己的 API key
+ * 一起给出去。用户点开的是「他们的程序」，不该顺带看见「我们的凭据」。
+ *
+ * @param {Record<string, string|undefined>} [base] 默认 process.env
+ * @returns {Record<string, string>}
+ */
+export function userProgramEnv(base) {
+  const src = base && typeof base === 'object' ? base : process.env
+  const out = {}
+  for (const name of Object.keys(src)) {
+    if (NEVER.test(name)) continue
+    const v = src[name]
+    if (typeof v === 'string' && v !== '') out[name] = v
+  }
+  return out
+}
+
+/**
  * 构造给本地子进程用的环境变量对象。
  *
  * @param {Record<string, string|undefined>} [base] 默认 process.env

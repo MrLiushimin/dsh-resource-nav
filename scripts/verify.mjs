@@ -233,14 +233,20 @@ check(
   orphanPngs.length ? 'dist 里这些图全仓零引用（会白占发布包）：' + orphanPngs.join(', ') : 'dist 下 ' + pngs.length + ' 张图都有引用',
 )
 
-console.log('\n[10] 子进程只拿到最小环境（STANDARD §3.6.4）')
-// 这个插件起五种外部程序。规范要求「只转发所选后端需要的最小凭据」，
-// 而 execFile / execFileSync 不传 env 时会继承**整个** process.env
-// （里面可能有模型 key、云 token、代理口令）。
-// 这条为什么值得单列：这是**看不见**的一类问题 —— 功能完全正常，
-// 只有 `ps e` 或者子进程自己去看才发得现。
+console.log('\n[10] 子进程拿到的环境：辅助进程最小，用户程序不裁（STANDARD §3.6.4）')
+// 这里分两类，别混：
+//
+//   minimalChildEnv() —— 我们自己的辅助进程（powershell 对话框、reg、ls）。
+//                        它们只做一件固定的事，白名单足够。
+//
+//   userProgramEnv()  —— 用户点开的东西。2026-12-02 的真实事故：nacos/redis/admin
+//                        三个 .bat 全部「点了没反应」，双击却能跑。原因是
+//                        `nacos.bat → startup.cmd` 第一行就是
+//                        `if not exist "%JAVA_HOME%\bin\java.exe" ... EXIT /B 1`，
+//                        而最小白名单里没有 JAVA_HOME → 静默 EXIT /B 1。
+//                        结论：用户程序的环境**不能靠穷举白名单**，改成
+//                        「全量透传 + 按名字挡凭据」。
 const spawnSites = [
-  ['src/host.js', 1, '打开用户程序'],
   ['src/host/picker.js', 2, 'osascript / powershell.exe 两个对话框'],
   ['src/host/openers.js', 2, 'reg / ls 两个本机查询'],
 ]
@@ -254,13 +260,23 @@ for (const [rel, want, what] of spawnSites) {
       : rel + ' 只对 ' + got + '/' + want + ' 处 ' + what + ' 传了最小环境（§3.6.4）',
   )
 }
+const hostSourceCode = readText('src/host.js')
+check(
+  (hostSourceCode.match(/env:\s*userProgramEnv\(\)/g) || []).length === 1,
+  'src/host.js 打开用户程序时用的是 userProgramEnv()（不裁用户环境，否则 .bat 静默退出）',
+)
+check(
+  !/env:\s*minimalChildEnv\(\)[^\n]*windowsHide:\s*true/.test(hostSourceCode) &&
+    /windowsHide:\s*false/.test(hostSourceCode),
+  'runPlan 用 windowsHide:false（否则 cmd/powershell 这类控制台程序起来了但没窗口）',
+)
 check(
   !fs.existsSync(path.join(ROOT, 'src')) ||
     fs
       .readdirSync(path.join(ROOT, 'src'), { withFileTypes: true, recursive: true })
       .filter((e) => e.isFile() && e.name.endsWith('.js'))
       .every((e) => !/env:\s*process\.env/.test(fs.readFileSync(path.join(e.parentPath || e.path, e.name), 'utf8'))),
-  'src 下没有把整个 process.env 交给子进程的地方',
+  'src 下没有把整个 process.env 原样交给子进程的地方（凭据仍按名字挡掉）',
 )
 
 console.log('')

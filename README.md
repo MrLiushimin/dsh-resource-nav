@@ -253,7 +253,7 @@ execFile(plan.file, plan.args, { timeout: 15_000 }, cb)   // ← 这行会杀进
 现在：
 
 ```js
-{ windowsHide: true, detached: true, stdio: 'ignore' }  +  child.unref()
+{ windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }  +  child.unref()
 ```
 
 - `detached`：脱离父进程组，父进程退出/被杀都不连累它。
@@ -262,6 +262,57 @@ execFile(plan.file, plan.args, { timeout: 15_000 }, cb)   // ← 这行会杀进
 - **不再有 timeout**：对「拉起来」这件事，超时毫无意义。
 
 300ms 后 resolve `{ok: true, detached: true}`，只代表「进程起来了」，不代表它退出了。
+
+##### `windowsHide` 必须关：起来了 ≠ 看得见
+
+`windowsHide: true` 会给子进程加 `CREATE_NO_WINDOW`。`cmd.exe` / `powershell.exe` 是控制台程序，
+加上这个标志后**进程确实起来了**、`tasklist` 看得见、退出码也正常，但用户看不到任何窗口——
+表现就是「命令行打不开」。
+
+实测对照（同一个 `cmd.exe`，只差这一个参数）：
+
+| | `MainWindowHandle` |
+|---|---|
+| `windowsHide: true` | `0`（没有窗口） |
+| `windowsHide: false` | `273224`（有窗口） |
+
+这个 bug 从进程层面完全看不出来，只有查 `MainWindowHandle` 才现形。
+
+##### 用户程序的环境不能被裁
+
+`spawn-env.js` 里现在是**两个**函数，不要混：
+
+| 函数 | 给谁 | 策略 |
+|---|---|---|
+| `minimalChildEnv()` | 我们自己的辅助进程（powershell 对话框、`reg`、`ls`） | 白名单，越少越好 |
+| `userProgramEnv()` | 用户点开的东西 | 全量透传，按名字挡凭据 |
+
+为什么用户程序不能裁：2026-12-02 的真实事故——「启动服务」里 nacos / redis / admin 三个 `.bat`
+全部「点了没反应」，双击却能跑。根因是 `nacos.bat → startup.cmd` 第一行：
+
+```bat
+if not exist "%JAVA_HOME%\bin\java.exe" echo Please set the JAVA_HOME variable ... & EXIT /B 1
+```
+
+最小白名单里没有 `JAVA_HOME`，子进程里 `%JAVA_HOME%` 展开成空 → 条件成立 → **`EXIT /B 1` 静默退出**。
+界面上没有任何错误，就是「点了没反应」。
+
+用户点开的程序依赖哪些变量，我们**不可能穷举**（`JAVA_HOME`、`MAVEN_HOME`、`NODE_OPTIONS`……
+换台机器就不一样）。所以策略反过来：全量透传，只按 `NEVER` 正则挡掉凭据类名字
+（`KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|COOKIE|SESSION`）。
+
+两种漏法的代价不对等：白名单漏一个 → 静默坏一次功能（难查）；黑名单漏一个 → 泄一次凭据。
+而凭据类名字是可枚举的，功能依赖的变量不是——所以这里选黑名单。
+
+验证：
+
+```bash
+node scripts/dev.mjs
+```
+
+`[10]` 组会同时守两条：`src/host.js` 用的是 `userProgramEnv()` 而不是 `minimalChildEnv()`，
+且 `runPlan` 里是 `windowsHide: false`。`test/spawn-env.test.js` 另有真 spawn 的用例，
+断言 `JAVA_HOME` 到得了子进程、`DEEPSEEK_API_KEY` 到不了。
 
 这条 bug 有专门的回归脚本，因为它最容易被「顺手加个超时」改回去：
 

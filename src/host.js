@@ -25,7 +25,7 @@ import { candidatesFor } from './host/openers.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
 import { installSelfGuard } from './host/self-guard.js'
-import { minimalChildEnv } from './host/spawn-env.js'
+import { userProgramEnv } from './host/spawn-env.js'
 import { createStore, dshHome } from './host/store-file.js'
 
 export const name = 'dsh-resource-nav'
@@ -131,7 +131,16 @@ export function requestRejection(ctx, req) {
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
-    const opts = { windowsHide: true, detached: true, stdio: 'ignore', env: minimalChildEnv() }
+    // windowsHide 必须是 false —— 这里打开的是**用户自己的程序**，其中
+    // cmd.exe / powershell.exe 是控制台程序。windowsHide:true 会给子进程
+    // 加 CREATE_NO_WINDOW：进程**确实起来了**，但没有窗口、没有控制台，
+    // 用户看到的是「点了没反应」。而 tasklist 里能看到它、exit 也正常，
+    // 所以这 bug 从进程层面完全看不出来。
+    //
+    // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
+    // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
+    // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
+    const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
     try {
       const child = execFile(plan.file, plan.args, opts, (err) => {
         // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
