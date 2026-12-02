@@ -221,6 +221,22 @@ window.__ModuleLoader__.load({
       '[data-drag="1"]{opacity:.4}',
       '.rnv-card[data-dragover="1"],.rnv-row[data-dragover="1"]{box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#6b5cff)}',
       '.rnv-node[data-dragover="1"]{box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#6b5cff)}',
+
+      '.rnv-selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 10px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.06));background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.03))}',
+      '.rnv-selcount{font-weight:600;flex:0 0 auto}',
+      '.rnv-selhint{opacity:.55;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-btn[data-danger="1"]{color:#e5484d}',
+      '.rnv-btn[data-danger="1"]:disabled{opacity:.45}',
+      '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{cursor:default}',
+
+      '.rnv-card[data-selmode="1"]::before,.rnv-row[data-selmode="1"]::before{content:"☐";position:absolute;left:5px;top:6px;font-size:12px;line-height:1;opacity:.45}',
+      '.rnv-row[data-selmode="1"]::before{top:50%;left:8px;transform:translateY(-50%)}',
+
+      '.rnv-row[data-selmode="1"]{position:relative}',
+      '.rnv-card[data-sel="1"]::before,.rnv-row[data-sel="1"]::before{content:"☑";opacity:1;color:var(--dsw-alias-brand-primary,#6b5cff)}',
+      '.rnv-card[data-sel="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
+      '.rnv-row[data-sel="1"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 10%,transparent)}',
+      '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{padding-left:22px}',
     ].join('\n')
 
     function useStyles() {
@@ -1435,9 +1451,15 @@ window.__ModuleLoader__.load({
           .catch(function (e) { flash('打开失败：' + e.message) })
       }
 
-      function clickItem(item) {
+      function clickItem(item, shiftKey) {
 
         if (Date.now() < suppressClickUntil.current) return
+
+        if (selMode) {
+          toggleSel(item.id, !!shiftKey)
+          return
+        }
+
         if (item.type === 'text') {
 
           copyText(item.target, '已复制文本')
@@ -1659,6 +1681,17 @@ window.__ModuleLoader__.load({
       var importFlow = impFlowSt[0]
       var setImportFlow = impFlowSt[1]
 
+      var selModeSt = useState(false)
+      var selMode = selModeSt[0]
+      var setSelMode = selModeSt[1]
+      var selIdsSt = useState({})
+      var selIds = selIdsSt[0]
+      var setSelIds = selIdsSt[1]
+
+      var selAnchorSt = useState(null)
+      var selAnchor = selAnchorSt[0]
+      var setSelAnchor = selAnchorSt[1]
+
       function askConfirm(spec) {
         setConfirmBox({
           title: spec.title,
@@ -1716,6 +1749,83 @@ window.__ModuleLoader__.load({
 
       function setView(v) {
         req('settings', { method: 'POST', body: { view: v } }).then(applyState).catch(function () {})
+      }
+
+      function toggleSel(id, shift) {
+        var anchor = selAnchor
+        if (shift && anchor) {
+          var ids = visible.map(function (x) { return x.id })
+          var a = ids.indexOf(anchor)
+          var b = ids.indexOf(id)
+          if (a >= 0 && b >= 0) {
+            var lo = Math.min(a, b)
+            var hi = Math.max(a, b)
+            setSelIds(function (prev) {
+              var next = Object.assign({}, prev)
+
+              var want = !!prev[anchor]
+              for (var i = lo; i <= hi; i++) {
+                if (want) next[ids[i]] = true
+                else delete next[ids[i]]
+              }
+              return next
+            })
+            return
+          }
+        }
+        setSelIds(function (prev) {
+          var next = Object.assign({}, prev)
+          if (next[id]) delete next[id]
+          else next[id] = true
+          return next
+        })
+        setSelAnchor(id)
+      }
+
+      function selIdList() {
+        return Object.keys(selIds).filter(function (k) { return selIds[k] })
+      }
+
+      function exitSelMode() {
+        setSelMode(false)
+        setSelIds({})
+        setSelAnchor(null)
+      }
+
+      function toggleSelAll() {
+        var ids = visible.map(function (x) { return x.id })
+        var allOn = ids.length > 0 && ids.every(function (id) { return selIds[id] })
+        if (allOn) {
+          setSelIds({})
+          setSelAnchor(null)
+          return
+        }
+        var next = {}
+        ids.forEach(function (id) { next[id] = true })
+        setSelIds(next)
+        setSelAnchor(ids.length ? ids[0] : null)
+      }
+
+      function removeSelected() {
+        var ids = selIdList()
+        if (!ids.length) return
+        askConfirm({
+          title: '删除勾选的 ' + ids.length + ' 条资源？',
+          text: '一共 ' + ids.length + ' 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。',
+          okText: '删除这 ' + ids.length + ' 条',
+          onOk: function () {
+            req('item/batch', { method: 'POST', body: { ids: ids } })
+              .then(function (next) {
+                applyState(next)
+                var n = Number.isFinite(next && next.deleted) ? next.deleted : ids.length
+                var miss = (next && next.missing && next.missing.length) || 0
+                exitSelMode()
+
+                flash('已删除 ' + n + ' 条' + (miss ? '（另有 ' + miss + ' 条本来就不在了）' : ''))
+              })
+              .catch(function (e) { flash(e.message) })
+          },
+        })
       }
 
       function setSort(v) {
@@ -1952,6 +2062,8 @@ window.__ModuleLoader__.load({
             if (menu) { setMenu(null); e.stopPropagation?.(); return }
             if (nodeEd) { setNodeEd(null); return }
             if (editor) { setEditor(null); return }
+
+            if (selMode) { exitSelMode(); e.stopPropagation?.(); return }
             return
           }
 
@@ -2351,7 +2463,30 @@ window.__ModuleLoader__.load({
               onReplace: replaceAll,
             }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
+
+            h('button', {
+              className: 'rnv-btn',
+              'data-on': selMode ? '1' : '0',
+              title: selMode ? '退出多选（Esc 也能退）' : '多选：勾几条一起删',
+              onClick: function () { if (selMode) exitSelMode(); else setSelMode(true) },
+            }, selMode ? '✓ 多选中' : '☑ 多选'),
           ),
+
+          selMode
+            ? h(
+                'div',
+                { className: 'rnv-selbar' },
+                h('span', { className: 'rnv-selcount' }, '已勾选 ' + selIdList().length + ' 条'),
+                h('button', { className: 'rnv-btn', onClick: toggleSelAll }, '全选当前 ' + visible.length + ' 条'),
+                h('button', { className: 'rnv-btn', onClick: function () { setSelIds({}); setSelAnchor(null) } }, '全不选'),
+                h('button', {
+                  className: 'rnv-btn', 'data-danger': '1', 'data-primary': selIdList().length ? '1' : '0',
+                  disabled: !selIdList().length,
+                  onClick: removeSelected,
+                }, selIdList().length ? '🗑 删除勾选的 ' + selIdList().length + ' 条' : '🗑 删除勾选的'),
+                h('span', { className: 'rnv-selhint' }, '点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出'),
+              )
+            : null,
           h(
             'div',
             { className: 'rnv-filters' },
@@ -2418,10 +2553,12 @@ window.__ModuleLoader__.load({
                         key: item.id, className: 'rnv-card',
                         'data-pinned': item.pinned ? '1' : '0',
                         'data-missing': missing ? '1' : '0',
+                        'data-sel': selMode && selIds[item.id] ? '1' : '0',
+                        'data-selmode': selMode ? '1' : '0',
                         'data-drag': drag && drag.id === item.id ? '1' : '0',
                         'data-dragover': drag && drag.overId === item.id ? '1' : '0',
                         title: item.target + (item.note ? '\n' + item.note : ''),
-                        onClick: function (it) { return function (e) { if (e.button === 0) clickItem(it) } }(item),
+                        onClick: function (it) { return function (e) { if (e.button === 0) clickItem(it, e.shiftKey) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
                       }, dragable),
                       h('div', { className: 'rnv-card-top' },
@@ -2447,8 +2584,10 @@ window.__ModuleLoader__.load({
                         key: item.id, className: 'rnv-row',
                         'data-drag': drag && drag.id === item.id ? '1' : '0',
                         'data-dragover': drag && drag.overId === item.id ? '1' : '0',
+                        'data-sel': selMode && selIds[item.id] ? '1' : '0',
+                        'data-selmode': selMode ? '1' : '0',
                         title: item.target,
-                        onClick: function (it) { return function () { clickItem(it) } }(item),
+                        onClick: function (it) { return function (e) { clickItem(it, e && e.shiftKey) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
                       }, canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}),
                       h('span', null, (item.icon || glyphOf(item.type))),

@@ -250,6 +250,24 @@ window.__ModuleLoader__.load({
       '[data-drag="1"]{opacity:.4}',
       '.rnv-card[data-dragover="1"],.rnv-row[data-dragover="1"]{box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#6b5cff)}',
       '.rnv-node[data-dragover="1"]{box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary,#6b5cff)}',
+      // ---- 多选 ----
+      // 多选模式下每张卡片/每行左边让出一个勾选框的位置，光标也从 pointer
+      // 变成 default：左键在这一模式下不再是「打开」，手型光标会让用户误以为还是。
+      '.rnv-selbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:4px 10px;font-size:11px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.06));background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.03))}',
+      '.rnv-selcount{font-weight:600;flex:0 0 auto}',
+      '.rnv-selhint{opacity:.55;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-btn[data-danger="1"]{color:#e5484d}',
+      '.rnv-btn[data-danger="1"]:disabled{opacity:.45}',
+      '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{cursor:default}',
+      // 勾选框用 ::before 画，不新增 DOM 节点 —— 卡片里已经很挤了。
+      '.rnv-card[data-selmode="1"]::before,.rnv-row[data-selmode="1"]::before{content:"☐";position:absolute;left:5px;top:6px;font-size:12px;line-height:1;opacity:.45}',
+      '.rnv-row[data-selmode="1"]::before{top:50%;left:8px;transform:translateY(-50%)}',
+      // .rnv-row 本身没有 position，::before 的 absolute 会跑到整个面板上去
+      '.rnv-row[data-selmode="1"]{position:relative}',
+      '.rnv-card[data-sel="1"]::before,.rnv-row[data-sel="1"]::before{content:"☑";opacity:1;color:var(--dsw-alias-brand-primary,#6b5cff)}',
+      '.rnv-card[data-sel="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
+      '.rnv-row[data-sel="1"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 10%,transparent)}',
+      '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{padding-left:22px}',
     ].join('\n')
 
     function useStyles() {
@@ -1601,9 +1619,18 @@ window.__ModuleLoader__.load({
           .catch(function (e) { flash('打开失败：' + e.message) })
       }
 
-      function clickItem(item) {
+      function clickItem(item, shiftKey) {
         // 拖完松手浏览器会补一个 click，别把它当成「打开」
         if (Date.now() < suppressClickUntil.current) return
+
+        // 多选模式：左键不再打开，改成勾／取消勾。
+        // 这一步必须在 type === 'text' 之前 —— 文本条目左键是「复制」，
+        // 多选模式下要是还复制一遍，用户点十下会往剪贴板塞十次。
+        if (selMode) {
+          toggleSel(item.id, !!shiftKey)
+          return
+        }
+
         if (item.type === 'text') {
           // 走 copyText，不要在这里裸调 writeText：它是 Promise，
           // 权限被策略挡住时会 reject，没人接就是一条未处理的 rejection ——
@@ -1867,6 +1894,24 @@ window.__ModuleLoader__.load({
       var importFlow = impFlowSt[0]
       var setImportFlow = impFlowSt[1]
 
+      // ---- 多选 / 批量删除 ----
+      // 为什么要有「模式」而不是直接 Ctrl+点：这个面板左键就是「打开」，
+      // 让左键在「打开」和「勾选」之间自动切换，用户永远不知道自己那一下
+      // 会打开程序还是打个勾。所以显式进一个模式，模式里才变成勾选。
+      //
+      // selIds 用对象而不是数组：判断「这条勾了没有」是每次渲染 × 每条资源
+      // 都要做的事，数组就是 O(n²)。
+      var selModeSt = useState(false)
+      var selMode = selModeSt[0]
+      var setSelMode = selModeSt[1]
+      var selIdsSt = useState({})
+      var selIds = selIdsSt[0]
+      var setSelIds = selIdsSt[1]
+      // shift 连选的锚点（上一次单独点的那条）。没有它，连选只能一个一个点。
+      var selAnchorSt = useState(null)
+      var selAnchor = selAnchorSt[0]
+      var setSelAnchor = selAnchorSt[1]
+
       function askConfirm(spec) {
         setConfirmBox({
           title: spec.title,
@@ -1924,6 +1969,101 @@ window.__ModuleLoader__.load({
 
       function setView(v) {
         req('settings', { method: 'POST', body: { view: v } }).then(applyState).catch(function () {})
+      }
+
+      // ---- 多选 ----
+      // 勾／取消勾一条。shiftKey 时把「锚点到这一条之间」整段一起勾上 ——
+      // 和资源管理器一样，这是批量删除最常用的动作（连着一排全不要了）。
+      //
+      // 范围是按**当前可见列表**算的，不是按整个库：用户看到的顺序才是他
+      // 心里的「从上到下」，跨筛选范围连选会勾到屏幕外看不见的东西。
+      //
+      // 一律用函数式更新（setSelIds(prev => ...)）而不是读渲染闭包里的 selIds。
+      // 这是真机冒烟抓出来的 bug：同一帧里连点三下（脚本一次 evaluate 里点三个
+      // 卡片，人也可能点得飞快），三次回调拿到的都是同一份旧 selIds = {}，
+      // 于是每次都从空开始，最后只剩最后点的那一条被勾上。
+      // React 会把同一 tick 的 setState 合批，但合的是「基于 prev 的更新」；
+      // 传对象就等于用旧快照覆盖，前面的全丢。
+      function toggleSel(id, shift) {
+        var anchor = selAnchor
+        if (shift && anchor) {
+          var ids = visible.map(function (x) { return x.id })
+          var a = ids.indexOf(anchor)
+          var b = ids.indexOf(id)
+          if (a >= 0 && b >= 0) {
+            var lo = Math.min(a, b)
+            var hi = Math.max(a, b)
+            setSelIds(function (prev) {
+              var next = Object.assign({}, prev)
+              // shift 连选是「整段跟着锚点走」：锚点是勾上的就把这段全勾上，
+              // 锚点是被取消的就这段全取消。方向反了会出很怪的事 ——
+              // 点中第一条再 shift 点第四条，结果四条全被取消勾选。
+              var want = !!prev[anchor]
+              for (var i = lo; i <= hi; i++) {
+                if (want) next[ids[i]] = true
+                else delete next[ids[i]]
+              }
+              return next
+            })
+            return
+          }
+        }
+        setSelIds(function (prev) {
+          var next = Object.assign({}, prev)
+          if (next[id]) delete next[id]
+          else next[id] = true
+          return next
+        })
+        setSelAnchor(id)
+      }
+
+      function selIdList() {
+        return Object.keys(selIds).filter(function (k) { return selIds[k] })
+      }
+
+      function exitSelMode() {
+        setSelMode(false)
+        setSelIds({})
+        setSelAnchor(null)
+      }
+
+      // 全选 / 全不选：只作用于**当前可见**的那批。用户筛完「网站」再点全选，
+      // 意思是「这些网站全都要」，不该把库里另外 500 条也勾进来。
+      function toggleSelAll() {
+        var ids = visible.map(function (x) { return x.id })
+        var allOn = ids.length > 0 && ids.every(function (id) { return selIds[id] })
+        if (allOn) {
+          setSelIds({})
+          setSelAnchor(null)
+          return
+        }
+        var next = {}
+        ids.forEach(function (id) { next[id] = true })
+        setSelIds(next)
+        setSelAnchor(ids.length ? ids[0] : null)
+      }
+
+      function removeSelected() {
+        var ids = selIdList()
+        if (!ids.length) return
+        askConfirm({
+          title: '删除勾选的 ' + ids.length + ' 条资源？',
+          text: '一共 ' + ids.length + ' 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。',
+          okText: '删除这 ' + ids.length + ' 条',
+          onOk: function () {
+            req('item/batch', { method: 'POST', body: { ids: ids } })
+              .then(function (next) {
+                applyState(next)
+                var n = Number.isFinite(next && next.deleted) ? next.deleted : ids.length
+                var miss = (next && next.missing && next.missing.length) || 0
+                exitSelMode()
+                // 「没删到的那几条」必须说出来：不说的话用户会以为删干净了，
+                // 下次刷新又看见它们，只会怀疑这个插件在骗他。
+                flash('已删除 ' + n + ' 条' + (miss ? '（另有 ' + miss + ' 条本来就不在了）' : ''))
+              })
+              .catch(function (e) { flash(e.message) })
+          },
+        })
       }
 
       // 排序偏好：和 setView 一样走 settings 接口，落进存档。
@@ -2237,6 +2377,10 @@ window.__ModuleLoader__.load({
             if (menu) { setMenu(null); e.stopPropagation?.(); return }
             if (nodeEd) { setNodeEd(null); return }
             if (editor) { setEditor(null); return }
+            // 多选模式放最后：它是最外层的一种「模式」，不是浮层。
+            // 要是排在菜单前面，用户右键叫出菜单后按 Esc 会退掉多选、
+            // 菜单还挂在屏幕上（因为菜单是 fixed 定位，看着像没反应）。
+            if (selMode) { exitSelMode(); e.stopPropagation?.(); return }
             return
           }
 
@@ -2666,7 +2810,33 @@ window.__ModuleLoader__.load({
               onReplace: replaceAll,
             }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
+            // 多选入口。放在最后（挨着「＋ 添加」）而不是最前：它是低频动作，
+            // 天天用的搜索框和视图切换应该先看到。
+            h('button', {
+              className: 'rnv-btn',
+              'data-on': selMode ? '1' : '0',
+              title: selMode ? '退出多选（Esc 也能退）' : '多选：勾几条一起删',
+              onClick: function () { if (selMode) exitSelMode(); else setSelMode(true) },
+            }, selMode ? '✓ 多选中' : '☑ 多选'),
           ),
+          // 多选工具栏：只在多选模式下出现，替掉统计行那一窄条的位置。
+          // 不放进 .rnv-bar 是因为那一行已经有 6 个控件，再加「全选 / 删掉 N 条」
+          // 会挤成两行、把搜索框压变形。
+          selMode
+            ? h(
+                'div',
+                { className: 'rnv-selbar' },
+                h('span', { className: 'rnv-selcount' }, '已勾选 ' + selIdList().length + ' 条'),
+                h('button', { className: 'rnv-btn', onClick: toggleSelAll }, '全选当前 ' + visible.length + ' 条'),
+                h('button', { className: 'rnv-btn', onClick: function () { setSelIds({}); setSelAnchor(null) } }, '全不选'),
+                h('button', {
+                  className: 'rnv-btn', 'data-danger': '1', 'data-primary': selIdList().length ? '1' : '0',
+                  disabled: !selIdList().length,
+                  onClick: removeSelected,
+                }, selIdList().length ? '🗑 删除勾选的 ' + selIdList().length + ' 条' : '🗑 删除勾选的'),
+                h('span', { className: 'rnv-selhint' }, '点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出'),
+              )
+            : null,
           h(
             'div',
             { className: 'rnv-filters' },
@@ -2734,10 +2904,12 @@ window.__ModuleLoader__.load({
                         key: item.id, className: 'rnv-card',
                         'data-pinned': item.pinned ? '1' : '0',
                         'data-missing': missing ? '1' : '0',
+                        'data-sel': selMode && selIds[item.id] ? '1' : '0',
+                        'data-selmode': selMode ? '1' : '0',
                         'data-drag': drag && drag.id === item.id ? '1' : '0',
                         'data-dragover': drag && drag.overId === item.id ? '1' : '0',
                         title: item.target + (item.note ? '\n' + item.note : ''),
-                        onClick: function (it) { return function (e) { if (e.button === 0) clickItem(it) } }(item),
+                        onClick: function (it) { return function (e) { if (e.button === 0) clickItem(it, e.shiftKey) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
                       }, dragable),
                       h('div', { className: 'rnv-card-top' },
@@ -2763,8 +2935,10 @@ window.__ModuleLoader__.load({
                         key: item.id, className: 'rnv-row',
                         'data-drag': drag && drag.id === item.id ? '1' : '0',
                         'data-dragover': drag && drag.overId === item.id ? '1' : '0',
+                        'data-sel': selMode && selIds[item.id] ? '1' : '0',
+                        'data-selmode': selMode ? '1' : '0',
                         title: item.target,
-                        onClick: function (it) { return function () { clickItem(it) } }(item),
+                        onClick: function (it) { return function (e) { clickItem(it, e && e.shiftKey) } }(item),
                         onContextMenu: function (it) { return function (e) { e.preventDefault(); e.stopPropagation(); openItemMenu(it, e.clientX, e.clientY) } }(item),
                       }, canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}),
                       h('span', null, (item.icon || glyphOf(item.type))),

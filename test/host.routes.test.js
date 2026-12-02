@@ -161,6 +161,67 @@ test('删条目', async () => {
   assert.equal(r.json.items.length, 0)
 })
 
+// ---- 批量删除 ----
+// 为什么单独一个路由而不是循环调 `item delete`：那个分支每删一条就
+// store.save 一次，删 50 条写 50 次盘，中途失败会留「删了一半」的状态。
+// 这几条用例就是在守「一次落盘」和「勾了不存在的 id 不让整批失败」。
+test('批量删条目：勾几条删几条，剩下的原样留着', async () => {
+  const { call } = await fresh()
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com' } })).json.createdId
+  const c = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://c.com' } })).json.createdId
+
+  const r = await call('item/batch', { method: 'POST', body: { ids: [a, c] } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.deleted, 2)
+  assert.deepEqual(r.json.items.map((x) => x.id), [b], '只有没勾的那条剩下')
+  assert.deepEqual(r.json.missing, [], '都在，不该报 missing')
+})
+
+test('批量删条目：一次落盘（不是删一条写一次）', async () => {
+  const { call, stateFile } = await fresh()
+  const ids = []
+  for (const h of ['a', 'b', 'c']) {
+    ids.push((await call('item', { method: 'POST', body: { type: 'url', target: `https://${h}.com` } })).json.createdId)
+  }
+  const before = fs.statSync(stateFile).mtimeMs
+  // 把 mtime 往前拨一点，好让「写了一次」和「没写」区分开
+  const then = new Date(before - 5000)
+  fs.utimesSync(stateFile, then, then)
+
+  await call('item/batch', { method: 'POST', body: { ids } })
+  const after = fs.statSync(stateFile).mtimeMs
+  assert.ok(after > then.getTime(), '必须是真写过盘')
+  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+  assert.equal(saved.items.length, 0, '三条一起没了，存档是最终态')
+})
+
+test('批量删条目：勾了已经不存在的 id 不让整批失败，但要如实回报', async () => {
+  const { call } = await fresh()
+  const a = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId
+  const b = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com' } })).json.createdId
+
+  // 模拟「另一个窗口刚删掉了 b」
+  await call('item', { method: 'POST', body: { id: b, delete: true } })
+
+  const r = await call('item/batch', { method: 'POST', body: { ids: [a, b] } })
+  assert.equal(r.status, 200, '不能因为一条幽灵 id 就整批 404')
+  assert.equal(r.json.deleted, 1)
+  assert.deepEqual(r.json.missing, [b], '幽灵 id 必须回出来，否则用户以为删了 2 条')
+  assert.equal(r.json.items.length, 0)
+})
+
+test('批量删条目：空 ids 直接 400，别把整库清空', async () => {
+  const { call } = await fresh()
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })
+  for (const body of [{ ids: [] }, {}, { ids: 'x' }]) {
+    const r = await call('item/batch', { method: 'POST', body })
+    assert.equal(r.status, 400, `${JSON.stringify(body)} 应该被拒`)
+  }
+  const s = await call('state')
+  assert.equal(s.json.items.length, 1, '一条都没少')
+})
+
 test('条目在分组间移动，order 自动排到目标层末尾', async () => {
   const { call } = await fresh()
   const g = (await call('node', { method: 'POST', body: { name: 'G' } })).json.createdId

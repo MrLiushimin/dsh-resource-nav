@@ -2224,3 +2224,201 @@ test('新增明细：分组可以直接选，默认落在当前点进来的那�
   assert.equal(created.nodeId, nodeId2, '要进用户选的那个分组，不是点进来时的那个')
   view.unmount()
 })
+
+
+// ================= 多选 / 批量删除 =================
+// 这几条守的是「多选模式里左键不能还去打开程序」和「连选按看得见的顺序算」。
+// 都是真机上看过一遍才写得出来的：单看代码会以为 data-sel 加上就完事了。
+
+/** 造一个有多条资源的库，返回 Panel 与 view（已渲染完） */
+async function bootWithItems(n) {
+  const { Panel, host, fetchStub, doc } = await boot()
+  for (let i = 0; i < n; i++) {
+    await host.call('item', { method: 'POST', body: { type: 'url', target: `https://s${i}.com`, title: `第${i}条` } })
+  }
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  return { Panel, host, fetchStub, doc, view }
+}
+
+function cardOf(view, title) {
+  return MR.findAll(view.tree, (x) => {
+    const c = x.props && x.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-card') >= 0 && MR.textOf(x).includes(title)
+  })[0]
+}
+
+function rowOf(view, title) {
+  return MR.findAll(view.tree, (x) => {
+    const c = x.props && x.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-row') >= 0 && MR.textOf(x).includes(title)
+  })[0]
+}
+
+async function enterSel(view) {
+  MR.fire(MR.byText(view.tree, '☑ 多选')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+}
+
+test('多选模式：点卡片只勾选，绝不打开程序', async () => {
+  const { host, fetchStub, view } = await bootWithItems(2)
+  const before = (await host.call('state')).json.items.length
+  await enterSel(view)
+
+  const card = cardOf(view, '第0条')
+  assert.equal(card.props['data-selmode'], '1', '卡片要知道现在在多选模式')
+  MR.fire(card, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(cardOf(view, '第0条').props['data-sel'], '1', '勾上了')
+  assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'), '工具条要报数')
+  // 最关键的一条：不许碰 open 接口
+  assert.equal(
+    fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length,
+    0,
+    '多选模式里左键不许打开程序',
+  )
+  assert.equal((await host.call('state')).json.items.length, before, '也不能顺手删了')
+  view.unmount()
+})
+
+test('多选模式：再点一下取消勾，数字跟着掉', async () => {
+  const { view } = await bootWithItems(1)
+  await enterSel(view)
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'))
+
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 0 条'), '再点一下要取消')
+  view.unmount()
+})
+
+test('Shift 连选：把从锚点到这一条之间整段勾上', async () => {
+  const { view } = await bootWithItems(5)
+  await enterSel(view)
+
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'))
+
+  MR.fire(cardOf(view, '第3条'), 'click', { shiftKey: true })
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 4 条'), '锚点到落点之间整段都要勾上')
+  assert.equal(cardOf(view, '第1条').props['data-sel'], '1', '中间那条也得勾')
+  assert.equal(cardOf(view, '第2条').props['data-sel'], '1')
+  assert.equal(cardOf(view, '第4条').props['data-sel'], '0', '范围外的不许勾')
+  view.unmount()
+})
+
+test('全选只作用于当前看得见的那些，不把库里的别的也勾上', async () => {
+  // 数据要在渲染之前就备好：左栏树是从 state 接口拉的，
+  // 渲染完再建分组，界面上根本不会有那一行（测试会拿到 undefined 的节点）。
+  const { Panel, host } = await boot()
+  for (const h of ['a', 'b', 'c', 'd']) {
+    await host.call('item', { method: 'POST', body: { type: 'url', target: `https://${h}.com`, title: `第${h}条` } })
+  }
+  const g = (await host.call('node', { method: 'POST', body: { name: '只有一条' } })).json.createdId
+  const all = (await host.call('state')).json.items
+  await host.call('item/move', { method: 'POST', body: { id: all[2].id, nodeId: g } })
+
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+  await enterSel(view)
+
+  const nodeRow = MR.findAll(view.tree, (x) => {
+    const c = x.props && x.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(x).includes('只有一条')
+  })[0]
+  assert.ok(nodeRow, '左栏要有那个分组')
+  MR.fire(nodeRow, 'click')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(MR.byText(view.tree, '全选当前 1 条')[0], 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'), '只勾看得见的那 1 条，不是库里 4 条')
+  view.unmount()
+})
+
+test('批量删除：确认后一次请求删干净，并退出多选', async () => {
+  const { host, fetchStub, view } = await bootWithItems(3)
+  await enterSel(view)
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  MR.fire(cardOf(view, '第2条'), 'click')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(MR.byText(view.tree, '🗑 删除勾选的 2 条')[0], 'click')
+  await settle(); view.rerender(); await settle()
+
+  const ok = MR.byText(view.tree, '删除这 2 条')[0]
+  assert.ok(ok, '要有确认按钮，而且要说清删几条')
+  MR.fire(ok, 'click')
+  await settle(); await settle()
+
+  const batchCalls = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/batch')
+  assert.equal(batchCalls.length, 1, '一次批量请求，不是循环删')
+  assert.equal(batchCalls[0].body.ids.length, 2)
+  assert.equal((await host.call('state')).json.items.length, 1, '只剩没勾的那条')
+
+  view.rerender()
+  await settle()
+  assert.ok(!MR.textOf(view.tree).includes('已勾选'), '删完要退出多选，别留着空工具条')
+  view.unmount()
+})
+
+test('批量删除：一条都没勾时按钮是禁用的（不能空点一场）', async () => {
+  const { view } = await bootWithItems(1)
+  await enterSel(view)
+  const btn = MR.byText(view.tree, '🗑 删除勾选的')[0]
+  assert.ok(btn, '没勾的时候按钮文字不该带数字')
+  assert.equal(btn.props.disabled, true, '要禁用')
+  view.unmount()
+})
+
+test('Esc 退出多选；确认框开着时 Esc 先关确认框', async () => {
+  const { view, doc } = await bootWithItems(2)
+  await enterSel(view)
+  assert.ok(MR.textOf(view.tree).includes('全不选'))
+
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  MR.fire(MR.byText(view.tree, '🗑 删除勾选的 1 条')[0], 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('删除勾选的 1 条资源'), '确认框开着')
+
+  // 第一次 Esc：只关确认框，多选模式还在
+  doc.__fire('keydown', { key: 'Escape' })
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('全不选'), '多选模式不该被一起退掉')
+
+  // 第二次 Esc：退出多选
+  doc.__fire('keydown', { key: 'Escape' })
+  await settle(); view.rerender(); await settle()
+  assert.ok(!MR.textOf(view.tree).includes('全不选'), '这回该退出了')
+  assert.ok(MR.textOf(view.tree).includes('☑ 多选'), '按钮文字回到入口态')
+  view.unmount()
+})
+
+test('列表视图里同样能勾选', async () => {
+  const { view } = await bootWithItems(2)
+  MR.fire(MR.byText(view.tree, '▤ 列表')[0], 'click')
+  await settle(); view.rerender(); await settle()
+
+  await enterSel(view)
+
+  const row = rowOf(view, '第0条')
+  assert.ok(row, '列表行要在')
+  assert.equal(row.props['data-selmode'], '1', '列表行也要进多选外观')
+  MR.fire(row, 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'), '列表行也能勾上')
+  view.unmount()
+})

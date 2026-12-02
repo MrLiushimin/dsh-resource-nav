@@ -137,9 +137,43 @@ async function waitForShellQuiet(page) {
   ).catch(() => {})
 }
 
+/**
+ * 等 shell 自己的「Chief正在打开…」开场遮罩退场。
+ *
+ * 实测时间线（空跑页面量的）：0~3s 没有；≈3s 出现 —— `.bt-opening`，
+ * `position:fixed; z-index:30`，占满整个视口（1280x860 视口下 1000x860）；
+ * ≈5s 消失。也就是说它出现在 `waitForShellQuiet()` 判「静止」**之后**，
+ * 所以光等正文安静不够。
+ *
+ * 它挡住的效果和首启弹窗一样：Playwright 的 locator.click() 会报
+ * 「<div role="status" class="bt-opening"> intercepts pointer events」然后超时。
+ * DOM 的 .click() 不受影响（绕过命中测试）—— 所以脚本里到处用 evaluate 点
+ * 反而看不出问题，只有少数几处用 locator.click() 的地方会挂。
+ *
+ * 判据用「连续两帧都查不到」，避免它正在卸载的瞬间被误判成已退场。
+ */
+async function waitForNoOverlay(page) {
+  // 用 performance.now()（= 页面活了多久）而不是「本函数第一次被调用到现在」：
+  // 刚 reload 完那几秒要等，页面已经活了半分钟就不必再白等 6 秒。
+  // 全脚本有十几处开面板，每次白等 6 秒会把这个脚本拖慢两分钟。
+  await page.waitForFunction(
+    () => {
+      if (performance.now() < 6000) return false
+      return !document.querySelector('.bt-opening') && !document.querySelector('.bt-scrim')
+    },
+    null,
+    { timeout: 30000, polling: 120 },
+  ).catch(() => {})
+}
+
 /** 侧栏入口按钮。折叠态宽 20px，Playwright 的可见性检查会判它 not visible，
  *  所以必须走 DOM .click() —— 触发的仍是 React 自己的 onClick。 */
 async function clickSidebarEntry(page, label) {
+  // 顺手关掉首启同意弹窗：它的全屏 .bt-scrim 会把整页的指针事件吃掉，
+  // 之后所有 locator.click() 都会超时。放在这里而不是每个调用点，
+  // 是因为面板会被反复开关（每次重开都要过一遍）。
+  await dismissShellFirstRunDialog(page)
+  await waitForNoOverlay(page)
   await page
     .waitForFunction((l) => !!document.querySelector('button[aria-label="' + l + '"]'), label, { timeout: 20000 })
     .catch(() => {})
@@ -148,6 +182,48 @@ async function clickSidebarEntry(page, label) {
     if (b) b.click()
   }, label)
 }
+
+/**
+ * 关掉 shell 自己的「帮助改进 DS Bot」首次运行同意弹窗。
+ *
+ * 为什么必须关：它是 `.bt-priv-layer` 里的一层全屏 `.bt-scrim`（z-index 65），
+ * 把**整个页面**的指针事件都吃掉了。症状极具误导性 —— 面板能正常渲染、
+ * getBoundingClientRect 也正常，但 Playwright 的 locator.click() 会一直
+ * 报「元素被 <div role="status" class="bt-opening"> 挡住」然后超时；
+ * 而 DOM 里的 .click() 仍然有效（绕过命中测试）。第一次排查时一度以为是
+ * 自己新加的多选按钮把它顶坏了。
+ *
+ * 判据：点「全部关闭」把两个开关关掉，再点「继续」。弹窗只在两台机器第一次
+ * 打开 DSH 时出现 —— 已经同意过的环境里这里直接 no-op，不会影响正常跑。
+ */
+async function dismissShellFirstRunDialog(page) {
+  const had = await page.evaluate(() => !!document.querySelector('.bt-priv-dialog'))
+  if (!had) return false
+  await page.evaluate(() => {
+    const dlg = document.querySelector('.bt-priv-dialog')
+    if (!dlg) return
+    // 先「全部关闭」：把匿名统计和错误上报都关掉，别替机器主人做主
+    const off = Array.from(dlg.querySelectorAll('button')).find((b) => (b.textContent || '').includes('全部关闭'))
+    if (off) off.click()
+  })
+  await page.waitForTimeout(300)
+  await page.evaluate(() => {
+    const dlg = document.querySelector('.bt-priv-dialog')
+    if (!dlg) return
+    const go = Array.from(dlg.querySelectorAll('button')).find((b) => (b.textContent || '').includes('继续'))
+    if (go) go.click()
+  })
+  await page.waitForTimeout(600)
+  return true
+}
+
+/** 「打开面板」= 关掉首启弹窗 + 点侧栏入口 + 等面板出现。全脚本统一走这一处。 */
+async function openPanel(page) {
+  await dismissShellFirstRunDialog(page)
+  await clickSidebarEntry(page, SLOT_LABEL)
+  await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+}
+
 
 try {
   console.log('\n[1] 打开 DSH Web GUI —— 页面能加载、boot 里有本插件')
@@ -1472,6 +1548,120 @@ try {
         body: JSON.stringify({ id, delete: true }),
       })
     }, made)
+  }
+
+  console.log('\n[23b] 多选 + 批量删除：真点一遍')
+  {
+    // 为什么必须开真浏览器：多选靠的是「一个模式开关 + 左键语义改写」。
+    // 单测里 mini-react 直接把 onClick 当函数调用，看不出「真浏览器里点一下
+    // 会不会顺手把程序打开了」这件事 —— 而这正是这功能最不能错的地方。
+    //
+    // 数据自己造、自己删，不依赖前几节留下的东西（不然这节会变成「有时跳过」）。
+    const TAG = '冒烟多选'
+    const made = await page.evaluate(async (tag) => {
+      const ids = []
+      for (const n of [1, 2, 3]) {
+        const r = await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'url', target: 'https://sel-smoke.example/' + n, title: tag + n }),
+        })
+        ids.push((await r.json()).createdId)
+      }
+      return ids
+    }, TAG)
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await clickSidebarEntry(page, SLOT_LABEL)
+    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+
+    // 进多选模式
+    const entered = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-btn')).find((b) => (b.textContent || '').includes('多选'))
+      if (!btn) return false
+      btn.click()
+      return true
+    })
+    check(entered, '顶栏有「多选」按钮')
+    await page.waitForTimeout(400)
+
+    check(
+      await page.evaluate(() => !!document.querySelector('.rnv-selbar')),
+      '进多选后出现批量工具条',
+    )
+
+    // 勾三条：点卡片，看数字
+    const clicked = await page.evaluate((tag) => {
+      let n = 0
+      for (const k of [1, 2, 3]) {
+        const card = Array.from(document.querySelectorAll('.rnv-card, .rnv-row')).find((c) =>
+          (c.innerText || '').includes(tag + k),
+        )
+        if (card) { card.click(); n++ }
+      }
+      return n
+    }, TAG)
+    await page.waitForTimeout(400)
+    check(clicked === 3, '三张卡片都点到了（实际 ' + clicked + '）')
+
+    const reported = await page.evaluate(() => {
+      const el = document.querySelector('.rnv-selcount')
+      return el ? (el.textContent || '').trim() : ''
+    })
+    check(/3/.test(reported), '工具条如实报「已勾选 3 条」，实际 ' + JSON.stringify(reported))
+
+    // 关键：勾的过程中一条 open 请求都不该发出去
+    const openedDuring = await page.evaluate(async (tag) => {
+      // 用一个假的标记：真打开会走 open 接口并留下 lastOpenedAt
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      return (s.items || []).filter((i) => (i.title || '').includes(tag) && i.lastOpenedAt).length
+    }, TAG)
+    check(openedDuring === 0, '多选里点卡片没有触发打开（没留下 lastOpenedAt）', 'opened=' + openedDuring)
+
+    // 点删除 → 确认
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-selbar .rnv-btn')).find((b) => (b.textContent || '').includes('删除勾选'))
+      if (btn) btn.click()
+    })
+    await page.waitForTimeout(400)
+    const confirmText = await page.evaluate(() => {
+      const box = document.querySelector('.rnv-confirm')
+      return box ? (box.innerText || '').replace(/\s+/g, ' ').trim() : ''
+    })
+    check(/3/.test(confirmText), '确认框说清要删 3 条：' + JSON.stringify(confirmText.slice(0, 80)))
+
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-confirm .rnv-btn')).find((b) => (b.textContent || '').includes('删除这'))
+      if (btn) btn.click()
+    })
+    await page.waitForTimeout(900)
+
+    const after = await page.evaluate(async (tag) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      return {
+        left: (s.items || []).filter((i) => (i.title || '').includes(tag)).length,
+        selbar: !!document.querySelector('.rnv-selbar'),
+      }
+    }, TAG)
+    check(after.left === 0, '三条都被删掉了', '剩 ' + after.left)
+    check(!after.selbar, '删完自动退出多选（工具条不该继续挂着）')
+
+    // 收尾：万一没删干净，这里兜一次
+    await page.evaluate(async (tag) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      for (const it of (s.items || []).filter((i) => (i.title || '').includes(tag))) {
+        await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: it.id, delete: true }),
+        })
+      }
+    }, TAG)
+    void made
   }
 
   console.log('\n[24] 清掉冒烟数据 —— 不留脏数据')

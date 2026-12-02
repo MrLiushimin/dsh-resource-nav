@@ -3269,6 +3269,37 @@ const __default__ = {
           return sendJson(res, 200, { ...state(), createdId: created.id })
         }
 
+        /**
+         * 批量删除条目。
+         *
+         * 为什么不复用 `POST item` 一条一条删：那个分支每删一条就 `store.save`
+         * 一次，删 50 条要写 50 次盘 —— 中途任何一次失败都会留下「删了一半」的
+         * 状态，而这比「一条都没删」难收拾得多（用户不知道该重来还是接着删）。
+         * 这里先算出保留集再一次落盘，要么全成，要么一条不动。
+         *
+         * 不存在的 id 不当错误：界面上勾中的条目可能刚被另一个窗口删掉了，
+         * 这种「你要删的东西本来就没了」应该算达成目标，而不是让整批失败。
+         * 但要把它们回给前端，别让用户以为删掉了 N 条其实只删掉 N-1 条。
+         */
+        if (method === 'POST' && route === 'item/batch') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : []
+          if (!ids.length) return sendJson(res, 400, { error: '没有勾选任何条目' })
+
+          const want = new Set(ids)
+          const had = new Set(cur.items.map((it) => it.id))
+          const keep = cur.items.filter((it) => !want.has(it.id))
+          const removed = cur.items.length - keep.length
+
+          if (removed > 0) store.save({ ...cur, items: keep })
+          return sendJson(res, 200, {
+            ...state(),
+            deleted: removed,
+            missing: ids.filter((id) => !had.has(id)),
+          })
+        }
+
         if (method === 'POST' && route === 'node') {
           const body = await readBody(req)
           const cur = store.load()
