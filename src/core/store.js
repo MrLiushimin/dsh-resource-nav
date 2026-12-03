@@ -25,6 +25,13 @@ export function emptyState() {
       sort: 'order', // order | recent
       theme: 'auto', // auto | light | dark
       defaultNodeId: ROOT,
+      // 左栏最后停在哪个分组。
+      //
+      // 为什么需要它：面板是嵌在 DSH 主界面里的一个槽位，用户切去别的页面
+      // 再切回来，组件是原地重建的（不是浏览器刷新），state 全丢。不存的话
+      // 每次回来都跳回「全部资源」—— 层级一深就得重新点一遍。
+      // 三种取值：'*' 全部资源 / '__root__' 未分组 / 具体分组 id。
+      lastNode: '*',
       confirmOpen: false,
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
@@ -42,6 +49,29 @@ export function emptyState() {
 
 function str(v, fallback = '') {
   return typeof v === 'string' ? v : fallback
+}
+
+/**
+ * 文本条目的默认标题：取第一行「有实质内容」的文字，去掉图片标记。
+ *
+ * 富文本正文长这样：
+ *   ![截图](asset:abc123.png)
+ *   早上九点前把日志发我
+ *
+ * 直接拿 target 当标题会得到一整段（还可能以 `![` 开头）。这里跳过纯图片行、
+ * 跳过空行，取到第一句有字的；一句话都没有（整段都是图）就退回「图片」。
+ * 截到 40 个字符：标题在卡片上只占一行，再长也只是被 ellipsis 吃掉。
+ */
+export function titleFromText(text) {
+  const lines = String(text || '').split(/\r?\n/)
+  for (const raw of lines) {
+    // 整行只是一张图（或一行里除图片没别的）时跳过
+    const withoutImg = raw.replace(/!\[[^\]]*\]\(asset:[^)]*\)/gi, '').replace(/asset:[a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp)/gi, '')
+    const line = withoutImg.replace(/\s+/g, ' ').trim()
+    if (!line) continue
+    return line.length > 40 ? line.slice(0, 40) + '…' : line
+  }
+  return /asset:[a-f0-9]{16}\./i.test(String(text || '')) ? '图片' : ''
 }
 
 function tagsOf(v) {
@@ -63,6 +93,26 @@ function collapsedOf(v, nodeIds) {
     if (val && nodeIds.has(k)) out[k] = true
   }
   return out
+}
+
+// 左栏「停过的分组」的两个伪值。和客户端 ROOTKEY 必须是同一个字符串 ——
+// 两边各写一份字面量是有意的：host 与 client 是两份独立产物（客户端是
+// 手写 bundle、不打包），共用一个常量反而要跨文件注入，代价更大。
+// 目前只有这两个，改的时候两边一起改。
+export const LAST_NODE_ALL = '*'
+export const LAST_NODE_ROOT = '__root__'
+
+/**
+ * 上次停住的分组。
+ *
+ * 不合法（分组被删了 / 存了垃圾）就回落到「全部资源」，而不是留一个
+ * 左栏里谁都不高亮的选中态 —— 那看起来像面板坏了。
+ */
+function lastNodeOf(v, nodeIds) {
+  const s = str(v)
+  if (s === LAST_NODE_ALL || s === LAST_NODE_ROOT) return s
+  if (s && nodeIds.has(s)) return s
+  return LAST_NODE_ALL
 }
 
 /**
@@ -161,7 +211,10 @@ export function normalizeItem(raw, index = 0) {
   return {
     id: str(raw.id).trim() || `it_${index}_${Math.random().toString(36).slice(2, 8)}`,
     type,
-    title: str(raw.title).trim() || target || '未命名',
+    // 文本条目的内容现在可以是一整段富文本（多行 + 图片引用），
+    // 直接把 target 当标题会得到「一条占满半张卡片的标题」。
+    // 所以文本类型退到「第一行有字的那句」，再截断。
+    title: str(raw.title).trim() || (type === 'text' ? titleFromText(target) : '') || target || '未命名',
     target,
     nodeId: raw.nodeId == null ? ROOT : String(raw.nodeId),
     tags: tagsOf(raw.tags),
@@ -233,6 +286,9 @@ export function normalizeState(raw) {
     sort: s.sort === 'recent' ? 'recent' : 'order',
     theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
     defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
+    // 停过的分组被删了就回到「全部资源」，不留一个点不进去的选中态 ——
+    // 左栏里没有任何一行是高亮的，用户会以为面板坏了。
+    lastNode: lastNodeOf(s.lastNode, nodeIds),
     confirmOpen: Boolean(s.confirmOpen),
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。

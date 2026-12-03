@@ -56,7 +56,7 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 | 📄 文件 | 绝对路径 | 用系统关联程序 / 你指定的程序打开 |
 | 📁 文件夹 | 绝对路径 | 资源管理器打开 |
 | 🚀 应用 | exe 或应用名 | 直接运行 |
-| ✎ 文本 | 任意文本 | 复制到剪贴板（不启动任何程序） |
+| ✎ 文本 | 任意文本，可带图 | 复制到剪贴板（带图时复制的是真图，见下节） |
 | ⌘ 命令 | 一段命令行 | 交给 shell 执行 |
 
 后两种是刻意加的：Beekmark 也有，而且「常用的一段 SQL」「启动开发服务器的命令」
@@ -66,7 +66,68 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 `App Paths` 里枚举到的程序清单（这台机器 40 个），点哪个就把路径填进目标框、
 类型顺手切成「应用」、显示名也顺手填上。
 
+### 文本条目能放图和多行，不用引任何包
+
+原来「文本」就是一行字：卡片上被 `text-overflow: ellipsis` 压成一行，粘张截图进去
+就看到 `![粘贴的图](asset:76cd52f858661da6.png)` 这么一串字面量。现在：
+
+- **编辑器里图片显示成图**。正文在编辑器里是「分块」的：文字块是 `<textarea>`，图片块
+  是一个 `<img>` + 一行说明输入框。中间那片 `![..](asset:..)` 语法**只存在于存档里**，
+  用户在界面上永远看不到它。
+- **点一下 = 复制，带的还是真图**。纯文字走 `navigator.clipboard.writeText`（和原来一样，
+  一下就是一下，不弹框）；正文里有图时走 `ClipboardItem`，同时塞 `text/html` 和
+  `text/plain`——粘到飞书/微信/Word 里是图，粘到记事本里是文字。图会**内联成 data URL**，
+  因为 `resource-nav/asset/xxx.png` 这个地址只在本宿主里有效，原样带出去就是破图。
+  环境不支持（没有 `ClipboardItem`）就退回只复制文字，并明说「已复制文字」。
+  看全文在右键菜单里（`👁 查看全文`），左键不再弹它。
+- **贴图 / 拖图 / 选图**三条路都有：`Ctrl+V`（只吃 `image/*`，纯文字粘贴照旧）、
+  直接拖进编辑区、工具栏「📷 插图」。
+- **表情**是一张 48 个的常用表（工具栏「😀 表情」），点一下插到光标处。表情就是
+  Unicode 字符，不需要图片。
+
+不引第三方包是**刻意的**：客户端 bundle 是 `new Function(source)` 加载的裸脚本，没有模块
+系统，宿主只注入一个迷你 `react`（不是 React DOM），`react-markdown` / Quill / Draft.js
+这类东西根本没有落脚的地方。硬要引，就得连打包器和一整套 DOM 依赖一起搬进来，为了
+「多行文字 + 插图」这个需求不值。所以：
+
+| 想要的能力 | 怎么做的 | 为什么不用现成的 |
+| --- | --- | --- |
+| 多行 + 换行保留 | `white-space: pre-wrap` + `word-break: break-word` | 一行 CSS 就够 |
+| 插图 | 图存成文件，正文存 `![说明](asset:<hash>.png)` | 图片塞进 state.json 会让每次写盘都重写几十 MB |
+| 富文本复制 | `ClipboardItem` 带 `text/html` | 浏览器原生能力，不用库 |
+| 编辑 | `<textarea>` + 分块 | `contenteditable` 要自己管光标/选区/撤销栈/粘贴净化，几千行下去还不如 textarea 稳 |
+
+后端那一层是 `src/host/assets.js`：`POST asset`（接 data URL，12MB 上限，图本身 8MB
+上限）、`GET asset/<name>`（`max-age=31536000, immutable`）、`GET asset`（统计）、
+`POST asset/sweep`（清理没人引用的图，**只在你显式点的时候跑**——用户删掉条目后
+下一秒可能又从备份导回来，自动清就会把图提前删了）。
+
+几个刻意的边界：
+
+- **文件名 = sha256 前 16 位 + 扩展名**。同一张图拖进两个条目只落一份盘。
+- **不收 svg**。svg 是能带 `<script>` 的 XML，同源提供就等于开了个 XSS 口子，
+  `X-Content-Type-Options: nosniff` 也挡不住内联脚本。
+- `isAssetName()` 的正则 `^[a-f0-9]{16}\.(png|jpg|gif|webp|bmp)$` 是**唯一**挡住
+  `../` 的防线，所以 `test/red-lines.test.js` 把它钉死了（正则形状 + 调用顺序都有断言）。
+
+### 左栏记得你上次停在哪一组
+
+切到 DSH 别的界面再切回来，面板是**原地重建**的——`useState` 全丢，原来每次都回落到
+「全部资源」，585 条一起铺开。现在选中的分组会写进存档的 `settings.lastNode`
+（三种取值：`'*'` 全部资源 / `'__root__'` 未分组 / 分组 id）。
+
+两个坑：
+
+- **删分组时要顺手清引用**。`store.save()` 是「先写盘再直接回填内存缓存」，
+  中途**不经过** `normalizeState`。所以删掉那个正被选中的分组之后，存档里的
+  `lastNode` 还是一个已经不存在的 id，要等下一次冷启动读盘才会自愈——而在这中间
+  面板会出现「一行都不高亮」的状态，看起来就是坏了。现在 `POST node` 的删除分支
+  会主动把 `lastNode` 打回 `'*'`，`collapsed` 里被删分组的键也一起清掉。
+- **客户端还要再兜一次底**。存档可能是别的窗口改的（内存这份还是旧 id），所以
+  `savedNode` 到手后会遍历 `nodes` 核一遍，不存在就回落「全部资源」。
+
 ### 分组、标签、搜索
+
 
 - **分组像资源管理器一样无限层级**。左栏每一层多 14px 缩进，并画一条竖线（用
   `repeating-linear-gradient` 铺在缩进块上，所以层数没有上限，也不需要真嵌套 DOM）；
@@ -442,7 +503,11 @@ node scripts/smoke-import.mjs
 | POST | `item/batch` | **批量删除**：`{ids}` 一次删完只写一次盘，回 `deleted` 和 `missing` |
 | GET | `duplicates` | **查重复**：按类型+目标分组，回 `{groups, stats}`，只读不删 |
 | POST | `node/reorder` | 同上，分组层 |
-| POST | `settings` | 视图 / 排序 / 折叠状态等偏好 |
+| POST | `settings` | 视图 / 排序 / 折叠状态 / `lastNode`（上次停在哪个分组） |
+| POST | `asset` | **传图**：`{dataUrl}` → `{name,bytes,mime}`（12MB 请求上限，图本身 8MB） |
+| GET | `asset/<name>` | **取图**：`immutable` 强缓存，只认 `^[a-f0-9]{16}\.(png\|jpg\|gif\|webp\|bmp)$` |
+| GET | `asset` | 图片目录占了多少、哪几张没人引用 |
+| POST | `asset/sweep` | 清掉没人引用的图（**只在你显式点的时候跑**） |
 | GET | `export` | 导出整库 JSON（带 `content-disposition`） |
 | POST | `export/select` | **挑着导出**：`{nodeIds, itemIds}`，勾分组自动带整棵子树 |
 | POST | `import/preview` | **只算不写**：返回冲突清单和分组计划，供界面逐条决策 |
@@ -480,7 +545,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 419 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 426 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -798,6 +863,7 @@ resource-nav/
 │   │   └── store.js        # schema 版本、脏数据修复、条目/分组的构造与校验
 │   └── host/
 │       ├── openers.js      # 注册表 / /Applications 里扒候选程序（解析部分是纯函数）
+│       ├── assets.js       # 图片存取：data URL 落盘、按 hash 命名、只收光栅图
 │       ├── picker.js       # 系统文件对话框：PowerShell / osascript 两套脚本 + 结果解析
 │       ├── store-file.js   # 单文件 JSON，原子写，按 mtime 缓存
 │       └── self-guard.js   # 拦住本插件逃出来的异步异常，别让它拖垮 DSH（见下）

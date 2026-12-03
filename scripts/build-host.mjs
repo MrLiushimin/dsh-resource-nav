@@ -51,6 +51,8 @@ const ORDER = [
   'host/openers.js',
   'host/picker.js',
   'host/store-file.js',
+  // 图片落盘/读取。host.js 的 asset 路由要用它，属于纯 IO 模块，没有别的依赖
+  'host/assets.js',
   // 依赖 store-file 的 writeTextAtomic（轮转要整份原子重写），必须排在它后面
   'host/audit-log.js',
   'host/self-guard.js',

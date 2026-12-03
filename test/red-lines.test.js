@@ -137,11 +137,24 @@ test('#7 文件读取工具共享敏感名单：不适用（没有对外读文�
   // 先把 Round190 那句假话钉死在判据里：realpath 一次都没有
   assert.equal(nHits(/realpath/), 0, 'realpath 出现了 —— 那么对照表 #7 的措辞要跟着改')
   const reads = grep(/readFileSync/)
-  assert.equal(reads.length, 2, 'readFileSync 应恰好 2 处（读审计 / 读 state.json），实际：' + where(reads, 5))
+  // 3 处 = 读审计 / 读 state.json / 读一张图。
+  // 图那条是富文本插图之后才有的：路由拿到的文件名是**外部输入**，
+  // 所以它比前两处更需要被盯着 —— 下面单独断言它必须先过白名单。
+  assert.equal(reads.length, 3, 'readFileSync 应恰好 3 处（审计 / state.json / 图），实际：' + where(reads, 5))
+  const ALLOWED = ['src/host/audit-log.js', 'src/host/store-file.js', 'src/host/assets.js']
   for (const r of reads) {
-    assert.ok(r.file === 'src/host/audit-log.js' || r.file === 'src/host/store-file.js',
+    assert.ok(ALLOWED.includes(r.file),
       'readFileSync 出现在意料之外的文件：' + r.file + ':' + r.line)
   }
+  // 图的文件名来自 URL，必须先是白名单形状（16 位十六进制 + 扩展名），
+  // 这样 `../` / `..\\` / 绝对路径进不来。这条是 assets.js 唯一的防线，钉死它。
+  const assets = SRC.get('src/host/assets.js') || ''
+  assert.ok(assets.length > 0, '找得到 src/host/assets.js')
+  assert.match(assets, /if \(!isAssetName\(name\)\) return null/,
+    'readAsset 必须先做 isAssetName 白名单检查，再拼路径')
+  assert.match(assets, /\^\[a-f0-9\]\{16\}\\\.\(png\|jpg\|gif\|webp\|bmp\)\$/,
+    'isAssetName 的正则形状变了 —— 形状是挡住 ../ 的全部依据，改了要重新审')
+
   // 风险形状：请求里的路径直接喂给 readFileSync
   const risky = []
   for (const [file, src] of SRC) {

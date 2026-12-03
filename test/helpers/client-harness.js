@@ -41,6 +41,14 @@ export function makeFetch(handler) {
       status: r.status || 200,
       text: async () => text,
       json: async () => JSON.parse(text),
+      // 复制富文本时要把图片取回来再内联成 data URL（copyRich → assetAsDataUrl
+      // 走的是 `r.blob()`）。不补这个方法，那条路径会静默 catch 成空字符串，
+      // 测试里看着「复制成功了」，实际一张图都没带上。
+      blob: async () => {
+        if (r.blob) return r.blob
+        const b = r.blobBytes || new Uint8Array([137, 80, 78, 71])
+        return new Blob([b], { type: (r.headers && r.headers['content-type']) || 'image/png' })
+      },
     }
   }
   fetchStub.calls = calls
@@ -75,6 +83,39 @@ function installGlobals(map) {
     }
   }
 }
+
+/**
+ * FileReader 替身。
+ *
+ * Node 里 `typeof FileReader === 'undefined'`，而「复制带图的正文」这条路要
+ * 把 `<img src="resource-nav/asset/x.png">` 内联成 data URL（粘到微信/飞书里
+ * 才显示得出图）。少了这个替身，`new FileReader()` 抛错被 `catch` 吞掉，
+ * 图片全被静默丢掉 —— 测试仍然「通过」，粘出去却是一张破图。
+ *
+ * 只实现 bundle 用到的 readAsDataURL，行为对齐浏览器：异步回调 onload。
+ */
+class FakeFileReader {
+  constructor() {
+    this.result = null
+    this.onload = null
+    this.onerror = null
+  }
+
+  async readAsDataURL(blob) {
+    try {
+      const buf = Buffer.from(await blob.arrayBuffer())
+      const type = (blob && blob.type) || 'application/octet-stream'
+      this.result = 'data:' + type + ';base64,' + buf.toString('base64')
+      fileReads.push(this.result)
+      setImmediate(() => { if (this.onload) this.onload() })
+    } catch (e) {
+      setImmediate(() => { if (this.onerror) this.onerror(e) })
+    }
+  }
+}
+
+/** 每次 readAsDataURL 产出的 data URL，测试里可以断言「图真的被读进来了」 */
+const fileReads = []
 
 /**
  * 加载 bundle 并 apply。
@@ -178,6 +219,7 @@ export function loadClient(opt = {}) {
     confirm: () => true,
     matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
     URL: FakeURL,
+    FileReader: FakeFileReader,
   })
 
   // window 内部的 fetch/document 也指过去，避免 bundle 用 window.fetch 时又断了
@@ -191,7 +233,6 @@ export function loadClient(opt = {}) {
   const runner = new Function('window', 'self', 'globalThis', 'console', source)
   const fakeConsole = { log() {}, info() {}, warn() {}, error() {} }
   runner(fakeWindow, fakeWindow, fakeWindow, fakeConsole)
-
   if (!factoryResult) {
     restore()
     throw new Error('bundle 没有调用 __ModuleLoader__.load')

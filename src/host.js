@@ -19,9 +19,10 @@ import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.j
 import { bookmarksToDoc, parseBookmarksHtml } from './core/bookmarks.js'
 import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGroups, tagStats, ITEM_TYPES } from './core/query.js'
 import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
-import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
+import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { candidatesFor } from './host/openers.js'
+import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
 import { installSelfGuard } from './host/self-guard.js'
@@ -226,8 +227,53 @@ export default {
           return sendJson(res, 200, state())
         }
 
-        if (method === 'GET' && route === 'export') {
-          const s = store.load()
+        if (method === 'POST' && route === 'asset') {
+          // 富文本插图：前端把图片读成 data:URL 丢上来，这里落盘，只回文件名。
+          //
+          // 为什么走「data:URL 上传」而不是让前端把本地路径交给后端自己读：
+          //   从浏览器里拖进来的文件（截图工具、聊天窗、别的网页）根本没有本地路径，
+          //   Chromium 只给你一个 File 对象。能让它工作的唯一通用做法就是读字节。
+          //
+          // 为什么单独放宽上限：图片 base64 之后要涨 1/3，默认 4MB 的 body 上限
+          // 拍一张 4K 截图就顶到了。这里按 ASSET_MAX_BYTES(8MB) 原图算，留足余量。
+          const body = await readBody(req, 12 * 1024 * 1024)
+          const r = saveAsset(dir, body.dataUrl || body.data || '')
+          if (r.error) return sendJson(res, 400, { error: r.error })
+          return sendJson(res, 200, r)
+        }
+
+        if (method === 'GET' && route.startsWith('asset/')) {
+          // 把图原样吐回去。前端直接用 `<img src="resource-nav/asset/xxx.png">`，
+          // 集合里的资源改写器会把相对地址补成完整的代理地址（见 workbench-hub
+          // 的 installResourceRewriter）—— 所以这里**只能是 GET + 相对前缀**，
+          // 换成 fetch + blobURL 在集合里会拿不到图。
+          const name = route.slice('asset/'.length)
+          const hit = readAsset(dir, name)
+          if (!hit) return sendJson(res, 404, { error: '没有这张图：' + name })
+          res.statusCode = 200
+          res.setHeader('content-type', contentTypeOf(name))
+          // 名字就是内容哈希，内容变了名字就变了 —— 可以放心长缓存。
+          res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+          // 双保险：就算有人想办法塞进一个 .png 结尾的 HTML，也别让浏览器猜类型
+          res.setHeader('x-content-type-options', 'nosniff')
+          return res.end(hit.buf)
+        }
+
+        if (method === 'GET' && route === 'asset') {
+          const cur = store.load()
+          return sendJson(res, 200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
+        }
+
+        if (method === 'POST' && route === 'asset/sweep') {
+          // 手动清「没人引用的图」。**不做成自动清理**：删条目可能只是误操作，
+          // 下一秒从备份导回来图就没了。清之前先备份一份库，和别的会动数据的
+          // 动作一个规矩。
+          const cur = store.load()
+          const r = sweepAssets(dir, cur.items)
+          return sendJson(res, 200, { ...state(), swept: r })
+        }
+
+        if (method === 'GET' && route === 'export') {          const s = store.load()
           res.statusCode = 200
           res.setHeader('content-type', 'application/json; charset=utf-8')
           res.setHeader('content-disposition', `attachment; filename="resource-nav-${Date.now()}.json"`)
@@ -438,8 +484,20 @@ export default {
             // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
             // 界面上表现为「删了还在」「刷新后冒出来」
             const keepNodes = body.cascade ? cur.nodes.filter((n) => !ids.has(n.id)) : cur.nodes.filter((n) => n.id !== body.id)
+            // 顺手把指向这些分组的引用清掉：settings.lastNode 还停在刚被删掉的
+            // 那一组时，左栏会没有任何一行高亮（看起来像面板坏了），而
+            // normalizeState 只在**读盘**时兜底 —— 这里是先存再回缓存，
+            // 不主动清的话要等下一次冷启动才会自愈。
+            const settings = { ...cur.settings }
+            if (settings.lastNode && ids.has(settings.lastNode)) settings.lastNode = LAST_NODE_ALL
+            if (settings.collapsed && typeof settings.collapsed === 'object') {
+              const kept = {}
+              for (const k of Object.keys(settings.collapsed)) if (!ids.has(k)) kept[k] = settings.collapsed[k]
+              settings.collapsed = kept
+            }
             store.save({
               ...cur,
+              settings,
               nodes: keepNodes,
               items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
             })
@@ -674,7 +732,7 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：

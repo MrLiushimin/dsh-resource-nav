@@ -472,20 +472,50 @@ test('拖拽卡片：松手后顺序变了，而且不会顺带把那条资源�
   view.unmount()
 })
 
-test('文本类型点一下是复制，不发起 open 请求', async () => {
-  const { Panel, host, fetchStub } = await boot()
+test('文本类型点一下就是复制：不发起 open 请求，也不弹查看器', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
   await host.call('item', { method: 'POST', body: { type: 'text', target: '一段常用文本', title: '话术' } })
   const view = render(Panel)
   await settle()
   view.rerender()
   await settle()
 
+  const writes = []
+  const realCreate = doc.createElement
   const before = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
-  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
-  await settle()
-  const after = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
-  assert.equal(after, before, '文本类型不该调用 open')
-  view.unmount()
+  globalThis.navigator.clipboard = { writeText: (t) => { writes.push(t); return Promise.resolve() } }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    const after = fetchStub.calls.filter((c) => c.url === 'resource-nav/open').length
+    assert.equal(after, before, '文本类型不该调用 open')
+    // 回到原来那种：点一下就复制。中间有一版改成弹查看器让人再点一次复制，
+    // 用户的原话是「太麻烦了」。
+    assert.deepEqual(writes, ['一段常用文本'], '点一下就该把正文塞进剪贴板')
+    assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 0, '不该弹查看器')
+
+    // 看全文走右键菜单，不占左键
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+    await settle()
+    view.rerender()
+    await settle()
+    const look = MR.byText(view.tree, '👁 查看全文').filter((n) => n.type === 'button')[0]
+    assert.ok(look, '右键菜单里要有「查看全文」')
+    MR.fire(look, 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    const dlg = MR.byClass(view.tree, 'rnv-dialog')[0]
+    assert.ok(dlg, '点了查看全文才弹查看器')
+    assert.match(MR.textOf(dlg), /一段常用文本/)
+  } finally {
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    doc.createElement = realCreate
+    view.unmount()
+  }
 })
 
 test('复制文本：clipboard 不存在或被拒时只提示，不抛出未处理的 rejection', async () => {
@@ -507,6 +537,7 @@ test('复制文本：clipboard 不存在或被拒时只提示，不抛出未处�
   process.on('unhandledRejection', onRej)
   try {
     globalThis.navigator.clipboard = { writeText: () => Promise.reject(new Error('权限被策略挡住')) }
+    // 点一下就复制（纯文字不带图，走 writeText 那条）
     MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
     await settle()
     await new Promise((r) => setTimeout(r, 60))
@@ -527,6 +558,214 @@ test('复制文本：clipboard 不存在或被拒时只提示，不抛出未处�
   } finally {
     process.removeListener('unhandledRejection', onRej)
     globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('正文里的图片：卡片上画成图，不是那行 ![..](asset:..) 字面量', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '带图的话术', target: '第一行\n![截图](asset:0123456789abcdef.png)\n第三行' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 图渲染成 <img src="resource-nav/asset/...">（相对前缀，集合里的改写器才认）
+  const imgs = MR.byTag(view.tree, 'img')
+  assert.equal(imgs.length, 1, '正文里那张图要真的画出来')
+  assert.equal(imgs[0].props.src, 'resource-nav/asset/0123456789abcdef.png')
+  // 但不能把原始语法也一起显示出来 —— 那正是用户抱怨的那一行
+  const text = MR.textOf(view.tree)
+  assert.equal(text.includes('](asset:'), false, '不能把 ![..](asset:..) 原样显示给用户')
+  view.unmount()
+})
+
+test('复制带图的文本：给的是 text/html（真图），不是那行 asset: 语法', async () => {  const { Panel, host } = await boot()
+  // 图得先真上传到库的 assets 目录，否则 GET asset/xxx 是 404，
+  // copyRich 里那条 .catch(() => '') 会把图静默吞掉 —— 而测试照样「通过」。
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200, '先把图存进库')
+  const assetName = up.json.name
+  assert.match(assetName, /^[a-f0-9]{16}\.png$/)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '带图的话术', target: '第一行\n![截图](asset:' + assetName + ')' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem {
+    constructor(map) { this.map = map }
+  }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('带图时不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(written.length, 1, '带图要写一次富文本剪贴板')
+    const map = written[0].map
+    assert.ok(map['text/html'], '要带 text/html')
+    assert.ok(map['text/plain'], '也要带 text/plain 兜底')
+    const html = String(await map['text/html'].text())
+    assert.match(html, /<img /, 'html 里要是真图片标签')
+    // 图必须内联成 data URL：资源地址只在本宿主里有意义，粘到微信/飞书是破图
+    assert.match(html, /src="data:image\/png;base64,/, '图片要内联成 data URL')
+    assert.equal(html.includes('](asset:'), false, 'html 里不能有 asset: 语法')
+    assert.equal(html.includes('asset:' + assetName), false, '不能把内部文件名漏给外面')
+    const plain = String(await map['text/plain'].text())
+    assert.match(plain, /第一行/, 'text/plain 兜底里也要有正文（不能给个空串）')
+    assert.equal(plain.includes('](asset:'), false, '纯文字版也不能有语法残留')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('没有 ClipboardItem 时退回只复制文字，不弹失败', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '带图的话术', target: '第一行\n![截图](asset:0123456789abcdef.png)' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const writes = []
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  if (hadItem) delete globalThis.ClipboardItem
+  globalThis.navigator.clipboard = { writeText: (t) => { writes.push(t); return Promise.resolve() } }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(writes.length, 1, '退路也要真的复制点东西到剪贴板')
+    assert.match(writes[0], /第一行/)
+    assert.equal(writes[0].includes('](asset:'), false, '退路里也不能留 asset: 语法')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('编辑器里图片显示成图，不是那行字：分块渲染', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '带图的话术', target: '开头\n![截图](asset:0123456789abcdef.png)' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 右键 → 编辑，打开编辑器
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '✎ 编辑').filter((n) => n.type === 'button')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const editor = MR.byClass(view.tree, 'rnv-rich')[0]
+  assert.ok(editor, '要打开富文本编辑器')
+  const pics = MR.byClass(editor, 'rnv-rblk-pic')
+  assert.equal(pics.length, 1, '图片在编辑器里也要画成图')
+  assert.equal(MR.textOf(editor).includes('](asset:'), false, '编辑器里也不该露出语法')
+  // 文字仍然可编辑（一个 textarea 块）
+  const tas = MR.byTag(editor, 'textarea')
+  assert.equal(tas.length >= 1, true, '文字块要能编辑')
+  assert.match(tas[0].props.value, /开头/)
+  // 顺序也要对：文字块在图前面（图是追加到末尾的，不能反过来插到最前）
+  const box = MR.byClass(editor, 'rnv-rblocks')[0]
+  assert.ok(box, '块容器要在')
+  const kids = box.children
+  assert.equal(kids[0].type, 'textarea', '第一块是文字')
+  const imgAt = kids.findIndex((k) => k.props && String(k.props.className || '').indexOf('rnv-rblk-img') >= 0)
+  assert.ok(imgAt > 0, '图要排在文字后面，不能插到最前')
+  view.unmount()
+})
+
+test('编辑器里点「📷 插图」：图片走 asset 接口存进去，再作为图块追加到末尾', async () => {
+  const { Panel, host, fetchStub, doc } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '待插图', target: '开头一句' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 右键 → 编辑
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '✎ 编辑').filter((n) => n.type === 'button')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 喂一张图给「📷 插图」造出来的 <input type=file>
+  const inputs = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'input') inputs.push(el)
+    return el
+  }
+  const writes = []
+  globalThis.navigator.clipboard = { writeText: (t) => { writes.push(t); return Promise.resolve() } }
+  try {
+    MR.fire(MR.byText(view.tree, '📷 插图').filter((n) => n.type === 'button')[0], 'click')
+    await settle()
+    assert.equal(inputs.length, 1, '要造一个文件选择框')
+    const input = inputs[0]
+    input.files = [{ type: 'image/png', name: '屏幕截图.png', size: 4, arrayBuffer: async () => new Uint8Array([137, 80, 78, 71]).buffer }]
+    input.onchange()
+    await settle()
+    await new Promise((r) => setTimeout(r, 80))
+
+    const up = fetchStub.calls.filter((c) => c.url === 'resource-nav/asset' && c.method === 'POST')
+    assert.equal(up.length, 1, '要走一次 asset 上传')
+    assert.match(String(up[0].body.dataUrl), /^data:image\/png;base64,/, '交上去的要是 data URL')
+
+    view.rerender()
+    await settle()
+    const editor = MR.byClass(view.tree, 'rnv-rich')[0]
+    assert.equal(MR.byClass(editor, 'rnv-rblk-pic').length, 1, '存完要画成图')
+    // 追加到末尾：第一块还是文字，图在后面
+    const box = MR.byClass(editor, 'rnv-rblocks')[0]
+    assert.equal(box.children[0].type, 'textarea', '第一块仍是文字')
+    assert.ok(
+      box.children.findIndex((k) => k.props && String(k.props.className || '').indexOf('rnv-rblk-img') >= 0) > 0,
+      '图夹在末尾，不能被插到最前面',
+    )
+    // 说明文字默认取文件名（去掉扩展名）
+    const cap = MR.byClass(editor, 'rnv-rblk-cap')[0]
+    assert.ok(cap, '图块要有个说明输入框')
+    assert.equal(cap.props.value, '屏幕截图', '默认说明用文件名去掉扩展名，空着不如有个大致印象')
+  } finally {
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    doc.createElement = realCreate
     view.unmount()
   }
 })
@@ -1486,6 +1725,86 @@ test('折叠状态写进存档，重开面板还是折着的', async () => {
     0,
     '重开面板时父组仍然是折叠的',
   )
+  view2.unmount()
+})
+
+/**
+ * 左栏停在哪一组，必须跟着存档走。
+ *
+ * 面板是嵌在 DSH 主界面里的槽位：用户切去别的页面再切回来，组件是原地
+ * 重建的（不是浏览器刷新），所有 useState 回到初始值。不放存档的话每次
+ * 回来都跳回「全部资源」，层级一深就得重新点一遍。
+ */
+test('左栏选过的分组写进存档，重开面板仍停在那一组', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  const p = await host.call('node', { method: 'POST', body: { name: '常用' } })
+  const pid = p.json.nodes.find((x) => x.name === '常用').id
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '在常用里的', target: '嗯', nodeId: pid } })
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '没归组的', target: '唔' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const row = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('常用'))
+  MR.fire(row, 'click', { stopPropagation() {} })
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 切过去之后，只看得见那一组的东西
+  assert.equal(MR.textOf(view.tree).includes('在常用里的'), true, '点了就切过去')
+  const st = await host.call('state')
+  assert.equal(st.json.settings.lastNode, pid, '停在哪一组要落到 settings.lastNode')
+  assert.ok(
+    fetchStub.calls.some((c) => c.url === 'resource-nav/settings' && c.body && c.body.lastNode === pid),
+    '确实走了 settings 接口',
+  )
+  view.unmount()
+
+  // 重新挂一个 Panel（等价于切走再切回来）：仍停在「常用」，不是「全部资源」
+  const view2 = render(Panel)
+  await settle()
+  view2.rerender()
+  await settle()
+  const rows = MR.byClass(view2.tree, 'rnv-node')
+  const active = rows.filter((r) => r.props && r.props['data-active'] === '1')
+  assert.equal(active.length, 1, '左栏必须有一行是高亮的（否则看起来像面板坏了）')
+  assert.match(MR.textOf(active[0]), /常用/, '高亮的是上次那一组')
+  view2.unmount()
+})
+
+test('存档里记的分组被删了：回到「全部资源」，不留一个谁都不高亮的选中态', async () => {
+  const { Panel, host } = await boot()
+  const p = await host.call('node', { method: 'POST', body: { name: '临时组' } })
+  const pid = p.json.nodes.find((x) => x.name === '临时组').id
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '临时组里的', target: '嗯', nodeId: pid } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  const row = MR.byClass(view.tree, 'rnv-node').find((r) => MR.textOf(r).includes('临时组'))
+  MR.fire(row, 'click', { stopPropagation() {} })
+  await settle()
+  assert.equal((await host.call('state')).json.settings.lastNode, pid)
+  view.unmount()
+
+  // 这一组被删掉了（用户在别处删的，或者从备份替换了整库）
+  await host.call('node', { method: 'POST', body: { id: pid, delete: true, cascade: true } })
+  // 存档里那笔也得跟着清掉，不能留一个指向已删分组的 id。
+  // （客户端有兜底，光看界面看不出这条，所以直接查接口。）
+  assert.equal((await host.call('state')).json.settings.lastNode, '*', '删分组时要把 lastNode 清回去')
+
+  const view2 = render(Panel)
+  await settle()
+  view2.rerender()
+  await settle()
+  const rows = MR.byClass(view2.tree, 'rnv-node')
+  const active = rows.filter((r) => r.props && r.props['data-active'] === '1')
+  assert.equal(active.length, 1, '仍然要有一行高亮')
+  assert.match(MR.textOf(active[0]), /全部资源/, '回落到「全部资源」')
   view2.unmount()
 })
 

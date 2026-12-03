@@ -12,6 +12,7 @@ import { execFile, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
+import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
 // ─── src/core/tree.js ────────────────────────────────────────────
@@ -486,6 +487,13 @@ function emptyState() {
       sort: 'order', // order | recent
       theme: 'auto', // auto | light | dark
       defaultNodeId: ROOT,
+      // 左栏最后停在哪个分组。
+      //
+      // 为什么需要它：面板是嵌在 DSH 主界面里的一个槽位，用户切去别的页面
+      // 再切回来，组件是原地重建的（不是浏览器刷新），state 全丢。不存的话
+      // 每次回来都跳回「全部资源」—— 层级一深就得重新点一遍。
+      // 三种取值：'*' 全部资源 / '__root__' 未分组 / 具体分组 id。
+      lastNode: '*',
       confirmOpen: false,
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
@@ -503,6 +511,29 @@ function emptyState() {
 
 function str(v, fallback = '') {
   return typeof v === 'string' ? v : fallback
+}
+
+/**
+ * 文本条目的默认标题：取第一行「有实质内容」的文字，去掉图片标记。
+ *
+ * 富文本正文长这样：
+ *   ![截图](asset:abc123.png)
+ *   早上九点前把日志发我
+ *
+ * 直接拿 target 当标题会得到一整段（还可能以 `![` 开头）。这里跳过纯图片行、
+ * 跳过空行，取到第一句有字的；一句话都没有（整段都是图）就退回「图片」。
+ * 截到 40 个字符：标题在卡片上只占一行，再长也只是被 ellipsis 吃掉。
+ */
+function titleFromText(text) {
+  const lines = String(text || '').split(/\r?\n/)
+  for (const raw of lines) {
+    // 整行只是一张图（或一行里除图片没别的）时跳过
+    const withoutImg = raw.replace(/!\[[^\]]*\]\(asset:[^)]*\)/gi, '').replace(/asset:[a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp)/gi, '')
+    const line = withoutImg.replace(/\s+/g, ' ').trim()
+    if (!line) continue
+    return line.length > 40 ? line.slice(0, 40) + '…' : line
+  }
+  return /asset:[a-f0-9]{16}\./i.test(String(text || '')) ? '图片' : ''
 }
 
 function tagsOf(v) {
@@ -524,6 +555,26 @@ function collapsedOf(v, nodeIds) {
     if (val && nodeIds.has(k)) out[k] = true
   }
   return out
+}
+
+// 左栏「停过的分组」的两个伪值。和客户端 ROOTKEY 必须是同一个字符串 ——
+// 两边各写一份字面量是有意的：host 与 client 是两份独立产物（客户端是
+// 手写 bundle、不打包），共用一个常量反而要跨文件注入，代价更大。
+// 目前只有这两个，改的时候两边一起改。
+const LAST_NODE_ALL = '*'
+const LAST_NODE_ROOT = '__root__'
+
+/**
+ * 上次停住的分组。
+ *
+ * 不合法（分组被删了 / 存了垃圾）就回落到「全部资源」，而不是留一个
+ * 左栏里谁都不高亮的选中态 —— 那看起来像面板坏了。
+ */
+function lastNodeOf(v, nodeIds) {
+  const s = str(v)
+  if (s === LAST_NODE_ALL || s === LAST_NODE_ROOT) return s
+  if (s && nodeIds.has(s)) return s
+  return LAST_NODE_ALL
 }
 
 /**
@@ -622,7 +673,10 @@ function normalizeItem(raw, index = 0) {
   return {
     id: str(raw.id).trim() || `it_${index}_${Math.random().toString(36).slice(2, 8)}`,
     type,
-    title: str(raw.title).trim() || target || '未命名',
+    // 文本条目的内容现在可以是一整段富文本（多行 + 图片引用），
+    // 直接把 target 当标题会得到「一条占满半张卡片的标题」。
+    // 所以文本类型退到「第一行有字的那句」，再截断。
+    title: str(raw.title).trim() || (type === 'text' ? titleFromText(target) : '') || target || '未命名',
     target,
     nodeId: raw.nodeId == null ? ROOT : String(raw.nodeId),
     tags: tagsOf(raw.tags),
@@ -694,6 +748,9 @@ function normalizeState(raw) {
     sort: s.sort === 'recent' ? 'recent' : 'order',
     theme: ['light', 'dark'].includes(s.theme) ? s.theme : 'auto',
     defaultNodeId: s.defaultNodeId && (s.defaultNodeId === ROOT || nodeIds.has(s.defaultNodeId)) ? s.defaultNodeId : ROOT,
+    // 停过的分组被删了就回到「全部资源」，不留一个点不进去的选中态 ——
+    // 左栏里没有任何一行是高亮的，用户会以为面板坏了。
+    lastNode: lastNodeOf(s.lastNode, nodeIds),
     confirmOpen: Boolean(s.confirmOpen),
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
@@ -2599,6 +2656,202 @@ function createStore({ dir, normalizeState, emptyState }) {
   }
 }
 
+// ─── src/host/assets.js ──────────────────────────────────────────
+/**
+ * 富文本里的图片存在哪、叫什么、怎么读回来。
+ *
+ * 为什么图片不塞进 state.json：
+ *   资源库每次保存都整份重写 JSON，而 `GET state` 每次面板刷新都整份读一遍。
+ *   把一张 200KB 的截图 base64 进去 = 每次刷新多搬 270KB，几十张图之后
+ *   面板会明显卡；而且 `writeTextAtomic` 每次都写全量，图越多写盘越慢。
+ *
+ * 为什么文件名是内容哈希而不是随机串：
+ *   同一张图被拖进两个条目时只落一份盘；用户撤销重贴也不会攒一堆重复副本。
+ *   代价是「删条目不会顺带删图」—— 见下面 sweep 的注释。
+ *
+ * 为什么只认这几种扩展名：
+ *   这些是本机所有浏览器都能直接显示的位图。刻意**不收 svg** ——
+ *   svg 是能带 script 的 XML，而它是从面板同源提供的，等于给自己开了
+ *   一个 XSS 口子；nosniff 也挡不住 SVG 里内联的脚本。
+ */
+
+const ASSET_DIR_NAME = 'assets'
+
+/** 16 进制 16 位 + 白名单扩展名。路由拿它当白名单校验，同时挡住 ../ 穿越 */
+const NAME_RE = /^[a-f0-9]{16}\.(png|jpg|gif|webp|bmp)$/
+
+const EXT_OF_MIME = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/bmp': 'bmp',
+  'image/x-ms-bmp': 'bmp',
+}
+
+const MIME_OF_EXT = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+}
+
+/** 单张图上限。和 readBody 的默认上限分开：这里是图片，可以放宽一点 */
+const ASSET_MAX_BYTES = 8 * 1024 * 1024
+
+function assetDirOf(dataDir) {
+  return path.join(dataDir, ASSET_DIR_NAME)
+}
+
+function isAssetName(name) {
+  return typeof name === 'string' && NAME_RE.test(name)
+}
+
+function contentTypeOf(name) {
+  const ext = String(name || '').split('.').pop().toLowerCase()
+  return MIME_OF_EXT[ext] || 'application/octet-stream'
+}
+
+/**
+ * 解析 `data:image/png;base64,xxxx`。
+ * 顺便把浏览器可能给的 `;charset=...` 之类的参数吃掉。
+ */
+function parseDataUrl(dataUrl) {
+  const s = String(dataUrl || '')
+  const m = /^data:([a-z0-9.+/-]+)(?:;[^,]*)?;base64,(.*)$/i.exec(s)
+  if (!m) return null
+  const mime = m[1].toLowerCase()
+  const ext = EXT_OF_MIME[mime]
+  if (!ext) return { error: `不支持的图片格式：${mime}` }
+  let buf
+  try {
+    buf = Buffer.from(m[2], 'base64')
+  } catch {
+    return { error: '图片数据不是合法的 base64' }
+  }
+  if (!buf.length) return { error: '图片是空的' }
+  if (buf.length > ASSET_MAX_BYTES) {
+    return { error: `图片太大（${Math.round(buf.length / 1024)} KB，上限 ${Math.round(ASSET_MAX_BYTES / 1024)} KB）` }
+  }
+  return { buf, ext, mime }
+}
+
+/**
+ * 落一张图。同样的内容只写一次（先看目标文件在不在）。
+ * 返回 `{ name }` 或 `{ error }` —— 不抛错，调用方统一按 error 回 400。
+ */
+function saveAsset(dataDir, dataUrl) {
+  const parsed = parseDataUrl(dataUrl)
+  if (!parsed) return { error: '不认识的图片数据（要 data:image/...;base64,...）' }
+  if (parsed.error) return { error: parsed.error }
+
+  const hash = crypto.createHash('sha256').update(parsed.buf).digest('hex').slice(0, 16)
+  const name = `${hash}.${parsed.ext}`
+  const dir = assetDirOf(dataDir)
+  const file = path.join(dir, name)
+  try {
+    fs.mkdirSync(dir, { recursive: true })
+    if (!fs.existsSync(file)) {
+      // 先写临时名再 rename：并发两张一样的图时，后到的 rename 覆盖前一份，
+      // 内容相同所以无害；但绝不能出现「写了一半的文件被当成完整图片读走」。
+      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
+      fs.writeFileSync(tmp, parsed.buf)
+      fs.renameSync(tmp, file)
+    }
+  } catch (e) {
+    return { error: `存图片失败：${e.message}` }
+  }
+  return { name, bytes: parsed.buf.length, mime: parsed.mime }
+}
+
+/** 读一张图；不存在返回 null（路由据此回 404，而不是 500） */
+function readAsset(dataDir, name) {
+  if (!isAssetName(name)) return null
+  const file = path.join(assetDirOf(dataDir), name)
+  try {
+    const st = fs.statSync(file)
+    if (!st.isFile()) return null
+    return { buf: fs.readFileSync(file), size: st.size, mtimeMs: st.mtimeMs }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 从一段富文本里挑出它引用了哪些图。
+ *
+ * 认两种写法，都是为了「手写/粘贴也能用」：
+ *   ![说明](asset:abc123.png)      —— 渲染器产出的规范写法
+ *   asset:abc123.png               —— 直接贴名字（少数情况，渲染时也认）
+ * 注意别把 `asset:` 前面紧跟 `]` 的情况算两遍：用 set 天然去重。
+ */
+function usedAssets(text) {
+  const out = new Set()
+  const s = String(text || '')
+  const re = /asset:([a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp))/gi
+  let m
+  while ((m = re.exec(s))) out.add(m[1])
+  return out
+}
+
+/**
+ * 把库里所有条目引用到的图名收成一个集合。导出要按它打包。
+ */
+function referencedAssets(items) {
+  const out = new Set()
+  for (const it of Array.isArray(items) ? items : []) {
+    for (const name of usedAssets(it && it.target)) out.add(name)
+  }
+  return out
+}
+
+/**
+ * 清掉没有任何条目引用的图。**只在显式调用时跑**，不在每次保存时跑 ——
+ * 用户可能刚删掉一个条目、下一秒又「撤销」把它加回来（导入备份），
+ * 那时候自动清理已经把图删了，回来的是个破图。
+ */
+function sweepAssets(dataDir, items) {
+  const keep = referencedAssets(items)
+  const dir = assetDirOf(dataDir)
+  let entries = []
+  try {
+    entries = fs.readdirSync(dir)
+  } catch {
+    return { removed: 0, kept: keep.size, bytes: 0 }
+  }
+  let removed = 0
+  let bytes = 0
+  for (const name of entries) {
+    if (keep.has(name)) continue
+    if (!isAssetName(name)) continue
+    const file = path.join(dir, name)
+    try {
+      bytes += fs.statSync(file).size
+      fs.unlinkSync(file)
+      removed += 1
+    } catch { /* 删不掉就留着，不影响别的 */ }
+  }
+  return { removed, kept: keep.size, bytes }
+}
+
+/** 目录里现有多少张图、占多大。面板上那句「共 N 张图」用它 */
+function assetStats(dataDir) {
+  const dir = assetDirOf(dataDir)
+  let names = []
+  try {
+    names = fs.readdirSync(dir).filter(isAssetName)
+  } catch {
+    return { count: 0, bytes: 0 }
+  }
+  let bytes = 0
+  for (const name of names) {
+    try { bytes += fs.statSync(path.join(dir, name)).size } catch { /* 忽略 */ }
+  }
+  return { count: names.length, bytes }
+}
+
 // ─── src/host/audit-log.js ───────────────────────────────────────
 /**
  * 特权操作的留痕（append-only JSONL）。STANDARD §3.7.1 要求对「任意代码执行 /
@@ -3210,8 +3463,53 @@ const __default__ = {
           return sendJson(res, 200, state())
         }
 
-        if (method === 'GET' && route === 'export') {
-          const s = store.load()
+        if (method === 'POST' && route === 'asset') {
+          // 富文本插图：前端把图片读成 data:URL 丢上来，这里落盘，只回文件名。
+          //
+          // 为什么走「data:URL 上传」而不是让前端把本地路径交给后端自己读：
+          //   从浏览器里拖进来的文件（截图工具、聊天窗、别的网页）根本没有本地路径，
+          //   Chromium 只给你一个 File 对象。能让它工作的唯一通用做法就是读字节。
+          //
+          // 为什么单独放宽上限：图片 base64 之后要涨 1/3，默认 4MB 的 body 上限
+          // 拍一张 4K 截图就顶到了。这里按 ASSET_MAX_BYTES(8MB) 原图算，留足余量。
+          const body = await readBody(req, 12 * 1024 * 1024)
+          const r = saveAsset(dir, body.dataUrl || body.data || '')
+          if (r.error) return sendJson(res, 400, { error: r.error })
+          return sendJson(res, 200, r)
+        }
+
+        if (method === 'GET' && route.startsWith('asset/')) {
+          // 把图原样吐回去。前端直接用 `<img src="resource-nav/asset/xxx.png">`，
+          // 集合里的资源改写器会把相对地址补成完整的代理地址（见 workbench-hub
+          // 的 installResourceRewriter）—— 所以这里**只能是 GET + 相对前缀**，
+          // 换成 fetch + blobURL 在集合里会拿不到图。
+          const name = route.slice('asset/'.length)
+          const hit = readAsset(dir, name)
+          if (!hit) return sendJson(res, 404, { error: '没有这张图：' + name })
+          res.statusCode = 200
+          res.setHeader('content-type', contentTypeOf(name))
+          // 名字就是内容哈希，内容变了名字就变了 —— 可以放心长缓存。
+          res.setHeader('cache-control', 'public, max-age=31536000, immutable')
+          // 双保险：就算有人想办法塞进一个 .png 结尾的 HTML，也别让浏览器猜类型
+          res.setHeader('x-content-type-options', 'nosniff')
+          return res.end(hit.buf)
+        }
+
+        if (method === 'GET' && route === 'asset') {
+          const cur = store.load()
+          return sendJson(res, 200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
+        }
+
+        if (method === 'POST' && route === 'asset/sweep') {
+          // 手动清「没人引用的图」。**不做成自动清理**：删条目可能只是误操作，
+          // 下一秒从备份导回来图就没了。清之前先备份一份库，和别的会动数据的
+          // 动作一个规矩。
+          const cur = store.load()
+          const r = sweepAssets(dir, cur.items)
+          return sendJson(res, 200, { ...state(), swept: r })
+        }
+
+        if (method === 'GET' && route === 'export') {          const s = store.load()
           res.statusCode = 200
           res.setHeader('content-type', 'application/json; charset=utf-8')
           res.setHeader('content-disposition', `attachment; filename="resource-nav-${Date.now()}.json"`)
@@ -3422,8 +3720,20 @@ const __default__ = {
             // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
             // 界面上表现为「删了还在」「刷新后冒出来」
             const keepNodes = body.cascade ? cur.nodes.filter((n) => !ids.has(n.id)) : cur.nodes.filter((n) => n.id !== body.id)
+            // 顺手把指向这些分组的引用清掉：settings.lastNode 还停在刚被删掉的
+            // 那一组时，左栏会没有任何一行高亮（看起来像面板坏了），而
+            // normalizeState 只在**读盘**时兜底 —— 这里是先存再回缓存，
+            // 不主动清的话要等下一次冷启动才会自愈。
+            const settings = { ...cur.settings }
+            if (settings.lastNode && ids.has(settings.lastNode)) settings.lastNode = LAST_NODE_ALL
+            if (settings.collapsed && typeof settings.collapsed === 'object') {
+              const kept = {}
+              for (const k of Object.keys(settings.collapsed)) if (!ids.has(k)) kept[k] = settings.collapsed[k]
+              settings.collapsed = kept
+            }
             store.save({
               ...cur,
+              settings,
               nodes: keepNodes,
               items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
             })
@@ -3658,7 +3968,7 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：

@@ -26,6 +26,19 @@ window.__ModuleLoader__.load({
 
     var ROOTKEY = '__root__'
 
+    
+    function lastNodeToSel(v) {
+      if (v === ROOTKEY) return null
+      if (typeof v === 'string' && v && v !== '*') return v
+      return '*'
+    }
+
+    
+    function selToLastNode(sel) {
+      if (sel === null) return ROOTKEY
+      return sel === '*' ? '*' : String(sel)
+    }
+
     function glyphOf(t) { return (TYPE_MAP[t] || {}).glyph || '•' }
     function labelOf(t) { return (TYPE_MAP[t] || {}).label || t }
 
@@ -117,6 +130,39 @@ window.__ModuleLoader__.load({
       '.rnv-card-top{display:flex;align-items:center;gap:5px}',
       '.rnv-card-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}',
       '.rnv-card-target{font-size:11px;color:var(--dsw-alias-label-tertiary,#999);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+
+      '.rnv-rt{font-size:12px;line-height:1.5;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary,#555)}',
+      '.rnv-rt-line{min-height:1.5em}',
+      '.rnv-rt-compact{max-height:76px;overflow:hidden;font-size:11px;line-height:1.45;color:var(--dsw-alias-label-tertiary,#888)}',
+      '.rnv-rt-img{display:block;max-width:100%;max-height:160px;border-radius:6px;margin:3px 0;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08));object-fit:contain;background:rgba(0,0,0,.02)}',
+      '.rnv-rt-img[data-broken="1"]{min-width:54px;min-height:34px;border-style:dashed}',
+      '.rnv-rt-more{font-size:10px;opacity:.55;padding:1px 0}',
+
+      '.rnv-viewer-img{display:block;max-width:100%;max-height:66vh;margin:0 auto;border-radius:8px;cursor:zoom-out}',
+      '.rnv-viewer-body{max-height:70vh;overflow:auto}',
+
+      '.rnv-rich{display:flex;flex-direction:column;gap:6px}',
+      '.rnv-rich-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}',
+      '.rnv-rich-hint{font-size:11px;color:var(--dsw-alias-label-tertiary,#999)}',
+      '.rnv-rich-ta{width:100%;min-height:128px;max-height:44vh;resize:vertical;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit;font:inherit;line-height:1.55;box-sizing:border-box}',
+      '.rnv-rich-ta:focus{outline:none;border-color:var(--dsw-alias-accent,#3b82f6)}',
+
+      '.rnv-rich-ta[data-drag="1"]{border-color:var(--dsw-alias-accent,#3b82f6);background:rgba(59,130,246,.05)}',
+
+      '.rnv-rblocks{display:flex;flex-direction:column;gap:6px}',
+      '.rnv-rblk-ta{min-height:56px;max-height:30vh}',
+      '.rnv-rblk-img{position:relative;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.015)}',
+      '.rnv-rblk-pic{display:block;max-width:100%;max-height:220px;margin:0 auto;border-radius:6px;object-fit:contain}',
+      '.rnv-rblk-pic[data-broken="1"]{min-width:80px;min-height:48px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.2))}',
+      '.rnv-rblk-bar{display:flex;align-items:center;gap:6px;margin-top:5px}',
+      '.rnv-rblk-cap{flex:1;min-width:0;font-size:11px;padding:3px 7px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit}',
+      '.rnv-rblk-cap:focus{outline:none;border-color:var(--dsw-alias-accent,#3b82f6)}',
+      '.rnv-rich-err{font-size:11px;color:#e5484d}',
+      '.rnv-rich-preview-h{font-size:11px;color:var(--dsw-alias-label-tertiary,#999);margin-top:2px}',
+      '.rnv-rich-preview{padding:8px;border-radius:8px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.12))}',
+      '.rnv-emopanel{display:flex;flex-wrap:wrap;gap:3px;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));max-height:132px;overflow:auto}',
+
+      '.rnv-row-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;line-height:1.4;max-height:2.8em}',
       '.rnv-tagpick{display:flex;flex-wrap:wrap;gap:3px;align-items:center;margin-top:4px}',
       '.rnv-tagpick-h{font-size:10px;opacity:.55}',
       '.rnv-card-tags{display:flex;gap:3px;flex-wrap:wrap;margin-top:auto}',
@@ -330,8 +376,7 @@ window.__ModuleLoader__.load({
     }
 
     
-    function downloadText(filename, text) {
-      var blob = new Blob([text], { type: 'application/json' })
+    function downloadText(filename, text) {      var blob = new Blob([text], { type: 'application/json' })
       var url = URL.createObjectURL(blob)
       var a = document.createElement('a')
       a.href = url
@@ -341,6 +386,201 @@ window.__ModuleLoader__.load({
       document.body.removeChild(a)
 
       setTimeout(function () { URL.revokeObjectURL(url) }, 2000)
+    }
+
+    
+    function pickImage(onDataUrl, onError) {
+      var input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'image/png,image/jpeg,image/gif,image/webp,image/bmp'
+      input.onchange = function () {
+        var file = input.files && input.files[0]
+        if (!file) return
+        var reader = new FileReader()
+        reader.onload = function () {
+          try {
+            onDataUrl(String(reader.result || ''), file)
+          } catch (e) {
+            if (onError) onError(e)
+          }
+        }
+        reader.onerror = function () { if (onError) onError(new Error('这张图读不了')) }
+        reader.readAsDataURL(file)
+      }
+      input.click()
+    }
+
+    
+
+    var ASSET_RE = /!\[([^\]\n]*)\]\(asset:([a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp))\)/gi
+    var ASSET_BARE_RE = /(^|[\s(])asset:([a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp))/gi
+
+    function assetUrl(name) {
+
+      return API + 'asset/' + name
+    }
+
+    
+    function richParts(text) {
+      var s = String(text || '')
+      var out = []
+      var last = 0
+      var m
+      ASSET_RE.lastIndex = 0
+      while ((m = ASSET_RE.exec(s))) {
+        if (m.index > last) out.push({ kind: 'text', text: s.slice(last, m.index) })
+        out.push({ kind: 'img', alt: m[1], name: m[2] })
+        last = m.index + m[0].length
+      }
+      if (last < s.length) out.push({ kind: 'text', text: s.slice(last) })
+
+      var out2 = []
+      for (var i = 0; i < out.length; i += 1) {
+        var seg = out[i]
+        if (seg.kind !== 'text') { out2.push(seg); continue }
+        var rest = seg.text
+        var l2 = 0
+        var m2
+        ASSET_BARE_RE.lastIndex = 0
+        while ((m2 = ASSET_BARE_RE.exec(rest))) {
+          var at = m2.index + m2[1].length
+          if (at > l2) out2.push({ kind: 'text', text: rest.slice(l2, at) })
+          out2.push({ kind: 'img', alt: '', name: m2[2] })
+          l2 = at + m2[0].length - m2[1].length
+        }
+        if (l2 < rest.length) out2.push({ kind: 'text', text: rest.slice(l2) })
+      }
+      return out2
+    }
+
+    
+    function namesInRich(text) {
+      var out = []
+      var seen = {}
+      var parts = richParts(text)
+      for (var i = 0; i < parts.length; i += 1) {
+        var p = parts[i]
+        if (p.kind === 'img' && !seen[p.name]) { seen[p.name] = 1; out.push(p.name) }
+      }
+      return out
+    }
+
+    
+    function RichText(props) {
+      var parts = richParts(props.text)
+      var compact = Boolean(props.compact)
+      var maxImages = compact ? 1 : 200
+      var maxLines = compact ? 3 : 2000
+      var usedImages = 0
+      var linesLeft = maxLines
+      var out = []
+      var buf = ''
+
+      function flushText() {
+        if (!buf) return
+
+        var lines = buf.split('\n')
+        for (var i = 0; i < lines.length && linesLeft > 0; i += 1) {
+          out.push(h('div', { key: 'rl' + out.length, className: 'rnv-rt-line' }, lines[i] || '\u00a0'))
+          linesLeft -= 1
+        }
+        buf = ''
+      }
+
+      for (var i = 0; i < parts.length; i += 1) {
+        var p = parts[i]
+        if (p.kind === 'text') { buf += p.text; continue }
+        flushText()
+        if (usedImages >= maxImages) {
+
+          out.push(h('div', { key: 'rm' + out.length, className: 'rnv-rt-more' }, '…还有更多图，点开看'))
+          continue
+        }
+        usedImages += 1
+        out.push(h('img', {
+          key: 'ri' + out.length,
+          className: 'rnv-rt-img',
+          src: assetUrl(p.name),
+          alt: p.alt || '',
+          title: p.alt || p.name,
+
+          onError: function (e) {
+            if (e && e.target) e.target.setAttribute('data-broken', '1')
+          },
+        }))
+      }
+      flushText()
+      if (!out.length) return h('div', { className: 'rnv-rt-line' }, '（空）')
+      return h('div', { className: compact ? 'rnv-rt rnv-rt-compact' : 'rnv-rt' }, out)
+    }
+
+    
+    function richHasImage(text) {
+      return namesInRich(text).length > 0
+    }
+
+    
+    var ASSET_RAW_RE = /!\[([^\]\n]*)\]\(asset:([a-f0-9]{16}\.(?:png|jpg|gif|webp|bmp))\)/gi
+    function richBlocks(text) {
+      var s = String(text || '')
+      var out = []
+      var last = 0
+      var m
+      ASSET_RAW_RE.lastIndex = 0
+      while ((m = ASSET_RAW_RE.exec(s))) {
+        if (m.index > last) out.push({ kind: 'text', text: s.slice(last, m.index) })
+        out.push({ kind: 'img', name: m[2], alt: m[1], raw: m[0] })
+        last = m.index + m[0].length
+      }
+      out.push({ kind: 'text', text: s.slice(last) })
+      return out
+    }
+
+    function joinBlocks(bs) {
+      var out = ''
+      for (var i = 0; i < bs.length; i += 1) out += bs[i].kind === 'img' ? bs[i].raw : bs[i].text
+      return out
+    }
+
+    
+    function stripRich(text) {
+      var parts = richParts(text)
+      var out = ''
+      for (var i = 0; i < parts.length; i += 1) {
+        if (parts[i].kind === 'text') { out += parts[i].text; continue }
+        out += parts[i].alt ? '[' + parts[i].alt + ']' : '[图片]'
+      }
+      return out.replace(/\n{3,}/g, '\n\n').trim()
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+    }
+
+    
+    function richHtml(text, dataUrls) {
+      var parts = richParts(text)
+      var html = []
+      var buf = ''
+      function flush() {
+        if (!buf) return
+        html.push('<div>' + escapeHtml(buf).replace(/\n/g, '<br>') + '</div>')
+        buf = ''
+      }
+      for (var i = 0; i < parts.length; i += 1) {
+        var p = parts[i]
+        if (p.kind === 'text') { buf += p.text; continue }
+        flush()
+        var d = dataUrls && dataUrls[p.name]
+        if (d) html.push('<img src="' + d + '" alt="' + escapeHtml(p.alt || '') + '">')
+      }
+      flush()
+      return html.join('')
     }
 
     
@@ -751,6 +991,45 @@ window.__ModuleLoader__.load({
     
 
     
+    function RichTextViewer(props) {
+      var item = props.item
+      var names = namesInRich(item.target)
+      var copySt = useState('复制全文')
+      var copyLabel = copySt[0]
+      var setCopyLabel = copySt[1]
+      var zoomSt = useState(null)
+      var zoom = zoomSt[0]
+      var setZoom = zoomSt[1]
+
+      function doCopy() {
+
+        props.onCopy(item)
+        setCopyLabel('已复制 ✓')
+        setTimeout(function () { setCopyLabel('复制全文') }, 1400)
+      }
+
+      return h(
+        Dialog,
+        { label: '查看文本', onCancel: props.onCancel, onSubmit: doCopy },
+        h('h3', { className: 'rnv-dialog-title' }, item.icon ? item.icon + ' ' : '✎ ', item.title || '未命名'),
+        h('div', { className: 'rnv-viewer-body' },
+          h(RichText, { text: item.target }),
+        ),
+        names.length
+          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图')
+          : null,
+        h('div', { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount' }, item.target.length + ' 个字符'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '关闭'),
+          h('button', { className: 'rnv-btn', onClick: function () { props.onEdit(item) } }, '编辑'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: doCopy }, copyLabel),
+        ),
+      )
+    }
+
+    
+
+    
     function ImportWizard(props) {
       var plan = props.plan
       var state = props.state || {}
@@ -1002,6 +1281,241 @@ window.__ModuleLoader__.load({
         { className: 'rnv-field' },
         props.label ? h('label', null, props.label) : null,
         props.children,
+      )
+    }
+
+    
+
+    var EMOJI_PRESETS = [
+      '😀', '😄', '😁', '🙂', '😉', '😍', '🤔', '😅',
+      '😂', '👍', '👎', '👌', '🙏', '💪', '👏', '🔥',
+      '✅', '❌', '⚠️', '❓', '❗', '💡', '📌', '🔖',
+      '⭐', '❤️', '🎯', '🚀', '⚡', '🎉', '🕐', '📅',
+    ]
+
+    
+    function RichEditor(props) {
+      var taRefs = useRef({})
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+      var errSt = useState('')
+      var err = errSt[0]
+      var setErr = errSt[1]
+      var emoSt = useState(false)
+      var emoOpen = emoSt[0]
+      var setEmoOpen = emoSt[1]
+      var dragSt2 = useState(false)
+      var dragging = dragSt2[0]
+      var setDragging = dragSt2[1]
+      var blocks = richBlocks(props.value)
+
+      function setBlocks(bs) {
+
+        var merged = []
+        for (var k = 0; k < bs.length; k += 1) {
+          var b = bs[k]
+          if (b.kind === 'text' && merged.length && merged[merged.length - 1].kind === 'text') {
+            merged[merged.length - 1] = { kind: 'text', text: merged[merged.length - 1].text + b.text }
+          } else {
+            merged.push(b)
+          }
+        }
+        props.onChange(joinBlocks(merged))
+      }
+
+      
+      function taAt(i) {
+        return taRefs.current ? taRefs.current['t' + i] : null
+      }
+
+      
+      function insertInto(i, snippet) {
+        var el = taAt(i)
+        var text = blocks[i] && blocks[i].kind === 'text' ? blocks[i].text : ''
+        var at = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length
+        var end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : at
+        var next = text.slice(0, at) + snippet + text.slice(end)
+        var bs = blocks.slice()
+        bs[i] = { kind: 'text', text: next }
+        setBlocks(bs)
+        setTimeout(function () {
+          var again = taAt(i)
+          if (!again) return
+          try {
+            var pos = at + snippet.length
+            again.selectionStart = pos
+            again.selectionEnd = pos
+            again.focus()
+          } catch (e) {  }
+        }, 0)
+      }
+
+      
+      function insertEmoji(em) {
+        var lastText = -1
+        for (var i = 0; i < blocks.length; i += 1) if (blocks[i].kind === 'text') lastText = i
+        if (lastText < 0) {
+          var bs = blocks.concat([{ kind: 'text', text: em }])
+          setBlocks(bs)
+          return
+        }
+        insertInto(lastText, em)
+      }
+
+      
+      function addImage(dataUrl, label) {
+        setErr('')
+        setBusy(true)
+        req('asset', { method: 'POST', body: { dataUrl: dataUrl } })
+          .then(function (r) {
+            setBusy(false)
+            if (!r || !r.name) { setErr((r && r.error) || '这张图没存进去'); return }
+            var alt = String(label || '').replace(/\.[^.]+$/, '').replace(/[\[\]\n]/g, ' ').trim()
+            var bs = richBlocks(props.value)
+
+            var last = bs[bs.length - 1]
+            if (last && last.kind === 'text' && last.text && !/\n$/.test(last.text)) {
+              bs[bs.length - 1] = { kind: 'text', text: last.text + '\n' }
+            }
+            bs.push({ kind: 'img', name: r.name, alt: alt, raw: '![' + alt + '](asset:' + r.name + ')' })
+            bs.push({ kind: 'text', text: '\n' })
+            setBlocks(bs)
+          })
+          .catch(function (e) { setBusy(false); setErr(e.message) })
+      }
+
+      function removeImage(i) {
+        var bs = blocks.slice()
+        bs.splice(i, 1)
+        setBlocks(bs)
+      }
+
+      function editAlt(i, v) {
+        var b = blocks[i]
+        if (!b || b.kind !== 'img') return
+        var alt = String(v || '').replace(/[\[\]\n]/g, ' ')
+        var bs = blocks.slice()
+        bs[i] = { kind: 'img', name: b.name, alt: alt, raw: '![' + alt + '](asset:' + b.name + ')' }
+        setBlocks(bs)
+      }
+
+      function onPaste(e) {
+        var items = (e.clipboardData && e.clipboardData.items) || []
+        var handled = false
+        for (var i = 0; i < items.length; i += 1) {
+          if (items[i].type && items[i].type.indexOf('image/') === 0) {
+            var file = items[i].getAsFile()
+            if (file) {
+              handled = true
+              var reader = new FileReader()
+              reader.onload = function () { addImage(String(reader.result || ''), '粘贴的图') }
+              reader.onerror = function () { setErr('这张图读不了') }
+              reader.readAsDataURL(file)
+            }
+          }
+        }
+
+        if (handled) e.preventDefault()
+      }
+
+      function onDrop(e) {
+        var files = (e.dataTransfer && e.dataTransfer.files) || []
+        if (!files.length) return
+        e.preventDefault()
+        setDragging(false)
+        for (var i = 0; i < files.length; i += 1) {
+          var f = files[i]
+          if (!f.type || f.type.indexOf('image/') !== 0) continue
+          var reader = new FileReader()
+          reader.onload = function (fm) {
+            return function () {
+
+              addImage(String(fm.result || ''), f.name)
+            }
+          }(reader)
+          reader.onerror = function () { setErr('这张图读不了') }
+          reader.readAsDataURL(f)
+        }
+      }
+
+      var body = blocks.map(function (b, i) {
+        if (b.kind === 'img') {
+          return h('div', { key: 'b' + i, className: 'rnv-rblk rnv-rblk-img' },
+            h('img', {
+              className: 'rnv-rblk-pic',
+              src: assetUrl(b.name),
+              alt: b.alt || '',
+              title: b.alt || b.name,
+              onError: function (e) { if (e && e.target) e.target.setAttribute('data-broken', '1') },
+            }),
+            h('div', { className: 'rnv-rblk-bar' },
+              h('input', {
+                className: 'rnv-rblk-cap',
+                value: b.alt || '',
+                placeholder: '这句图的说明（可留空）',
+                onChange: function (e) { editAlt(i, e.target.value) },
+                onKeyDown: function (e) { e.stopPropagation() },
+              }),
+              h('button', {
+                className: 'rnv-btn', type: 'button',
+                title: '从正文里去掉这张图',
+                onClick: function () { removeImage(i) },
+              }, '🗑 去掉'),
+            ),
+          )
+        }
+        var lines = String(b.text || '').split('\n').length
+        return h('textarea', {
+          key: 'b' + i,
+          ref: function (el) { if (taRefs.current) taRefs.current['t' + i] = el },
+          className: 'rnv-rich-ta rnv-rblk-ta',
+          rows: Math.min(12, Math.max(2, lines)),
+          'data-drag': dragging ? '1' : '0',
+          value: b.text || '',
+          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '接着写…',
+          onChange: function (e) {
+            var bs = blocks.slice()
+            bs[i] = { kind: 'text', text: e.target.value }
+            setBlocks(bs)
+          },
+          onKeyDown: function (e) { e.stopPropagation() },
+          onPaste: onPaste,
+          onDragOver: function (e) { e.preventDefault(); e.stopPropagation(); setDragging(true) },
+          onDragLeave: function () { setDragging(false) },
+          onDrop: onDrop,
+        })
+      })
+
+      return h(
+        'div',
+        { className: 'rnv-rich' },
+        h('div', { className: 'rnv-rich-tools' },
+          h('button', {
+            className: 'rnv-btn', type: 'button', disabled: busy,
+            title: '选一张本地图片插进来',
+            onClick: function () {
+              pickImage(function (dataUrl, file) { addImage(dataUrl, file && file.name) }, function (e2) { setErr(e2.message) })
+            },
+          }, busy ? '存图中…' : '📷 插图'),
+          h('button', {
+            className: 'rnv-btn', type: 'button',
+            title: '插一个表情',
+            onClick: function () { setEmoOpen(!emoOpen) },
+          }, emoOpen ? '😀 收起' : '😀 表情'),
+          h('span', { className: 'rnv-rich-hint' }, '图可以直接拖进来、或 Ctrl+V 粘贴'),
+        ),
+        emoOpen
+          ? h('div', { className: 'rnv-emopanel' }, EMOJI_PRESETS.map(function (em) {
+              return h('button', {
+                key: em, className: 'rnv-iconbtn', type: 'button',
+                onClick: function () { insertEmoji(em) },
+                title: '插入 ' + em,
+              }, em)
+            }))
+          : null,
+        h('div', { className: 'rnv-rblocks' }, body),
+        err ? h('div', { className: 'rnv-rich-err' }, err) : null,
       )
     }
 
@@ -1273,12 +1787,18 @@ window.__ModuleLoader__.load({
         h(
           Field,
           { label: form.type === 'url' ? '网址' : form.type === 'text' ? '文本内容' : form.type === 'cmd' ? '命令' : '路径' },
-          h('input', {
-            value: form.target,
-            autoFocus: true,
-            placeholder: form.type === 'url' ? 'https://…' : form.type === 'text' ? '随便一段要随手复制的话' : 'D:\\…',
-            onChange: function (e) { upd('target', e.target.value) },
-          }),
+          form.type === 'text'
+            ? h(RichEditor, {
+                value: form.target,
+                onChange: function (v) { upd('target', v) },
+                state: props.state,
+              })
+            : h('input', {
+                value: form.target,
+                autoFocus: true,
+                placeholder: form.type === 'url' ? 'https://…' : 'D:\\…',
+                onChange: function (e) { upd('target', e.target.value) },
+              }),
         ),
         h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
 
@@ -1462,8 +1982,24 @@ window.__ModuleLoader__.load({
       var q = qSt[0]
       var setQ = qSt[1]
       var nodeSt = useState('*') // '*' 全部
-      var selNode = nodeSt[0]
-      var setSelNode = nodeSt[1]
+      var selNodeLocal = nodeSt[0]
+      var setSelNodeLocal = nodeSt[1]
+
+      var nodeTouched = useRef(false)
+      var savedNode = lastNodeToSel(s && s.settings ? s.settings.lastNode : null)
+
+      if (savedNode && savedNode !== '*' && s && Array.isArray(s.nodes)) {
+        var stillThere = false
+        for (var gi = 0; gi < s.nodes.length; gi += 1) if (s.nodes[gi].id === savedNode) stillThere = true
+        if (!stillThere) savedNode = '*'
+      }
+      var selNode = nodeTouched.current ? selNodeLocal : savedNode
+
+      function setSelNode(sel) {
+        nodeTouched.current = true
+        setSelNodeLocal(sel)
+        req('settings', { method: 'POST', body: { lastNode: selToLastNode(sel) } }).catch(function () {})
+      }
       var tagSt = useState([])
       var selTags = tagSt[0]
       var setSelTags = tagSt[1]
@@ -1641,7 +2177,7 @@ window.__ModuleLoader__.load({
 
         if (item.type === 'text') {
 
-          copyText(item.target, '已复制文本')
+          copyRich(item, '已复制文本')
           return
         }
 
@@ -1696,6 +2232,58 @@ window.__ModuleLoader__.load({
           return
         }
         p.then(function () { flash(okMsg) }, function () { flash('复制失败，请手动选中') })
+      }
+
+      
+      function assetAsDataUrl(name) {
+        return rawFetch('asset/' + name)
+          .then(function (r) {
+            if (!r.ok) throw new Error('这张图取不回来（HTTP ' + r.status + '）')
+            return r.blob()
+          })
+          .then(function (blob) {
+            return new Promise(function (resolve, reject) {
+              var reader = new FileReader()
+              reader.onload = function () { resolve(String(reader.result || '')) }
+              reader.onerror = function () { reject(new Error('这张图读不出来')) }
+              reader.readAsDataURL(blob)
+            })
+          })
+      }
+
+      
+      function copyRich(item, okMsg) {
+        var text = String(item.target || '')
+        var names = namesInRich(text)
+        if (!names.length) { copyText(text, okMsg); return }
+
+        function fallback(msg) {
+          copyText(stripRich(text), msg || '这个环境不支持复制图片，已复制文字')
+        }
+
+        if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
+          fallback('这个环境不支持复制图片，已复制文字')
+          return
+        }
+
+        var pending = []
+        for (var i = 0; i < names.length; i += 1) {
+          pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
+        }
+        Promise.all(pending)
+          .then(function (urls) {
+            var map = {}
+            for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
+            var html = richHtml(text, map)
+            var plain = stripRich(text)
+            var itemObj = new ClipboardItem({
+
+              'text/html': new Blob([html], { type: 'text/html' }),
+              'text/plain': new Blob([plain], { type: 'text/plain' }),
+            })
+            return navigator.clipboard.write([itemObj])
+          })
+          .then(function () { flash(okMsg) }, function () { fallback() })
       }
 
       function exportAll() {
@@ -1863,6 +2451,10 @@ window.__ModuleLoader__.load({
       var dupOpenSt = useState(false)
       var dupOpen = dupOpenSt[0]
       var setDupOpen = dupOpenSt[1]
+
+      var viewerSt = useState(null)
+      var viewer = viewerSt[0]
+      var setViewer = viewerSt[1]
 
       var selModeSt = useState(false)
       var selMode = selModeSt[0]
@@ -2455,7 +3047,13 @@ window.__ModuleLoader__.load({
         var item = m.item
         var noCands = item.type === 'cmd' || item.type === 'text'
         kidsOut.push(h('div', { className: 'rnv-menu-h' }, labelOf(item.type) + (item.pinned ? ' · 已置顶' : '')))
-        kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
+        if (item.type === 'text') {
+
+          kidsOut.push(menuBtn('👁 查看全文', function () { setViewer(item); setMenu(null) }))
+          kidsOut.push(menuBtn('⧉ 复制全文', function () { copyRich(item, '已复制全文'); setMenu(null) }))
+        } else {
+          kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
+        }
         if (!noCands) {
           if (item.openers && item.openers.length) {
             kidsOut.push(menuBtn('↗ 用 ' + ((item.openers[item.openerIndex || 0] || {}).label || '选定程序') + ' 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
@@ -2487,7 +3085,10 @@ window.__ModuleLoader__.load({
           setMenu(null)
         }))
         kidsOut.push(menuBtn('✎ 编辑', function () { setEditor({ item: item, nodeId: item.nodeId }); setMenu(null) }))
-        kidsOut.push(menuBtn('⧉ 复制路径', function () { copyText(item.target, '已复制'); setMenu(null) }))
+        if (item.type !== 'text') {
+
+          kidsOut.push(menuBtn('⧉ 复制路径', function () { copyText(item.target, '已复制'); setMenu(null) }))
+        }
         if (!noCands) {
           kidsOut.push(menuBtn('⌨ 复制打开命令', function () {
             req('open', { method: 'POST', body: { id: item.id, openerIndex: item.openerIndex, dryRun: true } })
@@ -2751,7 +3352,10 @@ window.__ModuleLoader__.load({
                         item.pinned ? h('span', { style: { fontSize: 10, opacity: 0.6 } }, '📌') : null,
                         missing ? h('span', { className: 'rnv-badge' }, '找不到') : null,
                       ),
-                      h('div', { className: 'rnv-card-target' }, item.target),
+
+                      item.type === 'text'
+                        ? h(RichText, { text: item.target, compact: true })
+                        : h('div', { className: 'rnv-card-target' }, item.target),
                       item.openers && item.openers.length
                         ? h('div', { className: 'rnv-openwith' }, '用 ' + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + ' 打开')
                         : null,
@@ -2776,7 +3380,10 @@ window.__ModuleLoader__.load({
                       }, canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}),
                       h('span', null, (item.icon || glyphOf(item.type))),
                       h('span', { style: { fontWeight: 600, maxWidth: '34%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.title),
-                      h('span', { className: 'rnv-row-target' }, item.target),
+
+                      item.type === 'text'
+                        ? h('span', { className: 'rnv-row-target rnv-row-text' }, String(item.target || '').replace(/\s+/g, ' ').slice(0, 120))
+                        : h('span', { className: 'rnv-row-target' }, item.target),
                       item.openers && item.openers.length
                         ? h('span', { className: 'rnv-openwith' }, '用 ' + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + ' 打开')
                         : null,
@@ -2847,6 +3454,14 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setDupOpen(false) },
               onApplied: function (next) { applyState(next); flash('已删掉 ' + (next.deleted || 0) + ' 条重复') },
+            })
+          : null,
+        viewer
+          ? h(RichTextViewer, {
+              item: viewer,
+              onCancel: function () { setViewer(null) },
+              onCopy: function (it) { copyRich(it, '已复制全文') },
+              onEdit: function (it) { setViewer(null); setEditor({ item: it, nodeId: it.nodeId }) },
             })
           : null,
       )
