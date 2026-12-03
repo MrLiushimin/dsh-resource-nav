@@ -805,3 +805,60 @@ test('settings 能存排序偏好，非法值回落到手动顺序', async () =>
   assert.equal(bad.status, 200)
   assert.equal((await call('state')).json.settings.sort, 'order')
 })
+
+/* -------- 查重（只读，一条都不删） -------- */
+
+test('GET duplicates：空库回空组，形状固定', async () => {
+  const { call } = await fresh()
+  const r = await call('duplicates')
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.json.groups, [])
+  assert.deepEqual(r.json.stats, { groups: 0, extra: 0, items: 0 })
+})
+
+test('GET duplicates：找出算同一个东西的组，且一条都不删', async () => {
+  const { call } = await fresh()
+  // 网址末尾斜杠不同 → 算重复
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A1' } })
+  // 用 force：平时后端会拦重复，但历史导入（浏览器书签）就是会进来好几份，
+  // 查重接口要能兜住这种既成事实
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com/', title: 'A2', force: true } })
+  // 只出现一次的 → 不在结果里
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://b.com', title: 'B' } })
+  // 同一路径但类型不同 → 不算重复（文件入口和文件夹入口是两回事）
+  await call('item', { method: 'POST', body: { type: 'folder', target: 'D:\\work' } })
+  await call('item', { method: 'POST', body: { type: 'file', target: 'D:\\work' } })
+
+  const r = await call('duplicates')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.groups.length, 1, '只有 a.com 那一组')
+  const g = r.json.groups[0]
+  assert.equal(g.type, 'url')
+  assert.equal(g.items.length, 2)
+  assert.ok(g.keepId, '要给出建议保留哪一份')
+  assert.ok(g.items.some((x) => x.id === g.keepId), '建议保留的必须在组里')
+  assert.equal(r.json.stats.groups, 1)
+  assert.equal(r.json.stats.extra, 1, '多出来 1 条')
+  assert.equal(r.json.stats.items, 5, '总数照实报，不受查重影响')
+
+  // 关键：查重是只读的，查完库里还是 5 条
+  assert.equal((await call('state')).json.items.length, 5)
+})
+
+test('GET duplicates：建议留下打开次数多的那条（那是用户真在用的）', async () => {
+  const { call } = await fresh()
+  const a = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: '没人点' } })
+  const b = await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: '常用', force: true } })
+  // 把 b 的打开次数改高（直接走编辑接口没有这个字段，所以整份存档替换一遍）
+  const cur = (await call('state')).json
+  const items = cur.items.map((it) => (it.id === b.json.createdId ? { ...it, openCount: 7 } : it))
+  const rep = await call('import', { method: 'POST', body: { mode: 'replace', state: { ...cur, items } } })
+  assert.equal(rep.status, 200)
+  assert.equal((await call('state')).json.items.length, 2, '替换成功，两条都在')
+
+  const r = await call('duplicates')
+  const g = r.json.groups[0]
+  assert.equal(g.keepId, b.json.createdId, '建议保留打开次数多的那条')
+  assert.equal(g.items[0].id, b.json.createdId, '建议保留的要排在组内第一位')
+  assert.notEqual(g.keepId, a.json.createdId)
+})

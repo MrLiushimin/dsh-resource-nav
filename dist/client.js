@@ -212,6 +212,21 @@ window.__ModuleLoader__.load({
       '.rnv-expfoot{display:flex;align-items:center;justify-content:space-between;gap:10px}',
       '.rnv-expcount{font-size:11px;opacity:.75}',
       '.rnv-hintline{font-size:11px;opacity:.65;line-height:1.6;margin:2px 0}',
+
+      '.rnv-dup-sum{font-size:12px;line-height:1.6;margin:2px 0 6px}',
+      '.rnv-dup-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
+      '.rnv-dupgroup{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
+      '.rnv-dupgroup-h{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.8;padding-bottom:3px;border-bottom:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
+      '.rnv-duptype{flex:0 0 auto}',
+      '.rnv-duptarget{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Consolas,monospace}',
+      '.rnv-dupcnt{flex:0 0 auto;padding:0 5px;border-radius:999px;background:rgba(229,72,77,.12);color:#e5484d;font-size:10px}',
+      '.rnv-dupitem{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:5px;font-size:12px;cursor:pointer}',
+      '.rnv-dupitem:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
+      '.rnv-dupitem[data-on="1"]{background:rgba(229,72,77,.1)}',
+      '.rnv-dupitem-t{flex:0 0 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-dupitem-w{flex:1;min-width:0;font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+
+      '.rnv-dupkeep{flex:0 0 auto;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));opacity:.7}',
       '.rnv-imp-nodes{max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
@@ -280,6 +295,8 @@ window.__ModuleLoader__.load({
               h('hr'),
               h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入…（逐条决定冲突）'),
               h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, '🔖 导入浏览器书签…'),
+              h('hr'),
+              h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, '🔍 查重复…（同一个东西进了好几份）'),
               h('hr'),
               h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, '⇄ 用备份替换全部'),
             )
@@ -567,6 +584,166 @@ window.__ModuleLoader__.load({
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
           h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: nothing || busy, onClick: doExport },
             busy ? '导出中…' : (nothing ? '先勾点东西' : '导出选中')),
+        ),
+      )
+    }
+
+    
+
+    
+    function DuplicatesDialog(props) {
+      var state = props.state || {}
+      var nodes = state.nodes || []
+      var loadSt = useState(true)
+      var loading = loadSt[0]
+      var setLoading = loadSt[1]
+      var groupsSt = useState([])
+      var groups = groupsSt[0]
+      var setGroups = groupsSt[1]
+      var statsSt = useState(null)
+      var stats = statsSt[0]
+      var setStats = statsSt[1]
+      var pickSt = useState({})
+      var picked = pickSt[0]
+      var setPicked = pickSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+      var errSt = useState('')
+      var err = errSt[0]
+      var setErr = errSt[1]
+
+      var nodeName = {}
+      for (var i = 0; i < nodes.length; i += 1) nodeName[nodes[i].id] = nodes[i].name
+
+      function nodePath(id) {
+        var parts = []
+        var cur = id
+        var guard = 0
+        while (cur && guard < 60) {
+          var nm = nodeName[cur]
+          if (!nm) break
+          parts.unshift(nm)
+          var found = null
+          for (var k = 0; k < nodes.length; k += 1) {
+            if (nodes[k].id === cur) { found = nodes[k]; break }
+          }
+          cur = found ? found.parentId : null
+          guard += 1
+        }
+        return parts.length ? parts.join(' / ') : '最外层'
+      }
+
+      function load() {
+        setLoading(true)
+        setErr('')
+        req('duplicates')
+          .then(function (j) {
+            setGroups((j && j.groups) || [])
+            setStats((j && j.stats) || null)
+            setPicked({})
+            setLoading(false)
+          })
+          .catch(function (e) { setErr('查不了重复：' + e.message); setLoading(false) })
+      }
+
+      useEffect(function () { load() }, [])
+
+      var pickedIds = Object.keys(picked).filter(function (k) { return picked[k] })
+
+      function toggle(id) {
+
+        setPicked(function (prev) {
+          var o = Object.assign({}, prev)
+          if (o[id]) delete o[id]
+          else o[id] = true
+          return o
+        })
+      }
+
+      function doDelete() {
+        if (!pickedIds.length || busy) return
+        setBusy(true)
+        req('item/batch', { method: 'POST', body: { ids: pickedIds } })
+          .then(function (next) {
+            setBusy(false)
+            props.onApplied(next)
+
+            load()
+          })
+          .catch(function (e) { setBusy(false); setErr('删失败：' + e.message) })
+      }
+
+      var body
+      if (loading) {
+        body = h('p', { className: 'rnv-hintline' }, '正在查…')
+      } else if (err) {
+        body = h('p', { className: 'rnv-hintline' }, err)
+      } else if (!groups.length) {
+        body = h('p', { className: 'rnv-hintline' },
+          '没有重复。库里 ' + ((stats && stats.items) || 0) + ' 条资源，每一条都是独一份的。')
+      } else {
+        body = [
+          h('p', { className: 'rnv-dup-sum' },
+            '找到 ' + ((stats && stats.groups) || groups.length) + ' 组重复，多出来 ' +
+            ((stats && stats.extra) || 0) + ' 条。哪一份该留取决于它挂在哪个目录下 —— ' +
+            '勾上你想删掉的，再点下面的删除。'),
+          h('div', { className: 'rnv-dup-list' },
+            groups.map(function (g) {
+              return h(
+                'div',
+                { key: 'dg' + g.key, className: 'rnv-dupgroup' },
+                h('div', { className: 'rnv-dupgroup-h' },
+                  h('span', { className: 'rnv-duptype' }, glyphOf(g.type)),
+                  h('span', { className: 'rnv-duptarget', title: g.target }, g.target),
+                  h('span', { className: 'rnv-dupcnt' }, g.items.length + ' 份'),
+                ),
+                g.items.map(function (it) {
+                  var on = Boolean(picked[it.id])
+                  var keep = it.id === g.keepId
+                  return h(
+                    'label',
+                    {
+                      key: 'di' + it.id,
+                      className: 'rnv-dupitem',
+                      'data-on': on ? '1' : '0',
+                      'data-keep': keep ? '1' : '0',
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: on,
+                      onChange: function (id) { return function () { toggle(id) } }(it.id),
+                    }),
+                    h('span', { className: 'rnv-dupitem-t' }, it.title || it.target),
+                    h('span', { className: 'rnv-dupitem-w' }, nodePath(it.nodeId)),
+                    keep ? h('span', { className: 'rnv-dupkeep' }, '建议留这份') : null,
+                  )
+                }),
+              )
+            }),
+          ),
+        ]
+      }
+
+      return h(
+        Dialog,
+        {
+          label: '查重复',
+          onCancel: props.onCancel,
+          onSubmit: pickedIds.length ? doDelete : null,
+        },
+        h('h3', { className: 'rnv-dialog-title' }, '🔍 查重复'),
+        body,
+        h('div', { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount' },
+            pickedIds.length ? '勾了 ' + pickedIds.length + ' 条，点删除会真的删掉' : '还没勾任何一条'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '关闭'),
+          h('button', {
+            className: 'rnv-btn',
+            'data-danger': '1',
+            disabled: !pickedIds.length || busy,
+            onClick: doDelete,
+          }, busy ? '删除中…' : (pickedIds.length ? '删除勾选的 ' + pickedIds.length + ' 条' : '先勾几条')),
         ),
       )
     }
@@ -1683,6 +1860,10 @@ window.__ModuleLoader__.load({
       var importFlow = impFlowSt[0]
       var setImportFlow = impFlowSt[1]
 
+      var dupOpenSt = useState(false)
+      var dupOpen = dupOpenSt[0]
+      var setDupOpen = dupOpenSt[1]
+
       var selModeSt = useState(false)
       var selMode = selModeSt[0]
       var setSelMode = selModeSt[1]
@@ -2462,6 +2643,7 @@ window.__ModuleLoader__.load({
               onExportPick: openExportPick,
               onImport: openImport,
               onBookmarks: openBookmarks,
+              onDuplicates: function () { setDupOpen(true) },
               onReplace: replaceAll,
             }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
@@ -2658,6 +2840,13 @@ window.__ModuleLoader__.load({
               bookmarkSummary: importFlow.bookmarkSummary,
               onCancel: function () { setImportFlow(null) },
               onApply: applyImportFlow,
+            })
+          : null,
+        dupOpen
+          ? h(DuplicatesDialog, {
+              state: s,
+              onCancel: function () { setDupOpen(false) },
+              onApplied: function (next) { applyState(next); flash('已删掉 ' + (next.deleted || 0) + ' 条重复') },
             })
           : null,
       )

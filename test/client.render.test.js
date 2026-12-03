@@ -2442,3 +2442,123 @@ test('列表视图里同样能勾选', async () => {
   assert.ok(MR.textOf(view.tree).includes('已勾选 1 条'), '列表行也能勾上')
   view.unmount()
 })
+
+/* -------- 查重复 -------- */
+
+// 造一组真重复：后端平时会拦（409），所以第二条要 force —— 但历史书签导入
+// 就是会进来好几份，查重接口要能兜住这种既成事实。
+async function bootWithDup() {
+  const { Panel, host, fetchStub, doc } = await boot()
+  const g = (await host.call('node', { method: 'POST', body: { name: '甲组' } })).json.createdId
+  const h2 = (await host.call('node', { method: 'POST', body: { name: '乙组' } })).json.createdId
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://dup.com', title: '重复的', nodeId: g } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://dup.com/', title: '重复的', nodeId: h2, force: true } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://only.com', title: '独一份' } })
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+  return { Panel, host, fetchStub, doc, view, g, h2 }
+}
+
+async function openDup(view) {
+  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  await settle(); view.rerender(); await settle()
+  const btn = MR.byText(view.tree, '🔍 查重复…（同一个东西进了好几份）')[0]
+  assert.ok(btn, '备份菜单里要有查重复入口')
+  MR.fire(btn, 'click')
+  await settle(); view.rerender(); await settle()
+}
+
+test('查重复：列出重复组，把每一条挂在哪个分组写清楚，默认一条都不勾', async () => {
+  const { view } = await bootWithDup()
+  await openDup(view)
+
+  const groups = MR.byClass(view.tree, 'rnv-dupgroup')
+  assert.equal(groups.length, 1, '只有 dup.com 那一组，独一份的不算')
+  const text = MR.textOf(groups[0])
+  assert.ok(text.includes('https://dup.com'), '要把重复的目标写出来：' + text)
+  assert.ok(text.includes('2 份'), '要说清是几份')
+
+  // 每一条都要标出它挂在哪个分组 —— 删重复时的判断依据是位置不是标题
+  const items = MR.byClass(groups[0], 'rnv-dupitem')
+  assert.equal(items.length, 2)
+  const joined = items.map((x) => MR.textOf(x)).join(' | ')
+  assert.ok(/甲组/.test(joined), '第一份要标出在「甲组」里：' + joined)
+  assert.ok(/乙组/.test(joined), '第二份要标出在「乙组」里：' + joined)
+
+  // 关键：默认不勾任何一条。一进来就有默认勾选、又是个删除框，太容易误删
+  assert.equal(items.filter((x) => x.props['data-on'] === '1').length, 0, '默认一条都不勾')
+  assert.equal(MR.byText(view.tree, '先勾几条').length, 1, '没勾时按钮要拦住')
+  view.unmount()
+})
+
+test('查重复：标出「建议留这份」但绝不替用户勾上', async () => {
+  const { view } = await bootWithDup()
+  await openDup(view)
+  const keep = MR.byClass(view.tree, 'rnv-dupkeep')
+  assert.equal(keep.length, 1, '组里要给出一条建议')
+  // 建议归建议：那一行也必须是没勾上的
+  const keepRow = MR.findAll(view.tree, (x) => x.props && x.props['data-keep'] === '1')[0]
+  assert.ok(keepRow, '建议保留的那一份要能认出来')
+  assert.equal(keepRow.props['data-on'], '0', '建议保留 ≠ 已经勾上')
+  view.unmount()
+})
+
+test('查重复：勾一条删一条，删的是勾的那条、留的是另一条', async () => {
+  const { view, fetchStub, host } = await bootWithDup()
+  await openDup(view)
+
+  const items = MR.byClass(view.tree, 'rnv-dupitem')
+  // 勾第二条（不是建议保留的那条）。真正的可点元素是里面那个 checkbox ——
+  // label 上没有 onClick（点 label 靠浏览器原生把点击转给 input）
+  const target = items.find((x) => x.props['data-keep'] !== '1')
+  const box = MR.findAll(target.tree || target, (x) => x.props && x.props.type === 'checkbox')[0]
+  assert.ok(box, '每一条里要有个真的 checkbox')
+  MR.fire(box, 'change', { target: { checked: true } })
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.textOf(view.tree).includes('勾了 1 条'), '勾上之后要显示勾了几条')
+
+  MR.fire(MR.byText(view.tree, '删除勾选的 1 条')[0], 'click')
+  await settle(); view.rerender(); await settle()
+
+  const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/batch')
+  assert.equal(calls.length, 1, '要走批量删（一次请求一次落盘）')
+
+  // 库里应该只剩一份 dup.com + 独一份的 only.com
+  const st = (await host.call('state')).json
+  assert.equal(st.items.length, 2)
+  assert.equal(st.items.filter((x) => /dup\.com/.test(x.target)).length, 1, '重复的只剩一份')
+})
+
+test('查重复：删完自动重查，剩下的还有重复就继续列出来', async () => {
+  const { Panel, host } = await boot()
+  // 三条同一个目标：删一条之后还剩两条，对话框不能就这么变成空白
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', title: 'X1' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', title: 'X2', force: true } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://x.com', title: 'X3', force: true } })
+  const v2 = render(Panel)
+  await settle(); v2.rerender(); await settle()
+  await openDup(v2)
+
+  const items = MR.byClass(v2.tree, 'rnv-dupitem')
+  assert.equal(items.length, 3)
+  const victim = items.find((x) => x.props['data-keep'] !== '1')
+  const vbox = MR.findAll(victim.tree || victim, (x) => x.props && x.props.type === 'checkbox')[0]
+  assert.ok(vbox, '每一条里要有个真的 checkbox')
+  MR.fire(vbox, 'change', { target: { checked: true } })
+  await settle(); v2.rerender(); await settle()
+  MR.fire(MR.byText(v2.tree, '删除勾选的 1 条')[0], 'click')
+  await settle(); v2.rerender(); await settle()
+
+  const after = MR.byClass(v2.tree, 'rnv-dupitem')
+  assert.equal(after.length, 2, '删完要重新查一遍：还剩两条重复的要继续显示')
+  v2.unmount()
+})
+
+test('查重复：没有重复时明确说「没有重复」，不是一片空白', async () => {
+  const { view } = await bootWithItems(2)
+  await openDup(view)
+  const text = MR.textOf(view.tree)
+  assert.ok(text.includes('没有重复'), '空状态要说话：' + text.slice(0, 200))
+  assert.ok(text.includes('2 条资源'), '要顺带报一下库里一共多少条')
+  view.unmount()
+})

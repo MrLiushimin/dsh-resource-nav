@@ -167,7 +167,12 @@ async function waitForNoOverlay(page) {
 }
 
 /** 侧栏入口按钮。折叠态宽 20px，Playwright 的可见性检查会判它 not visible，
- *  所以必须走 DOM .click() —— 触发的仍是 React 自己的 onClick。 */
+ *  所以必须走 DOM .click() —— 触发的仍是 React 自己的 onClick。
+ *
+ *  ⚠️ 这是**切换开关**：面板开着的时候再点一下是把面板收起来。
+ *  上一轮跑完（或人手动开着）再跑，第一次点反而把面板关掉 —— 症状是
+ *  「[4] 找到 .rnv-root」count=0，然后后面每节都跟着红，看着像插件挂了。
+ *  判据必须放在点击之前：见 ensurePanelOpen。 */
 async function clickSidebarEntry(page, label) {
   // 顺手关掉首启同意弹窗：它的全屏 .bt-scrim 会把整页的指针事件吃掉，
   // 之后所有 locator.click() 都会超时。放在这里而不是每个调用点，
@@ -217,12 +222,56 @@ async function dismissShellFirstRunDialog(page) {
   return true
 }
 
-/** 「打开面板」= 关掉首启弹窗 + 点侧栏入口 + 等面板出现。全脚本统一走这一处。 */
-async function openPanel(page) {
+/** 「打开面板」= 关掉首启弹窗 + 点侧栏入口 + 等面板出现。全脚本统一走这一处。
+ *
+ *  ⚠️ 必须先看**点击之前**面板在不在：侧栏入口是切换开关，已经开着再点会把它关掉。
+ *
+ *  ⚠️ 更要紧的一条（实测时间线，卡了三次才定位到）：
+ *    ~0ms     页面外壳先画一个占位（正文一百来字，只有一句「Loading plugins…」）
+ *    ~500ms   点入口 → .rnv-root 出现了，但 .rnv-bar / .rnv-stat 还没有
+ *    ~5.5s    shell 恢复完会话，**把整棵 DOM 拆了重建**（正文 139 → 849 字）
+ *             上一帧挂上去的面板跟着一起没了 —— root 由 1 变 0
+ *    所以「等正文 600ms 不变」根本等不到真正的 shell：占位阶段本身就静止。
+ *    只点一次的写法必然踩空，且症状骗人 —— [4] count=0，后面几十节全红，
+ *    看着像插件崩了。这里改成「点了就验、掉了再点」，最多 6 轮。
+ *
+ *  ⚠️ 2026-12-03 踩的坑（务必引以为戒）：用脚本批量把全部
+ *    `clickSidebarEntry(page, SLOT_LABEL)` 替换成 `ensurePanelOpen(page)` 时，
+ *    把这函数**自己内部**那一行也换了 → 自我递归 → node 空转 700+ 秒、
+ *    日志一个字不涨。批量替换后一定要回头看一眼函数体。
+ */
+async function ensurePanelOpen(page, timeout = 20000) {
   await dismissShellFirstRunDialog(page)
-  await clickSidebarEntry(page, SLOT_LABEL)
-  await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+  await waitForNoOverlay(page)
+
+  const alive = () => page.evaluate(() => !!document.querySelector('.rnv-stat'))
+  if (await alive()) return
+
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    await clickSidebarEntry(page, SLOT_LABEL)
+    // 面板是懒加载的，第一次点入口才挂 bundle；给壳 + 首次渲染留时间
+    await page.waitForSelector('.rnv-stat', { timeout: 3000 }).catch(() => {})
+    if (await alive()) {
+      // 刚刚「在」不代表真的稳住了 —— shell 重建会把它冲掉。
+      // 隔 900ms 再看一眼，还在才算数。
+      await page.waitForTimeout(900)
+      if (await alive()) return
+    }
+    await page.waitForTimeout(400)
+  }
+  // 6 轮都没稳住，带上现场再红 —— 否则又变成「看不出卡在哪」
+  const snap = await page.evaluate(() => ({
+    root: document.querySelectorAll('.rnv-root').length,
+    bar: document.querySelectorAll('.rnv-bar').length,
+    stat: document.querySelectorAll('.rnv-stat').length,
+    aria: document.querySelectorAll('button[aria-label="资源导航"]').length,
+    bodyLen: document.body.innerText.length,
+  }))
+  throw new Error('面板点了 6 次都没稳住，现场：' + JSON.stringify(snap))
 }
+
+/** 兼容旧名字：全流程都改成幂等版了，这里只是别让十几处调用点全要改。 */
+const openPanel = ensurePanelOpen
 
 
 try {
@@ -250,7 +299,7 @@ try {
   const entry = page.locator('button[aria-label="' + SLOT_LABEL + '"]').first()
   const found = await entry.count()
   if (check(found > 0, '侧栏里有 aria-label="' + SLOT_LABEL + '" 的入口按钮')) {
-    await clickSidebarEntry(page, SLOT_LABEL)
+    await ensurePanelOpen(page)
   } else {
     const names = await page.evaluate(() =>
       Array.from(document.querySelectorAll('button[aria-label]')).map((b) => b.getAttribute('aria-label')))
@@ -322,8 +371,7 @@ try {
   console.log('\n[7] 刷新页面 —— 数据真落盘了，不是只存在内存里')
   await page.reload({ waitUntil: 'domcontentloaded' })
   await waitForShellQuiet(page)
-  await clickSidebarEntry(page, SLOT_LABEL)
-  await page.waitForSelector('.rnv-stat', { timeout: 20000 }).catch(() => {})
+  await ensurePanelOpen(page).catch(() => {})
   const afterReload = await page.locator('.rnv-stat').first().innerText().catch(() => '')
   check(countOf(afterReload) === countOf(statB), '刷新后条目还在（' + countOf(afterReload) + ' 条，和刷新前一致）')
 
@@ -426,7 +474,7 @@ try {
     check(openWith.ok && !!openWith.label, '指定了备选打开程序：' + openWith.label)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
+    await ensurePanelOpen(page)
     await page.waitForSelector('.rnv-card', { timeout: 20000 }).catch(() => {})
     const openWithText = await page.locator('.rnv-openwith').first().innerText().catch(() => '')
     check(new RegExp('用 .+ 打开').test(openWithText), '卡片上标出了「用 XX 打开」：' + openWithText)
@@ -458,8 +506,7 @@ try {
   // 让界面拿到新数据（面板只在挂载时拉一次 state，这里 reload 最稳）
   await page.reload({ waitUntil: 'domcontentloaded' })
   await waitForShellQuiet(page)
-  await clickSidebarEntry(page, SLOT_LABEL)
-  await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+  await ensurePanelOpen(page)
 
   const dragResult = await page.evaluate(async (arg) => {
     // 点进专用分组：这样视图只含一个分组，排序才被允许
@@ -609,8 +656,7 @@ try {
     // 重新进面板让它拿到新 state（面板只在挂载时拉一次）
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     const filters = await page.evaluate(() => {
       const rows = Array.from(document.querySelectorAll('.rnv-filters .rnv-filter-row'))
@@ -662,8 +708,7 @@ try {
 
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     const counts = await page.evaluate(() => {
       const pick = (name) => {
@@ -800,7 +845,7 @@ try {
   } else {
     await page.waitForFunction(() => document.body.innerText.length > 50)
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
+    await ensurePanelOpen(page)
     await page.waitForSelector('.rnv-side-search input', { timeout: 10000 })
 
     const got = await page.evaluate(async (arg) => {
@@ -1045,8 +1090,7 @@ try {
   // 不刷新就会看到「候选里没有刚造的那个标签」——这是脚本的时序问题，不是插件的。
   await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {})
   await waitForShellQuiet(page)
-  await clickSidebarEntry(page, SLOT_LABEL)
-  await page.waitForSelector('.rnv-stat', { timeout: 20000 }).catch(() => {})
+  await ensurePanelOpen(page).catch(() => {})
 
   const tagPick2 = await page.evaluate(async () => {
     const out = { listed: 0, added: '', stillListed: true, label: '' }
@@ -1138,7 +1182,7 @@ try {
     // 对着一个空页面断言「找不到分组」（踩过）。
     await page.reload({ waitUntil: 'load' }).catch(() => {})
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
+    await ensurePanelOpen(page)
     await page.waitForFunction(
       () => Array.from(document.querySelectorAll('.rnv-node')).some((n) => /拖回冒烟甲/.test(n.innerText || '')),
       null,
@@ -1318,8 +1362,7 @@ try {
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('添加'))
@@ -1389,8 +1432,7 @@ try {
 
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     // 切到「最近打开」
     const switched = await page.evaluate(() => {
@@ -1452,8 +1494,7 @@ try {
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     // 点进那个分组，再点「＋ 添加」
     await page.evaluate(() => {
@@ -1516,8 +1557,7 @@ try {
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     // 先看左栏那个数字，再点进去看列表
     const counted = await page.evaluate(() => {
@@ -1573,8 +1613,7 @@ try {
 
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForShellQuiet(page)
-    await clickSidebarEntry(page, SLOT_LABEL)
-    await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+    await ensurePanelOpen(page)
 
     // 进多选模式
     const entered = await page.evaluate(() => {
@@ -1662,6 +1701,159 @@ try {
       }
     }, TAG)
     void made
+  }
+
+  console.log('\n[23c] 查重复：同一个东西进了好几份，得能一口气看见')
+  {
+    // 为什么单测不够：这个框的全部价值都在「一次把 13 组的 26 条摊平给你看」。
+    // 单测用的是迷你 React，能证明逻辑对，但证明不了「真浏览器里点开菜单、
+    // 十三张卡一起铺出来之后还认得出哪条在哪」—— 而认错分组就是删错东西。
+    //
+    // 先造两条目标完全相同的条目。后端平时会拦重复（409），这里要 force：
+    // 历史书签导入留下的重复就是这种「既成事实」，查重复正是冲着它们去的。
+    const TAG = '冒烟查重'
+    const madeDup = await page.evaluate(async (tag) => {
+      const body = (t) => ({
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'url',
+          target: 'https://dup-smoke.example/same',
+          title: tag + t,
+          force: true,
+        }),
+      })
+      const a = await (await fetch('resource-nav/item', body('甲'))).json()
+      const b = await (await fetch('resource-nav/item', body('乙'))).json()
+      return [a.createdId, b.createdId].filter(Boolean)
+    }, TAG)
+    check(madeDup.length === 2, '造出两条一模一样的（' + madeDup.length + ' 条）')
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await waitForShellQuiet(page)
+    await ensurePanelOpen(page)
+
+    // 从「⇅ 备份」下拉里进去
+    const opened = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-bar .rnv-btn')).find(
+        (b) => (b.textContent || '').includes('备份'),
+      )
+      if (!btn) return false
+      btn.click()
+      return true
+    })
+    check(opened, '顶栏有「备份」下拉')
+    await page.waitForTimeout(400)
+
+    const hasEntry = await page.evaluate(() => {
+      const item = Array.from(document.querySelectorAll('.rnv-menu .rnv-btn, .rnv-menu button')).find((b) =>
+        (b.textContent || '').includes('查重复'),
+      )
+      if (!item) return false
+      item.click()
+      return true
+    })
+    check(hasEntry, '菜单里有「查重复…」入口')
+    await page.waitForSelector('.rnv-dup-list', { timeout: 15000 })
+    await page.waitForTimeout(600)
+
+    const listed = await page.evaluate((tag) => {
+      const groups = Array.from(document.querySelectorAll('.rnv-dupgroup'))
+      const mine = groups.find((g) => (g.innerText || '').includes(tag))
+      if (!mine) return { found: false }
+      const rows = Array.from(mine.querySelectorAll('.rnv-dupitem'))
+      return {
+        found: true,
+        total: groups.length,
+        rows: rows.length,
+        // 每行都要写出它在哪个分组 —— 只写标题的话，两份一样的东西没法选
+        withWhere: rows.filter((r) => /最外层|\/|分组/.test(r.innerText || '')).length,
+        // 默认一条都不能勾：这是个删除框，一进来就勾好太容易误删
+        checked: rows.filter((r) => r.getAttribute('data-on') === '1').length,
+        suggest: mine.querySelectorAll('.rnv-dupkeep').length,
+      }
+    }, TAG)
+    check(listed.found, '刚造的那组出现在重复列表里（全表 ' + (listed.total || 0) + ' 组）')
+    check(listed.rows === 2, '这一组摊出两条（' + (listed.rows || 0) + '）')
+    check(listed.withWhere === 2, '两条都写了自己挂在哪个分组（' + (listed.withWhere || 0) + '/2）')
+    check(listed.checked === 0, '默认一条都不勾（勾了 ' + (listed.checked || 0) + ' 条）')
+    check(listed.suggest === 1, '给出一条「建议留这份」')
+
+    // 没勾东西时删除按钮必须是灰的
+    const before = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-impok, .rnv-dup-list ~ div .rnv-btn, .rnv-btn')).find((b) =>
+        (b.textContent || '').includes('删除勾选'),
+      )
+      if (!btn) return { found: false }
+      btn.click() // 灰色按钮点下去也不该有反应
+      return { found: true, disabled: btn.disabled === true }
+    })
+    await page.waitForTimeout(500)
+    const stillThere = await page.evaluate((tag) => {
+      const r = document.querySelector('.rnv-dup-list')
+      return !!(r && (r.innerText || '').includes(tag))
+    }, TAG)
+    check(!before.found || before.disabled, '没勾时按钮是禁用的')
+    check(stillThere, '点了灰色按钮也没把东西删掉')
+
+    // 勾一条，按钮才亮
+    //
+    // ⚠️ 这里必须用 checkbox.click()，不能「设 checked=true 再派发 change」。
+    //    React 对 checkbox 的 onChange 是**代理 click 事件**触发的（ChangeEventPlugin
+    //    对 checkbox/radio 只监听 click），手工 dispatch('change') 它收不到。
+    //    症状极具欺骗性：框看起来勾上了，但 pickedIds 还是空，按钮文字停在
+    //    「先勾几条」，断言拿到 "" 一头雾水。迷你 React 的测试里却是通的 ——
+    //    因为它把 onChange 当普通函数直接调，压根没经过事件系统。
+    await page.evaluate((tag) => {
+      const group = Array.from(document.querySelectorAll('.rnv-dupgroup')).find((g) =>
+        (g.innerText || '').includes(tag),
+      )
+      if (!group) return
+      const box = group.querySelector('.rnv-dupitem input[type="checkbox"]')
+      if (box) box.click()
+    }, TAG)
+    await page.waitForTimeout(500)
+    const armed = await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-btn')).find((b) =>
+        (b.textContent || '').includes('删除勾选'),
+      )
+      return btn ? (btn.textContent || '').trim() : ''
+    })
+    check(/1/.test(armed), '勾一条后按钮说「删除勾选的 1 条」，实际 ' + JSON.stringify(armed))
+
+    // 真删
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll('.rnv-btn')).find((b) =>
+        (b.textContent || '').includes('删除勾选'),
+      )
+      if (btn && !btn.disabled) btn.click()
+    })
+    await page.waitForTimeout(1200)
+    const afterDup = await page.evaluate(async (tag) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      const mine = (s.items || []).filter((i) => (i.title || '').includes(tag))
+      const dup = await (await fetch('resource-nav/duplicates')).json()
+      return {
+        left: mine.length,
+        stillGrouped: (dup.groups || []).some((g) => (g.items || []).length > 1 && (g.items || []).some((it) => (it.title || '').includes(tag))),
+      }
+    }, TAG)
+    check(afterDup.left === 1, '删完只剩一条（实际 ' + afterDup.left + '）')
+    check(!afterDup.stillGrouped, '删到只剩一条后，这一组不再是「重复」')
+
+    // 收尾
+    await page.evaluate(async (tag) => {
+      const r = await fetch('resource-nav/state')
+      const s = await r.json()
+      for (const it of (s.items || []).filter((i) => (i.title || '').includes(tag))) {
+        await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: it.id, delete: true }),
+        })
+      }
+    }, TAG)
   }
 
   console.log('\n[24] 清掉冒烟数据 —— 不留脏数据')

@@ -304,6 +304,62 @@ function findDuplicate(items, probe, { ignoreId = null } = {}) {
   return null
 }
 
+/**
+ * 把库里「算同一个东西」的条目归组，只返回真有重复的那些组。
+ *
+ * 为什么要这个：浏览器书签导入会让同一个网址进来好几份（书签系统里
+ * 一个网址本来就允许放在多个目录下），而左边栏按目录看过去完全正常 ——
+ * 585 条里藏 13 组重复，不专门查是永远看不见的。
+ *
+ * 刻意不做的事：
+ *   · 不去重「同标题不同网址」—— 那是两条不同的资源，同名很常见；
+ *   · 不自动删任何东西 —— 哪一份该留取决于它挂在哪个目录下，
+ *     那是用户的组织意图，机器猜不出来（`keepId` 只作为「建议」给出）。
+ *
+ * @param {object[]} items
+ * @returns {{key:string,type:string,target:string,items:object[],keepId:string}[]}
+ */
+function findDuplicateGroups(items) {
+  const list = Array.isArray(items) ? items.filter((it) => it && it.id) : []
+  const buckets = new Map()
+  for (const it of list) {
+    // 空目标的（文本草稿）不参与：库里可能本来就有好几条空文本
+    const target = String(it.target == null ? '' : it.target).trim()
+    if (!it.type || !target) continue
+    const key = dupKeyOf(it.type, it.target)
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key).push(it)
+  }
+
+  const out = []
+  for (const [key, group] of buckets) {
+    if (group.length < 2) continue
+    // 建议留哪一份：打开次数最多的（那是用户真在用的一条），
+    // 次数相同则留最早建的（原来的，后来的多半是重复导入）。
+    // 这条排序只影响「建议」，界面上每条仍然要用户自己点。
+    const sorted = group.slice().sort((a, b) => {
+      const ca = Number.isFinite(a.openCount) ? a.openCount : 0
+      const cb = Number.isFinite(b.openCount) ? b.openCount : 0
+      if (ca !== cb) return cb - ca
+      const ta = String(a.createdAt || '')
+      const tb = String(b.createdAt || '')
+      if (ta !== tb) return ta < tb ? -1 : 1
+      return String(a.id) < String(b.id) ? -1 : 1
+    })
+    out.push({
+      key,
+      type: group[0].type,
+      target: String(group[0].target == null ? '' : group[0].target),
+      // 组内顺序按「建议留下的排最前」，界面上第一份要打上「建议保留」
+      items: sorted,
+      keepId: sorted[0].id,
+    })
+  }
+  // 组与组之间按「多出来的条数」降序：先把最浪费的摆出来
+  out.sort((a, b) => b.items.length - a.items.length || (a.target < b.target ? -1 : 1))
+  return out
+}
+
 /** 排序：置顶优先 → order → createdAt → id */
 function compareItems(a, b) {
   const pa = a?.pinned ? 1 : 0
@@ -3771,6 +3827,22 @@ const __default__ = {
             home: dshHome(),
             node: process.version,
             arch: os.arch(),
+          })
+        }
+
+        if (method === 'GET' && route === 'duplicates') {
+          // 只读：只算「算同一个东西」的组，一条都不删。
+          // 哪一份该留取决于它挂在哪个目录下 —— 那是用户的组织意图，
+          // 后端只把候选和「建议保留」摆出来，删哪些由人在界面上点。
+          const cur = store.load()
+          const groups = findDuplicateGroups(cur.items)
+          return sendJson(res, 200, {
+            groups,
+            stats: {
+              groups: groups.length,
+              extra: groups.reduce((n, g) => n + g.items.length - 1, 0),
+              items: cur.items.length,
+            },
           })
         }
 

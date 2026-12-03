@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
 import { bookmarksToDoc, parseBookmarksHtml } from './core/bookmarks.js'
-import { buildIndex, compareItems, filterItems, findDuplicate, tagStats, ITEM_TYPES } from './core/query.js'
+import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGroups, tagStats, ITEM_TYPES } from './core/query.js'
 import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
@@ -843,6 +843,22 @@ export default {
             home: dshHome(),
             node: process.version,
             arch: os.arch(),
+          })
+        }
+
+        if (method === 'GET' && route === 'duplicates') {
+          // 只读：只算「算同一个东西」的组，一条都不删。
+          // 哪一份该留取决于它挂在哪个目录下 —— 那是用户的组织意图，
+          // 后端只把候选和「建议保留」摆出来，删哪些由人在界面上点。
+          const cur = store.load()
+          const groups = findDuplicateGroups(cur.items)
+          return sendJson(res, 200, {
+            groups,
+            stats: {
+              groups: groups.length,
+              extra: groups.reduce((n, g) => n + g.items.length - 1, 0),
+              items: cur.items.length,
+            },
           })
         }
 

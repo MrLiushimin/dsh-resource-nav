@@ -240,6 +240,21 @@ window.__ModuleLoader__.load({
       '.rnv-expfoot{display:flex;align-items:center;justify-content:space-between;gap:10px}',
       '.rnv-expcount{font-size:11px;opacity:.75}',
       '.rnv-hintline{font-size:11px;opacity:.65;line-height:1.6;margin:2px 0}',
+      // 查重复对话框
+      '.rnv-dup-sum{font-size:12px;line-height:1.6;margin:2px 0 6px}',
+      '.rnv-dup-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
+      '.rnv-dupgroup{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
+      '.rnv-dupgroup-h{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.8;padding-bottom:3px;border-bottom:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
+      '.rnv-duptype{flex:0 0 auto}',
+      '.rnv-duptarget{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Consolas,monospace}',
+      '.rnv-dupcnt{flex:0 0 auto;padding:0 5px;border-radius:999px;background:rgba(229,72,77,.12);color:#e5484d;font-size:10px}',
+      '.rnv-dupitem{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:5px;font-size:12px;cursor:pointer}',
+      '.rnv-dupitem:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
+      '.rnv-dupitem[data-on="1"]{background:rgba(229,72,77,.1)}',
+      '.rnv-dupitem-t{flex:0 0 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-dupitem-w{flex:1;min-width:0;font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      // 「建议留这份」只是个提示，不替用户勾选 —— 用中性色，不用红也不强调成主色
+      '.rnv-dupkeep{flex:0 0 auto;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));opacity:.7}',
       '.rnv-imp-nodes{max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
@@ -321,6 +336,8 @@ window.__ModuleLoader__.load({
               h('hr'),
               h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入…（逐条决定冲突）'),
               h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, '🔖 导入浏览器书签…'),
+              h('hr'),
+              h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, '🔍 查重复…（同一个东西进了好几份）'),
               h('hr'),
               h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, '⇄ 用备份替换全部'),
             )
@@ -629,6 +646,183 @@ window.__ModuleLoader__.load({
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
           h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: nothing || busy, onClick: doExport },
             busy ? '导出中…' : (nothing ? '先勾点东西' : '导出选中')),
+        ),
+      )
+    }
+
+    /* ---------------- 查重复 ---------------- */
+
+    /**
+     * 查重复：同一个东西进了好几份，让用户自己决定留哪一份。
+     *
+     * 为什么需要这个功能：浏览器书签导入会让同一个网址进来好几份（书签系统里
+     * 一个网址本来就允许放在多个目录下），左边栏按目录看过去完全正常 ——
+     * 585 条里藏 13 组重复，不专门查是永远看不见的。
+     *
+     * 三个刻意做法：
+     *   1) **默认不勾任何一条**。哪一份该留取决于它挂在哪个目录下，那是用户的
+     *      组织意图，机器猜不出来。后端给的 keepId 只用来标「建议保留」，
+     *      绝不预先替人勾上 —— 一进来就有默认勾选、又是个删除框，太容易误删。
+     *   2) 每一条都要把「它挂在哪个分组」写出来。删重复时的判断依据是位置不是标题：
+     *      同一个网址在「公司/文档」和「交接/esb」下，该留哪个全看你还用哪个。
+     *   3) 一次请求删完（走 item/batch），删完不退对话框，让用户接着看下一组。
+     */
+    function DuplicatesDialog(props) {
+      var state = props.state || {}
+      var nodes = state.nodes || []
+      var loadSt = useState(true)
+      var loading = loadSt[0]
+      var setLoading = loadSt[1]
+      var groupsSt = useState([])
+      var groups = groupsSt[0]
+      var setGroups = groupsSt[1]
+      var statsSt = useState(null)
+      var stats = statsSt[0]
+      var setStats = statsSt[1]
+      var pickSt = useState({})
+      var picked = pickSt[0]
+      var setPicked = pickSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+      var errSt = useState('')
+      var err = errSt[0]
+      var setErr = errSt[1]
+
+      var nodeName = {}
+      for (var i = 0; i < nodes.length; i += 1) nodeName[nodes[i].id] = nodes[i].name
+
+      // 分组路径，用来回答「这一份挂在哪」。从下往上拼，遇到不存在的父就停 ——
+      // 悬空 parentId 在脏数据里是可能的，不能因此死循环。
+      function nodePath(id) {
+        var parts = []
+        var cur = id
+        var guard = 0
+        while (cur && guard < 60) {
+          var nm = nodeName[cur]
+          if (!nm) break
+          parts.unshift(nm)
+          var found = null
+          for (var k = 0; k < nodes.length; k += 1) {
+            if (nodes[k].id === cur) { found = nodes[k]; break }
+          }
+          cur = found ? found.parentId : null
+          guard += 1
+        }
+        return parts.length ? parts.join(' / ') : '最外层'
+      }
+
+      function load() {
+        setLoading(true)
+        setErr('')
+        req('duplicates')
+          .then(function (j) {
+            setGroups((j && j.groups) || [])
+            setStats((j && j.stats) || null)
+            setPicked({})
+            setLoading(false)
+          })
+          .catch(function (e) { setErr('查不了重复：' + e.message); setLoading(false) })
+      }
+
+      useEffect(function () { load() }, [])
+
+      var pickedIds = Object.keys(picked).filter(function (k) { return picked[k] })
+
+      function toggle(id) {
+        // 函数式更新：同一帧连点多条时，闭包里的 picked 还是旧的那一份，
+        // 只有增量写法才勾得上（真机冒烟在批量删除那边踩过一次）。
+        setPicked(function (prev) {
+          var o = Object.assign({}, prev)
+          if (o[id]) delete o[id]
+          else o[id] = true
+          return o
+        })
+      }
+
+      function doDelete() {
+        if (!pickedIds.length || busy) return
+        setBusy(true)
+        req('item/batch', { method: 'POST', body: { ids: pickedIds } })
+          .then(function (next) {
+            setBusy(false)
+            props.onApplied(next)
+            // 删完重新查一遍：可能这一组里还剩 2 条重复，要接着看
+            load()
+          })
+          .catch(function (e) { setBusy(false); setErr('删失败：' + e.message) })
+      }
+
+      var body
+      if (loading) {
+        body = h('p', { className: 'rnv-hintline' }, '正在查…')
+      } else if (err) {
+        body = h('p', { className: 'rnv-hintline' }, err)
+      } else if (!groups.length) {
+        body = h('p', { className: 'rnv-hintline' },
+          '没有重复。库里 ' + ((stats && stats.items) || 0) + ' 条资源，每一条都是独一份的。')
+      } else {
+        body = [
+          h('p', { className: 'rnv-dup-sum' },
+            '找到 ' + ((stats && stats.groups) || groups.length) + ' 组重复，多出来 ' +
+            ((stats && stats.extra) || 0) + ' 条。哪一份该留取决于它挂在哪个目录下 —— ' +
+            '勾上你想删掉的，再点下面的删除。'),
+          h('div', { className: 'rnv-dup-list' },
+            groups.map(function (g) {
+              return h(
+                'div',
+                { key: 'dg' + g.key, className: 'rnv-dupgroup' },
+                h('div', { className: 'rnv-dupgroup-h' },
+                  h('span', { className: 'rnv-duptype' }, glyphOf(g.type)),
+                  h('span', { className: 'rnv-duptarget', title: g.target }, g.target),
+                  h('span', { className: 'rnv-dupcnt' }, g.items.length + ' 份'),
+                ),
+                g.items.map(function (it) {
+                  var on = Boolean(picked[it.id])
+                  var keep = it.id === g.keepId
+                  return h(
+                    'label',
+                    {
+                      key: 'di' + it.id,
+                      className: 'rnv-dupitem',
+                      'data-on': on ? '1' : '0',
+                      'data-keep': keep ? '1' : '0',
+                    },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: on,
+                      onChange: function (id) { return function () { toggle(id) } }(it.id),
+                    }),
+                    h('span', { className: 'rnv-dupitem-t' }, it.title || it.target),
+                    h('span', { className: 'rnv-dupitem-w' }, nodePath(it.nodeId)),
+                    keep ? h('span', { className: 'rnv-dupkeep' }, '建议留这份') : null,
+                  )
+                }),
+              )
+            }),
+          ),
+        ]
+      }
+
+      return h(
+        Dialog,
+        {
+          label: '查重复',
+          onCancel: props.onCancel,
+          onSubmit: pickedIds.length ? doDelete : null,
+        },
+        h('h3', { className: 'rnv-dialog-title' }, '🔍 查重复'),
+        body,
+        h('div', { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount' },
+            pickedIds.length ? '勾了 ' + pickedIds.length + ' 条，点删除会真的删掉' : '还没勾任何一条'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '关闭'),
+          h('button', {
+            className: 'rnv-btn',
+            'data-danger': '1',
+            disabled: !pickedIds.length || busy,
+            onClick: doDelete,
+          }, busy ? '删除中…' : (pickedIds.length ? '删除勾选的 ' + pickedIds.length + ' 条' : '先勾几条')),
         ),
       )
     }
@@ -1899,6 +2093,11 @@ window.__ModuleLoader__.load({
       var impFlowSt = useState(null) // {doc, plan, bookmarkSummary?}
       var importFlow = impFlowSt[0]
       var setImportFlow = impFlowSt[1]
+      // 查重复对话框。放在这里（早退之前）是因为它自己也用 hook ——
+      // 放到 `if (!s) return` 之后会让数据到达那帧 hook 数量 +1，React #310。
+      var dupOpenSt = useState(false)
+      var dupOpen = dupOpenSt[0]
+      var setDupOpen = dupOpenSt[1]
 
       // ---- 多选 / 批量删除 ----
       // 为什么要有「模式」而不是直接 Ctrl+点：这个面板左键就是「打开」，
@@ -2813,6 +3012,7 @@ window.__ModuleLoader__.load({
               onExportPick: openExportPick,
               onImport: openImport,
               onBookmarks: openBookmarks,
+              onDuplicates: function () { setDupOpen(true) },
               onReplace: replaceAll,
             }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
@@ -3022,6 +3222,13 @@ window.__ModuleLoader__.load({
               bookmarkSummary: importFlow.bookmarkSummary,
               onCancel: function () { setImportFlow(null) },
               onApply: applyImportFlow,
+            })
+          : null,
+        dupOpen
+          ? h(DuplicatesDialog, {
+              state: s,
+              onCancel: function () { setDupOpen(false) },
+              onApplied: function (next) { applyState(next); flash('已删掉 ' + (next.deleted || 0) + ' 条重复') },
             })
           : null,
       )
