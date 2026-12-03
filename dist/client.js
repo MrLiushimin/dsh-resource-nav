@@ -3553,6 +3553,8 @@ window.__ModuleLoader__.load({
         menu ? renderMenu() : null,
         editor
           ? h(ItemEditor, {
+
+              key: editor.item ? 'item:' + editor.item.id : 'new:' + (editor.nodeId == null ? '' : String(editor.nodeId)),
               item: editor.item,
               nodeId: editor.nodeId,
               state: s,

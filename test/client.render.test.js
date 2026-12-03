@@ -1925,6 +1925,60 @@ test('存档里记的那条被删了：不硬弹一个空编辑框', async () =>
   view.unmount()
 })
 
+test('编辑框实例被复用时不继承上一份的初始值：换个分组再点「＋ 添加」，下拉要跟着换', async () => {
+  // 真机冒烟里抓到的：props.nodeId 已经是「冒烟归属组」的 id，分组下拉却
+  // 停在「（最外层）」。根因不是传参错 —— 那个位置、那个组件类型都没变，
+  // React 直接复用上一次的组件实例，而 useState 的初始值只在第一次挂载时
+  // 算一次。修法是给挂载点加 key（换了对象就换实例）。
+  //
+  // 复现的关键是「实例真的被复用」：编辑器没关、位置没变，只是 editor 这个
+  // state 换了对象。中途先点「取消」再打开是不算的 —— 那样组件已经卸载，
+  // 本来就会重建，bug 也就不存在（第一版用例就是这么写的，变异验证没红）。
+  const { Panel, host } = await boot()
+  await host.call('node', { method: 'POST', body: { name: '乙组' } })
+  const st = await host.call('state')
+  const bId = st.json.nodes.find((n) => n.name === '乙组').id
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const groupSelOf = () => {
+    const dlg = MR.byClass(view.tree, 'rnv-dialog')[0]
+    if (!dlg) return null
+    const selects = MR.findAll(dlg, (n) => n.type === 'select')
+    return selects[1] ? selects[1].props.value : null
+  }
+
+  // 第一次：没选任何分组（selNode === '*'），点「＋ 添加」→ 默认「最外层」
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal(groupSelOf(), 'ROOT', '第一次打开：最外层')
+
+  // 编辑器还开着，去左栏点「乙组」，再点一次「＋ 添加」。
+  // 位置和组件类型都没变，只有 editor 这个 state 换了 —— 正是会复用实例的情形。
+  const row = MR.findAll(view.tree, (n) => {
+    const c = n.props && n.props.className
+    return typeof c === 'string' && c.split(/\\s+/).indexOf('rnv-node') >= 0 && MR.textOf(n).includes('乙组')
+  })[0]
+  assert.ok(row, '左栏有乙组')
+  MR.fire(row, 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click', {})
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.equal(groupSelOf(), bId, '换了分组再点添加，下拉必须跟着换 —— 不能继承上一个实例的初始值')
+  view.unmount()
+})
+
 test('渲染过程中没有任何 console.error', async () => {
   const { Panel } = await boot()
   const errs = []

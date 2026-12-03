@@ -4084,6 +4084,12 @@ window.__ModuleLoader__.load({
         menu ? renderMenu() : null,
         editor
           ? h(ItemEditor, {
+              // key 不能省：同一个位置、同一个类型，React 会直接复用上一次的
+              // 组件实例，于是 useState 的初始值只在**第一次**挂载时算一次 ——
+              // 从「编辑 A」切到「编辑 B」、或从恢复出来的编辑框切到「＋ 添加」
+              // 点出来的新编辑框，分组下拉会停在 A 的分组 / 停成「最外层」。
+              // 冒烟里抓到过：props.nodeId 已经是对的分组 id，groupKey 还是 ROOT。
+              key: editor.item ? 'item:' + editor.item.id : 'new:' + (editor.nodeId == null ? '' : String(editor.nodeId)),
               item: editor.item,
               nodeId: editor.nodeId,
               state: s,

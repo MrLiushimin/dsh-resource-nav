@@ -11,7 +11,13 @@
  *     useState 在父组件重渲时不会丢（否则输入框一打字就清空）
  *   - 渲染是同步重入的：setState 立刻重渲，测试里可以「点一下马上断言」
  *
- * 明确不支持：key 复用优化、并发模式、context、React.memo 浅比较。
+ *   - key：同一个位置换了 key 就是要换一个实例（真 React 靠它决定
+ *     「复用」还是「重建」）。少了这条，组件里 useState 的初始值只在
+ *     第一次挂载时算一次，从「编辑 A」切到「编辑 B」看着像功能坏了，
+ *     而所有用例照样全绿 —— 冒烟里真抓到过（分组下拉停在上一组）。
+ *
+ * 明确不支持：key 的「同层重排复用」（只按 key 判等，不做列表 diff
+ * 的最小移动）、并发模式、context、React.memo 浅比较。
  */
 
 const Fragment = Symbol('Fragment')
@@ -190,11 +196,14 @@ function renderNode(node, path, ctx) {
     return { type: 'array', props: {}, children: node.map((c, i) => renderNode(c, path + '.' + i, ctx)).filter(Boolean) }
   }
   if (typeof node.type === 'function' || node.type === Fragment) {
-    ctx.seen.add(path)
-    let inst = root.cache.get(path)
+    // 位置 + key 一起决定「这是不是同一个组件实例」。
+    // 同一个位置换了 key => 旧实例连同它那一串 useState 一起丢掉，重建。
+    const slot = node.key === null || node.key === undefined ? path : path + '\u0000' + String(node.key)
+    ctx.seen.add(slot)
+    let inst = root.cache.get(slot)
     if (!inst || inst.type !== node.type) {
-      inst = { type: node.type, props: {}, children: [], hooks: [], index: 0, path }
-      root.cache.set(path, inst)
+      inst = { type: node.type, props: {}, children: [], hooks: [], index: 0, path: slot }
+      root.cache.set(slot, inst)
     }
     // 和真 React 一样：children 既作为 props.children 传给组件，
     // 也保留在 node.children 上供 Fragment 使用。
@@ -234,12 +243,13 @@ function renderNode(node, path, ctx) {
   // （scrollTop / selectionStart / 焦点）会自然留着。要是这里每帧都造新对象，
   // 「记住滚到哪儿」这类功能在测试里就永远验不到：恢复时明明设了，
   // 下一帧读到的却是个 scrollTop 为 undefined 的新壳。
-  let el = root.hosts.get(path)
+  const elSlot = node.props && node.props.key !== null && node.props.key !== undefined ? path + '\u0000' + String(node.props.key) : path
+  let el = root.hosts.get(elSlot)
   if (!el || el.type !== node.type) {
     el = { type: node.type, props: {}, children: [] }
-    root.hosts.set(path, el)
+    root.hosts.set(elSlot, el)
   }
-  ctx.hostSeen.add(path)
+  ctx.hostSeen.add(elSlot)
   el.props = node.props || {}
   el.children = children
   // ref 回调：真 React 会在挂载/更新时把 DOM 元素传进去。

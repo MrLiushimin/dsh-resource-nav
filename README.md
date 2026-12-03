@@ -148,6 +148,32 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
   而防抖 250ms 之后面板可能已经重渲过、ref 指向换了新节点。所以滚的时候立刻把数值抄进
   一个普通对象（`pendingScroll`），落盘时读那份快照，不读 DOM。
 
+### 对话框可以换一个，但下拉不能停在上一份
+
+`ItemEditor` 的分组下拉曾经有一个只在真机上出现的怪状态：`props.nodeId` 明明白白是
+「冒烟归属组」，下拉却停在「（最外层）」。传参没错、快照也证明 `selNode` 是对的——
+错在 **React 复用实例**：同一个位置、同一个组件类型，换的只是 `editor` 这个 state
+的对象，React 认为「还是那个组件」，于是 `useState` 的初始值一个都不会重算。
+
+修法是给挂载点加 `key`：
+
+```js
+h(ItemEditor, {
+  key: editor.item ? 'item:' + editor.item.id : 'new:' + (editor.nodeId == null ? '' : String(editor.nodeId)),
+  ...
+})
+```
+
+换来换去的对象**至少有两处**会撞上：编辑 A 改成编辑 B（两条都带 id，位置半点没挪）、
+以及「从恢复出来的编辑框直接点 ＋ 添加」（前一个带 id、后一个是新建）。
+
+这条也暴露了测试设施的一个洞：`test/helpers/mini-react.js` 原来只按渲染路径缓存实例，
+**key 改了也不重建**——所以这个 bug 在 431 个用例里一个都抓不到。现在它跟着 key 走，
+并且明确写清了「支持 key 换实例，不支持列表 diff 最小移动」。
+
+复现这类 bug 有一条铁律：**中途不能先关掉对话框再打开**。关了就是卸载，重新打开本来
+就会重建实例，bug 也就不存在了——第一版用例正是这么写的，跑变异时全绿，白验一次。
+
 ### 分组、标签、搜索
 
 

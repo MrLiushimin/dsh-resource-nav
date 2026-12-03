@@ -240,6 +240,23 @@ async function dismissShellFirstRunDialog(page) {
  *    把这函数**自己内部**那一行也换了 → 自我递归 → node 空转 700+ 秒、
  *    日志一个字不涨。批量替换后一定要回头看一眼函数体。
  */
+/**
+ * 面板会记住「上次退出去时开着哪个框」——包括编辑框。
+ * 冒烟脚本每次都是「干净地开始」，所以挂载后先把这类遗留的框关掉，
+ * 否则那层 .rnv-mask 会把后面所有真实点击都吃掉（报 intercepts pointer events）。
+ */
+async function dismissRestoredDialog(page) {
+  const has = await page.evaluate(() => !!document.querySelector('.rnv-mask'))
+  if (!has) return false
+  await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('.rnv-dialog button')].find((b) => (b.textContent || '').trim() === '取消')
+    if (btn) btn.click()
+    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  await new Promise((r) => setTimeout(r, 400))
+  return true
+}
+
 async function ensurePanelOpen(page, timeout = 20000) {
   await dismissShellFirstRunDialog(page)
   await waitForNoOverlay(page)
@@ -1497,18 +1514,42 @@ try {
     await ensurePanelOpen(page)
 
     // 点进那个分组，再点「＋ 添加」
+    //
+    // 点完之后要**等它真的变成选中态**再往下走。原来是死等 500ms：
+    // 面板刚从上次状态恢复、state 还在路上时，那 500ms 里行已经画出来了，
+    // 点下去却还没重渲完，于是「＋ 添加」读到的还是上一个渲染的 selNode，
+    // 编辑器默认值就成了最外层 —— 三条断言一起红，看着像功能坏了。
     await page.evaluate(() => {
       const row = Array.from(document.querySelectorAll('.rnv-node')).find((n) => (n.innerText || '').includes('冒烟归属组'))
       if (row) row.click()
     })
-    await page.waitForTimeout(500)
+    await page
+      .waitForFunction(
+        () => {
+          const on = Array.from(document.querySelectorAll('.rnv-node[data-active="1"]'))
+          return on.some((n) => (n.innerText || '').includes('冒烟归属组'))
+        },
+        { timeout: 8000 },
+      )
+      .catch(() => {})
+    await page.waitForTimeout(300)
+    const preAdd = await page.evaluate(async () => {
+      const st = await (await fetch('resource-nav/state')).json()
+      return {
+        active: Array.from(document.querySelectorAll('.rnv-node[data-active="1"]')).map((n) => (n.innerText || '').slice(0, 20)),
+        lastNode: st.settings.lastNode,
+        stats: document.querySelectorAll('.rnv-stat').length,
+      }
+    })
+    console.log('    · pre-add', JSON.stringify(preAdd), 'want', g)
+
     await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('添加'))
       if (btn) btn.click()
     })
     await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
 
-    const formShape = await page.evaluate(() => {
+    const formShape = await page.evaluate(async () => {
       const sels = Array.from(document.querySelectorAll('.rnv-dialog select'))
       const groupSel = document.querySelector('.rnv-dialog .rnv-groupsel')
       return {
@@ -1518,11 +1559,18 @@ try {
         groupLabel: groupSel && groupSel.selectedIndex >= 0 ? (groupSel.options[groupSel.selectedIndex] || {}).text || '' : '',
         optionCount: groupSel ? groupSel.options.length : 0,
         hasHint: !!document.querySelector('.rnv-dialog .rnv-groupnow-hint'),
+        activeRows: Array.from(document.querySelectorAll('.rnv-node[data-active="1"]')).map((n) => (n.innerText || '').slice(0, 24)),
+        roots: document.querySelectorAll('.rnv-root').length,
+        bars: document.querySelectorAll('.rnv-bar').length,
+        dialogs: document.querySelectorAll('.rnv-dialog').length,
+        selRowsAll: Array.from(document.querySelectorAll('.rnv-node')).filter((n) => (n.innerText || '').includes('冒烟归属组')).length,
+        stLast: (await (await fetch('resource-nav/state')).json()).settings.lastNode,
+        stOpen: (await (await fetch('resource-nav/state')).json()).settings.openPanel,
       }
     })
     check(formShape.hasGroupSel, '编辑器里有「放进哪个分组」的下拉')
     check(formShape.selects === 2, '表单里有且只有两个下拉（类型 + 分组），实际 ' + formShape.selects + ' 个')
-    check(formShape.groupValue === g, '默认就选着当前点进来的那一组，不用再点一次')
+    check(formShape.groupValue === g, '默认就选着当前点进来的那一组，不用再点一次', 'dbg=' + JSON.stringify(formShape))
     check(formShape.groupLabel.includes('冒烟归属组'), '下拉里能看到那个分组的名字', formShape.groupLabel)
     check(formShape.optionCount >= 2, '下拉里还有「最外层」等其它去处（能换组），实际 ' + formShape.optionCount + ' 项')
     check(formShape.hasHint, '旁边还有一句提示：也能在列表里拖卡片换组')
