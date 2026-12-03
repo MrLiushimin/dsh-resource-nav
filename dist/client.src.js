@@ -181,19 +181,27 @@ window.__ModuleLoader__.load({
       '.rnv-rich-ta:focus{outline:none;border-color:var(--dsw-alias-accent,#3b82f6)}',
       // 拖图进来时给个明确的落点提示：不提示的话用户不知道「拖到这儿算数」
       '.rnv-rich-ta[data-drag="1"]{border-color:var(--dsw-alias-accent,#3b82f6);background:rgba(59,130,246,.05)}',
-      // 分块编辑器：图片块直接画成图，文字块是一段一段的 textarea。
-      // 每段自己的 rows 按内容行数算（见 RichEditor），这里只兜底最小/最大高度。
-      '.rnv-rblocks{display:flex;flex-direction:column;gap:6px}',
-      '.rnv-rblk-ta{min-height:56px;max-height:30vh}',
-      '.rnv-rblk-img{position:relative;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.015)}',
-      '.rnv-rblk-pic{display:block;max-width:100%;max-height:220px;margin:0 auto;border-radius:6px;object-fit:contain}',
+      // 富文本框：**一个框**里既有字也有图，就像微信/钉钉那个输入框。
+      //
+      // 做法上仍然是分块的（文字块是 textarea、图片块是 img），但视觉上只认
+      // 外层这一个边框 —— 每个块自己都不画边框、不留间距，字和图在同一条
+      // 文档流里往下排。之前每块各带边框，粘一张图就像「下面又加了一格」。
+      '.rnv-rblocks{display:block;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;padding:8px 10px;background:var(--dsw-alias-bg-base,#fff);max-height:44vh;overflow:auto;line-height:1.55}',
+      '.rnv-rblocks:focus-within{border-color:var(--dsw-alias-accent,#3b82f6)}',
+      // 拖图进来给整框一个落点提示（落点就是这一框，不是某个 textarea）
+      '.rnv-rblocks[data-drag="1"]{border-color:var(--dsw-alias-accent,#3b82f6);background:rgba(59,130,246,.05)}',
+      '.rnv-rblk-ta{display:block;width:100%;border:none;background:transparent;padding:0;margin:0;resize:none;overflow:hidden;font:inherit;line-height:1.55;color:inherit;min-height:0}',
+      '.rnv-rblk-ta:focus{outline:none}',
+      '.rnv-rblk-img{position:relative;margin:6px 0;padding:0}',
+      '.rnv-rblk-pic{display:block;max-width:100%;max-height:220px;border-radius:6px;object-fit:contain}',
       '.rnv-rblk-pic[data-broken="1"]{min-width:80px;min-height:48px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.2))}',
-      '.rnv-rblk-bar{display:flex;align-items:center;gap:6px;margin-top:5px}',
-      '.rnv-rblk-cap{flex:1;min-width:0;font-size:11px;padding:3px 7px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit}',
+      // 说明 + 去掉：平时藏起来（一张图配一条说明栏，正文框就又被撑成一格一格了），
+      // 鼠标移上去或键盘走进去才出现。
+      '.rnv-rblk-bar{display:flex;align-items:center;gap:6px;margin-top:4px;opacity:0;transition:opacity .12s}',
+      '.rnv-rblk-img:hover .rnv-rblk-bar,.rnv-rblk-img:focus-within .rnv-rblk-bar{opacity:1}',
+      '.rnv-rblk-cap{flex:1;min-width:0;font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit}',
       '.rnv-rblk-cap:focus{outline:none;border-color:var(--dsw-alias-accent,#3b82f6)}',
       '.rnv-rich-err{font-size:11px;color:#e5484d}',
-      '.rnv-rich-preview-h{font-size:11px;color:var(--dsw-alias-label-tertiary,#999);margin-top:2px}',
-      '.rnv-rich-preview{padding:8px;border-radius:8px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.12))}',
       '.rnv-emopanel{display:flex;flex-wrap:wrap;gap:3px;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));max-height:132px;overflow:auto}',
       // 列表行里的文本正文：两行、超了省略。
       '.rnv-row-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;line-height:1.4;max-height:2.8em}',
@@ -1469,6 +1477,9 @@ window.__ModuleLoader__.load({
      */
     function RichEditor(props) {
       var taRefs = useRef({})
+      // 光标记在哪个文字块的哪个位置。插图要按光标插（见 addImage），
+      // 而重渲之后 textarea 会被替换，selectionStart 拿不到上一次的值。
+      var focusRef = useRef(null)
       var busySt = useState(false)
       var busy = busySt[0]
       var setBusy = busySt[1]
@@ -1538,11 +1549,11 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * 把一张图存进去并追加到正文末尾。
+       * 把一张图存进去，插在「光标所在的文字块」中间。
        *
-       * 说明文字用文件名（去掉扩展名）：用户拖进来的图往往没有语义化的名字，
-       * 但「屏幕截图 2026-12-03 112233.png」比空的 alt 强 —— 图挂了的时候
-       * 至少看得出原本是什么。
+       * 为什么要按光标拆：只有一个框的时候，图应该出现在你正在打字的那个位置，
+       * 而不是永远跑到正文最后一行去 —— 后者在长文里等于「插完还得自己搬」。
+       * 拿不到光标（没点过任何一个文字块）就追加到末尾。
        */
       function addImage(dataUrl, label) {
         setErr('')
@@ -1553,13 +1564,33 @@ window.__ModuleLoader__.load({
             if (!r || !r.name) { setErr((r && r.error) || '这张图没存进去'); return }
             var alt = String(label || '').replace(/\.[^.]+$/, '').replace(/[\[\]\n]/g, ' ').trim()
             var bs = richBlocks(props.value)
-            // 保证图自成一块：前后补换行，免得跟上一句话黏在一行里
-            var last = bs[bs.length - 1]
-            if (last && last.kind === 'text' && last.text && !/\n$/.test(last.text)) {
-              bs[bs.length - 1] = { kind: 'text', text: last.text + '\n' }
+            var f = focusRef.current || {}
+            var at = typeof f.block === 'number' && bs[f.block] && bs[f.block].kind === 'text' ? f.block : -1
+            var img = { kind: 'img', name: r.name, alt: alt, raw: '![' + alt + '](asset:' + r.name + ')' }
+            if (at < 0) {
+              // 没在打字：接在正文最后，图自成一块。
+              // richBlocks 末尾永远是文字块；它还有内容就先补一个空块垫在
+              // 后面再插图（否则图会插到那段文字前面去），已经是空的就直接插。
+              var tail = bs[bs.length - 1]
+              if (tail && tail.kind === 'text' && String(tail.text || '')) {
+                bs.push({ kind: 'text', text: '' })
+              }
+              bs.splice(bs.length - 1, 0, img)
+            } else {
+              var text = String(bs[at].text || '')
+              var caret = typeof f.caret === 'number' ? Math.min(Math.max(0, f.caret), text.length) : text.length
+              // 图要自成一块，所以把光标那一段切成「前」「后」两段，图夹在中间；
+              // 切出来的两段如果都没有内容，就不留空块（否则框里出现一个空的
+              // 可点区域，光标会莫名其妙跳到那里）。
+              var before = text.slice(0, caret)
+              var after = text.slice(caret)
+              var repl = []
+              if (before) repl.push({ kind: 'text', text: before })
+              repl.push(img)
+              if (after) repl.push({ kind: 'text', text: after })
+              bs.splice.apply(bs, [at, 1].concat(repl))
             }
-            bs.push({ kind: 'img', name: r.name, alt: alt, raw: '![' + alt + '](asset:' + r.name + ')' })
-            bs.push({ kind: 'text', text: '\n' })
+            focusRef.current = null
             setBlocks(bs)
           })
           .catch(function (e) { setBusy(false); setErr(e.message) })
@@ -1648,22 +1679,40 @@ window.__ModuleLoader__.load({
         var lines = String(b.text || '').split('\n').length
         return h('textarea', {
           key: 'b' + i,
-          ref: function (el) { if (taRefs.current) taRefs.current['t' + i] = el },
+          ref: function (el) {
+            if (taRefs.current) taRefs.current['t' + i] = el
+            if (!el) return
+            // 高度跟着内容走：一个框里的两段文字之间不该出现滚动条。
+            // 布局读不到（测试环境）就跳过，交给 CSS 兜底。
+            try {
+              el.style.height = 'auto'
+              var need = el.scrollHeight
+              if (need > 0) el.style.height = need + 'px'
+            } catch (e) { /* 拿不到布局，无所谓 */ }
+          },
           className: 'rnv-rich-ta rnv-rblk-ta',
-          rows: Math.min(12, Math.max(2, lines)),
+          // 不写 rows：高度由上面的 ref 量出来，固定 rows 会让空行白白占地
           'data-drag': dragging ? '1' : '0',
           value: b.text || '',
-          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '接着写…',
+          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '',
           onChange: function (e) {
             var bs = blocks.slice()
             bs[i] = { kind: 'text', text: e.target.value }
+            focusRef.current = { block: i, caret: e.target.selectionStart }
             setBlocks(bs)
+          },
+          // 记住光标：插图要插在这里，而不是永远插到正文末尾
+          onSelect: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
+          },
+          onKeyUp: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
+          },
+          onFocus: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
           },
           onKeyDown: function (e) { e.stopPropagation() },
           onPaste: onPaste,
-          onDragOver: function (e) { e.preventDefault(); e.stopPropagation(); setDragging(true) },
-          onDragLeave: function () { setDragging(false) },
-          onDrop: onDrop,
         })
       })
 
@@ -1673,7 +1722,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rnv-rich-tools' },
           h('button', {
             className: 'rnv-btn', type: 'button', disabled: busy,
-            title: '选一张本地图片插进来',
+            title: '选一张本地图片插进来（插在光标处）',
             onClick: function () {
               pickImage(function (dataUrl, file) { addImage(dataUrl, file && file.name) }, function (e2) { setErr(e2.message) })
             },
@@ -1694,7 +1743,15 @@ window.__ModuleLoader__.load({
               }, em)
             }))
           : null,
-        h('div', { className: 'rnv-rblocks' }, body),
+        // 整框一个边框：字和图在同一条流里，看起来就是「一个输入框」。
+        // 拖图落在框里任意位置都算数（不只是落在某段文字上）。
+        h('div', {
+          className: 'rnv-rblocks',
+          'data-drag': dragging ? '1' : '0',
+          onDragOver: function (e) { e.preventDefault(); e.stopPropagation(); setDragging(true) },
+          onDragLeave: function () { setDragging(false) },
+          onDrop: onDrop,
+        }, body),
         err ? h('div', { className: 'rnv-rich-err' }, err) : null,
       )
     }
@@ -2799,6 +2856,138 @@ window.__ModuleLoader__.load({
       var viewer = viewerSt[0]
       var setViewer = viewerSt[1]
 
+      // ---- 退出时是什么状态，再进来就是什么状态 ----
+      // 面板是 DSH 主界面的一个槽位：切去别的页面再回来 = 组件原地重建，
+      // useState 全丢。所以「滚到哪儿」「开着什么框」都得进存档。
+      //
+      // 只记 id 不记内容 —— 存档里的条目可能已经被删了，恢复时按 id 去
+      // 当前库里找，找不到就不恢复。把一份旧内容抄回来，用户一保存
+      // 就会得到一个孤魂条目。
+      var scrollRef = useRef({ main: null, tree: null })
+      var scrollTimer = useRef(0)
+      var pendingScroll = useRef({ main: 0, tree: 0 })
+      var scrollRestored = useRef(false)
+      var panelRestored = useRef(false)
+      var panelSaved = useRef('')
+      // 恢复之后 state 要等下一次渲染才落地。这中间保存 effect 会拿着
+      // 「还是 null」的 editor/viewer 算出 op = null，把刚恢复的值抹掉。
+      // 所以恢复过东西就挂个待办，等那个值真的出现在 state 里再放行。
+      var panelRestorePending = useRef(false)
+
+      // 两个滚动容器（左栏树、右侧内容区）滚完 250ms 落盘。
+      // 不防抖的话滚一次发几十个请求；防抖太狠又会把最后一次丢掉。
+      function saveScrollSoon() {
+        if (scrollTimer.current) clearTimeout(scrollTimer.current)
+        scrollTimer.current = setTimeout(function () {
+          var main = pendingScroll.current.main
+          var tree = pendingScroll.current.tree
+          req('settings', { method: 'POST', body: { scroll: { main: main, tree: tree } } }).catch(function () {})
+        }, 250)
+      }
+
+      // 滚的时候只记在内存里，落盘交给上面那个防抖。
+      //
+      // 为什么不在 scroll 回调里立刻读 el.scrollTop 再存：DOM 元素要等
+      // 250ms 之后还活着才能读，而面板重渲会换掉 ref 指向的那个节点。
+      // 把值抄进一个普通对象（不是 DOM 引用），重渲了就还是那份值。
+      //
+      // 两个容器一起抄：只抄被滚的那一个，另一个会一直停在 0 ——
+      // 于是「只滚了左栏」会把右侧记成滚到顶。
+      function noteScroll() {
+        var m = scrollRef.current.main
+        var t = scrollRef.current.tree
+        if (m && typeof m.scrollTop === 'number') pendingScroll.current.main = m.scrollTop
+        if (t && typeof t.scrollTop === 'number') pendingScroll.current.tree = t.scrollTop
+        saveScrollSoon()
+      }
+
+      // 恢复滚动：等 s 到了、DOM 也画出来了再设，否则 scrollTop 赋给
+      // 一个还没有内容高度的容器等于没设。只做一次。
+      useEffect(function () {
+        if (!s || scrollRestored.current) return
+        scrollRestored.current = true
+        var want = (s.settings && s.settings.scroll) || {}
+        var mainEl = scrollRef.current.main
+        var treeEl = scrollRef.current.tree
+        if (mainEl && want.main) mainEl.scrollTop = want.main
+        if (treeEl && want.tree) treeEl.scrollTop = want.tree
+      }, [s])
+
+      // 恢复「退出时开着的框」。
+      useEffect(function () {
+        if (!s || panelRestored.current) return
+        panelRestored.current = true
+        var op = s.settings && s.settings.openPanel
+        if (!op) return
+        if (op.kind === 'item' || op.kind === 'view') {
+          var it = null
+          for (var i = 0; i < s.items.length; i += 1) if (s.items[i].id === op.itemId) it = s.items[i]
+          if (!it) return
+          // 记下「已经恢复成这个了」，否则下面那个保存 effect 会拿本轮仍是
+          // null 的 editor/viewer 算出 op = null，把刚恢复的值立刻抹掉。
+          panelSaved.current = op.kind + ':' + op.itemId
+          if (op.kind === 'view') { panelRestorePending.current = true; setViewer(it) }
+          else { panelRestorePending.current = true; setEditor({ item: it, nodeId: it.nodeId }) }
+          return
+        }
+        if (op.kind === 'new') {
+          panelSaved.current = 'new:' + (op.nodeId || '')
+          panelRestorePending.current = true
+          setEditor({ nodeId: op.nodeId || null })
+          return
+        }
+        if (op.nodeId) {
+          var nd = null
+          for (var j = 0; j < s.nodes.length; j += 1) if (s.nodes[j].id === op.nodeId) nd = s.nodes[j]
+          if (nd) {
+            panelSaved.current = 'node:' + op.nodeId
+            panelRestorePending.current = true
+            setNodeEd({ node: nd })
+          }
+          return
+        }
+        panelSaved.current = 'node:' + (op.parentId || '')
+        panelRestorePending.current = true
+        setNodeEd({ parentId: op.parentId || null })
+      }, [s])
+
+      // 开着的框写进存档。
+      //
+      // 用 effect 盯着这三个 state，而不是在十几个 setEditor/setNodeEd/
+      // setViewer 调用点上各写一遍 —— 那些调用点只会越加越多，
+      // 漏一个就是「这个框记不住」。比较 want 字符串是为了避免每次渲染
+      // 都发请求（effect 的 deps 没变就不会跑，但保险起见）。
+      useEffect(function () {
+        if (!panelRestored.current) return
+        var op = null
+        var want = ''
+        if (viewer) {
+          op = { kind: 'view', itemId: viewer.id }
+          want = 'view:' + viewer.id
+        } else if (editor && editor.item) {
+          op = { kind: 'item', itemId: editor.item.id }
+          want = 'item:' + editor.item.id
+        } else if (editor) {
+          op = { kind: 'new', nodeId: editor.nodeId || '' }
+          want = 'new:' + (editor.nodeId || '')
+        } else if (nodeEd && nodeEd.node) {
+          op = { kind: 'node', nodeId: nodeEd.node.id }
+          want = 'node:' + nodeEd.node.id
+        } else if (nodeEd) {
+          op = { kind: 'node', parentId: nodeEd.parentId || '' }
+          want = 'node:' + (nodeEd.parentId || '')
+        }
+        if (want === panelSaved.current) {
+          // 恢复的那一份已经落到 state 上了，从此照常记。
+          panelRestorePending.current = false
+          return
+        }
+        // 还没轮到恢复值出现的那一帧：什么都不写，否则会把刚恢复的值抹掉。
+        if (panelRestorePending.current) return
+        panelSaved.current = want
+        req('settings', { method: 'POST', body: { openPanel: op } }).catch(function () {})
+      }, [viewer, editor, nodeEd])
+
       // ---- 多选 / 批量删除 ----
       // 为什么要有「模式」而不是直接 Ctrl+点：这个面板左键就是「打开」，
       // 让左键在「打开」和「勾选」之间自动切换，用户永远不知道自己那一下
@@ -3629,7 +3818,7 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
-            { className: 'rnv-tree' },
+            { className: 'rnv-tree', ref: function (el) { scrollRef.current.tree = el }, onScroll: function () { noteScroll() } },
             // 「全部资源」只是个筛选视图，不是真正的去处，不给它挂 drop；
             // 「未分组」是真正的去处（nodeId = null），条目拖上去就是「取消分组」。
             h('div', { className: 'rnv-node', 'data-active': selNode === '*' ? '1' : '0', onClick: function () { setSelNode('*') } },
@@ -3800,7 +3989,11 @@ window.__ModuleLoader__.load({
             ' · 数据文件 ' + ((meta && meta.dataFile) || 'state.json')),
           h(
             'div',
-            { className: 'rnv-body' },
+            {
+              className: 'rnv-body',
+              ref: function (el) { scrollRef.current.main = el },
+              onScroll: function () { noteScroll() },
+            },
             !visible.length
               ? h(
                   'div',

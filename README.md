@@ -110,11 +110,30 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 - `isAssetName()` 的正则 `^[a-f0-9]{16}\.(png|jpg|gif|webp|bmp)$` 是**唯一**挡住
   `../` 的防线，所以 `test/red-lines.test.js` 把它钉死了（正则形状 + 调用顺序都有断言）。
 
-### 左栏记得你上次停在哪一组
+### 退出时是什么状态，再进来就是什么状态
 
-切到 DSH 别的界面再切回来，面板是**原地重建**的——`useState` 全丢，原来每次都回落到
-「全部资源」，585 条一起铺开。现在选中的分组会写进存档的 `settings.lastNode`
-（三种取值：`'*'` 全部资源 / `'__root__'` 未分组 / 分组 id）。
+切到 DSH 别的界面再切回来，面板是**原地重建**的——`useState` 全丢。原来每次都回落到
+「全部资源」、滚动条归零、开着的编辑框也没了。现在三样都跟着存档走：
+
+| 记什么 | 存档字段 | 什么时候写 |
+|---|---|---|
+| 左栏停在哪个分组 | `settings.lastNode` | 点左栏（不防抖，点一下记一下） |
+| 左栏树 / 右侧内容区滚到哪 | `settings.scroll.{tree,main}` | 滚完 250ms（滚动事件太密，不防抖会发几十个请求） |
+| 开着哪个框 | `settings.openPanel` | 那个框一开一关就写 |
+
+`lastNode` 三种取值：`'*'` 全部资源 / `'__root__'` 未分组 / 分组 id。
+
+`openPanel` 只记 **id 不记内容**，形状 `{kind, itemId?, nodeId?, parentId?}`：
+
+| kind | 含义 | 恢复条件 |
+|---|---|---|
+| `item` | 改一条已有资源 | 那条还在 |
+| `view` | 看一条文本的全文 | 那条还在 |
+| `new` | 新建资源 | 分组没了就退到根上新建（用户关心的是「我在写一条东西」，不是「在哪个组写」） |
+| `node` | 分组编辑框 | `nodeId` 要还在；`parentId` 为空是合法状态（建在根上） |
+
+为什么不记整份内容：存档里的条目可能已经被删了。把一份旧内容抄回来，用户一保存
+就会得到一个孤魂条目。现在按 id 去当前库里找，找不到就**不恢复**——"宁可不弹，也不弹一个假的"。
 
 两个坑：
 
@@ -125,6 +144,9 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
   会主动把 `lastNode` 打回 `'*'`，`collapsed` 里被删分组的键也一起清掉。
 - **客户端还要再兜一次底**。存档可能是别的窗口改的（内存这份还是旧 id），所以
   `savedNode` 到手后会遍历 `nodes` 核一遍，不存在就回落「全部资源」。
+- **滚到哪儿不能直接读 DOM**。`scroll` 回调里那个 `el.scrollTop` 读的是当时的 DOM 节点，
+  而防抖 250ms 之后面板可能已经重渲过、ref 指向换了新节点。所以滚的时候立刻把数值抄进
+  一个普通对象（`pendingScroll`），落盘时读那份快照，不读 DOM。
 
 ### 分组、标签、搜索
 
@@ -545,7 +567,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 426 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 430 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）

@@ -143,7 +143,8 @@ function flush() {
     while (root.dirty && guard++ < 200) {
       root.dirty = false
       const seen = new Set()
-      root.tree = renderNode(root.element, 'r', { seen })
+      const hostSeen = new Set()
+      root.tree = renderNode(root.element, 'r', { seen, hostSeen })
       // 清掉这一轮没出现的实例（组件被卸载）
       for (const path of [...root.cache.keys()]) {
         if (!seen.has(path)) {
@@ -154,6 +155,7 @@ function flush() {
           root.cache.delete(path)
         }
       }
+      for (const path of [...root.hosts.keys()]) if (!hostSeen.has(path)) root.hosts.delete(path)
       runPendingEffects()
     }
     if (guard >= 200) throw new Error('渲染不收敛：疑似在渲染中无条件 setState')
@@ -226,7 +228,33 @@ function renderNode(node, path, ctx) {
     const c = renderNode(node.children[i], path + '.' + i, ctx)
     if (c) children.push(c)
   }
-  return { type: node.type, props: node.props || {}, children }
+  // 宿主元素按 path 复用同一个对象。
+  //
+  // 真 React 里两次渲染之间 DOM 节点是同一个 —— 挂在节点上的运行时状态
+  // （scrollTop / selectionStart / 焦点）会自然留着。要是这里每帧都造新对象，
+  // 「记住滚到哪儿」这类功能在测试里就永远验不到：恢复时明明设了，
+  // 下一帧读到的却是个 scrollTop 为 undefined 的新壳。
+  let el = root.hosts.get(path)
+  if (!el || el.type !== node.type) {
+    el = { type: node.type, props: {}, children: [] }
+    root.hosts.set(path, el)
+  }
+  ctx.hostSeen.add(path)
+  el.props = node.props || {}
+  el.children = children
+  // ref 回调：真 React 会在挂载/更新时把 DOM 元素传进去。
+  // 这里传的是「渲染树节点」而不是真 DOM —— 面板里用 ref 的地方
+  // （滚动容器）只读写 scrollTop / scrollHeight，测试里这些是明确的假值，
+  // 但至少能验到「恢复时到底有没有往下设」。
+  const ref = node.props && node.props.ref
+  if (typeof ref === 'function') {
+    try {
+      ref(el)
+    } catch {
+      /* ref 回调炸掉不该影响渲染 */
+    }
+  }
+  return el
 }
 
 // 把 inst 绑到 hook 上，供 effect 清理用（已在 nextHook 里做，这里保留说明）
@@ -236,7 +264,7 @@ function renderNode(node, path, ctx) {
  * @param {object} element createElement 的结果
  */
 export function mount(element) {
-  root = { element, cache: new Map(), dirty: true, tree: null }
+  root = { element, cache: new Map(), hosts: new Map(), dirty: true, tree: null }
   flush()
   return {
     get tree() {

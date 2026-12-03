@@ -149,17 +149,21 @@ window.__ModuleLoader__.load({
 
       '.rnv-rich-ta[data-drag="1"]{border-color:var(--dsw-alias-accent,#3b82f6);background:rgba(59,130,246,.05)}',
 
-      '.rnv-rblocks{display:flex;flex-direction:column;gap:6px}',
-      '.rnv-rblk-ta{min-height:56px;max-height:30vh}',
-      '.rnv-rblk-img{position:relative;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));background:rgba(0,0,0,.015)}',
-      '.rnv-rblk-pic{display:block;max-width:100%;max-height:220px;margin:0 auto;border-radius:6px;object-fit:contain}',
+      '.rnv-rblocks{display:block;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;padding:8px 10px;background:var(--dsw-alias-bg-base,#fff);max-height:44vh;overflow:auto;line-height:1.55}',
+      '.rnv-rblocks:focus-within{border-color:var(--dsw-alias-accent,#3b82f6)}',
+
+      '.rnv-rblocks[data-drag="1"]{border-color:var(--dsw-alias-accent,#3b82f6);background:rgba(59,130,246,.05)}',
+      '.rnv-rblk-ta{display:block;width:100%;border:none;background:transparent;padding:0;margin:0;resize:none;overflow:hidden;font:inherit;line-height:1.55;color:inherit;min-height:0}',
+      '.rnv-rblk-ta:focus{outline:none}',
+      '.rnv-rblk-img{position:relative;margin:6px 0;padding:0}',
+      '.rnv-rblk-pic{display:block;max-width:100%;max-height:220px;border-radius:6px;object-fit:contain}',
       '.rnv-rblk-pic[data-broken="1"]{min-width:80px;min-height:48px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.2))}',
-      '.rnv-rblk-bar{display:flex;align-items:center;gap:6px;margin-top:5px}',
-      '.rnv-rblk-cap{flex:1;min-width:0;font-size:11px;padding:3px 7px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit}',
+
+      '.rnv-rblk-bar{display:flex;align-items:center;gap:6px;margin-top:4px;opacity:0;transition:opacity .12s}',
+      '.rnv-rblk-img:hover .rnv-rblk-bar,.rnv-rblk-img:focus-within .rnv-rblk-bar{opacity:1}',
+      '.rnv-rblk-cap{flex:1;min-width:0;font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));background:var(--dsw-alias-bg-base,#fff);color:inherit}',
       '.rnv-rblk-cap:focus{outline:none;border-color:var(--dsw-alias-accent,#3b82f6)}',
       '.rnv-rich-err{font-size:11px;color:#e5484d}',
-      '.rnv-rich-preview-h{font-size:11px;color:var(--dsw-alias-label-tertiary,#999);margin-top:2px}',
-      '.rnv-rich-preview{padding:8px;border-radius:8px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.12))}',
       '.rnv-emopanel{display:flex;flex-wrap:wrap;gap:3px;padding:6px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));max-height:132px;overflow:auto}',
 
       '.rnv-row-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;line-height:1.4;max-height:2.8em}',
@@ -1296,6 +1300,8 @@ window.__ModuleLoader__.load({
     
     function RichEditor(props) {
       var taRefs = useRef({})
+
+      var focusRef = useRef(null)
       var busySt = useState(false)
       var busy = busySt[0]
       var setBusy = busySt[1]
@@ -1373,13 +1379,29 @@ window.__ModuleLoader__.load({
             if (!r || !r.name) { setErr((r && r.error) || '这张图没存进去'); return }
             var alt = String(label || '').replace(/\.[^.]+$/, '').replace(/[\[\]\n]/g, ' ').trim()
             var bs = richBlocks(props.value)
+            var f = focusRef.current || {}
+            var at = typeof f.block === 'number' && bs[f.block] && bs[f.block].kind === 'text' ? f.block : -1
+            var img = { kind: 'img', name: r.name, alt: alt, raw: '![' + alt + '](asset:' + r.name + ')' }
+            if (at < 0) {
 
-            var last = bs[bs.length - 1]
-            if (last && last.kind === 'text' && last.text && !/\n$/.test(last.text)) {
-              bs[bs.length - 1] = { kind: 'text', text: last.text + '\n' }
+              var tail = bs[bs.length - 1]
+              if (tail && tail.kind === 'text' && String(tail.text || '')) {
+                bs.push({ kind: 'text', text: '' })
+              }
+              bs.splice(bs.length - 1, 0, img)
+            } else {
+              var text = String(bs[at].text || '')
+              var caret = typeof f.caret === 'number' ? Math.min(Math.max(0, f.caret), text.length) : text.length
+
+              var before = text.slice(0, caret)
+              var after = text.slice(caret)
+              var repl = []
+              if (before) repl.push({ kind: 'text', text: before })
+              repl.push(img)
+              if (after) repl.push({ kind: 'text', text: after })
+              bs.splice.apply(bs, [at, 1].concat(repl))
             }
-            bs.push({ kind: 'img', name: r.name, alt: alt, raw: '![' + alt + '](asset:' + r.name + ')' })
-            bs.push({ kind: 'text', text: '\n' })
+            focusRef.current = null
             setBlocks(bs)
           })
           .catch(function (e) { setBusy(false); setErr(e.message) })
@@ -1468,22 +1490,39 @@ window.__ModuleLoader__.load({
         var lines = String(b.text || '').split('\n').length
         return h('textarea', {
           key: 'b' + i,
-          ref: function (el) { if (taRefs.current) taRefs.current['t' + i] = el },
+          ref: function (el) {
+            if (taRefs.current) taRefs.current['t' + i] = el
+            if (!el) return
+
+            try {
+              el.style.height = 'auto'
+              var need = el.scrollHeight
+              if (need > 0) el.style.height = need + 'px'
+            } catch (e) {  }
+          },
           className: 'rnv-rich-ta rnv-rblk-ta',
-          rows: Math.min(12, Math.max(2, lines)),
+
           'data-drag': dragging ? '1' : '0',
           value: b.text || '',
-          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '接着写…',
+          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '',
           onChange: function (e) {
             var bs = blocks.slice()
             bs[i] = { kind: 'text', text: e.target.value }
+            focusRef.current = { block: i, caret: e.target.selectionStart }
             setBlocks(bs)
+          },
+
+          onSelect: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
+          },
+          onKeyUp: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
+          },
+          onFocus: function (e) {
+            if (e && e.target) focusRef.current = { block: i, caret: e.target.selectionStart }
           },
           onKeyDown: function (e) { e.stopPropagation() },
           onPaste: onPaste,
-          onDragOver: function (e) { e.preventDefault(); e.stopPropagation(); setDragging(true) },
-          onDragLeave: function () { setDragging(false) },
-          onDrop: onDrop,
         })
       })
 
@@ -1493,7 +1532,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rnv-rich-tools' },
           h('button', {
             className: 'rnv-btn', type: 'button', disabled: busy,
-            title: '选一张本地图片插进来',
+            title: '选一张本地图片插进来（插在光标处）',
             onClick: function () {
               pickImage(function (dataUrl, file) { addImage(dataUrl, file && file.name) }, function (e2) { setErr(e2.message) })
             },
@@ -1514,7 +1553,14 @@ window.__ModuleLoader__.load({
               }, em)
             }))
           : null,
-        h('div', { className: 'rnv-rblocks' }, body),
+
+        h('div', {
+          className: 'rnv-rblocks',
+          'data-drag': dragging ? '1' : '0',
+          onDragOver: function (e) { e.preventDefault(); e.stopPropagation(); setDragging(true) },
+          onDragLeave: function () { setDragging(false) },
+          onDrop: onDrop,
+        }, body),
         err ? h('div', { className: 'rnv-rich-err' }, err) : null,
       )
     }
@@ -2456,6 +2502,109 @@ window.__ModuleLoader__.load({
       var viewer = viewerSt[0]
       var setViewer = viewerSt[1]
 
+      var scrollRef = useRef({ main: null, tree: null })
+      var scrollTimer = useRef(0)
+      var pendingScroll = useRef({ main: 0, tree: 0 })
+      var scrollRestored = useRef(false)
+      var panelRestored = useRef(false)
+      var panelSaved = useRef('')
+
+      var panelRestorePending = useRef(false)
+
+      function saveScrollSoon() {
+        if (scrollTimer.current) clearTimeout(scrollTimer.current)
+        scrollTimer.current = setTimeout(function () {
+          var main = pendingScroll.current.main
+          var tree = pendingScroll.current.tree
+          req('settings', { method: 'POST', body: { scroll: { main: main, tree: tree } } }).catch(function () {})
+        }, 250)
+      }
+
+      function noteScroll() {
+        var m = scrollRef.current.main
+        var t = scrollRef.current.tree
+        if (m && typeof m.scrollTop === 'number') pendingScroll.current.main = m.scrollTop
+        if (t && typeof t.scrollTop === 'number') pendingScroll.current.tree = t.scrollTop
+        saveScrollSoon()
+      }
+
+      useEffect(function () {
+        if (!s || scrollRestored.current) return
+        scrollRestored.current = true
+        var want = (s.settings && s.settings.scroll) || {}
+        var mainEl = scrollRef.current.main
+        var treeEl = scrollRef.current.tree
+        if (mainEl && want.main) mainEl.scrollTop = want.main
+        if (treeEl && want.tree) treeEl.scrollTop = want.tree
+      }, [s])
+
+      useEffect(function () {
+        if (!s || panelRestored.current) return
+        panelRestored.current = true
+        var op = s.settings && s.settings.openPanel
+        if (!op) return
+        if (op.kind === 'item' || op.kind === 'view') {
+          var it = null
+          for (var i = 0; i < s.items.length; i += 1) if (s.items[i].id === op.itemId) it = s.items[i]
+          if (!it) return
+
+          panelSaved.current = op.kind + ':' + op.itemId
+          if (op.kind === 'view') { panelRestorePending.current = true; setViewer(it) }
+          else { panelRestorePending.current = true; setEditor({ item: it, nodeId: it.nodeId }) }
+          return
+        }
+        if (op.kind === 'new') {
+          panelSaved.current = 'new:' + (op.nodeId || '')
+          panelRestorePending.current = true
+          setEditor({ nodeId: op.nodeId || null })
+          return
+        }
+        if (op.nodeId) {
+          var nd = null
+          for (var j = 0; j < s.nodes.length; j += 1) if (s.nodes[j].id === op.nodeId) nd = s.nodes[j]
+          if (nd) {
+            panelSaved.current = 'node:' + op.nodeId
+            panelRestorePending.current = true
+            setNodeEd({ node: nd })
+          }
+          return
+        }
+        panelSaved.current = 'node:' + (op.parentId || '')
+        panelRestorePending.current = true
+        setNodeEd({ parentId: op.parentId || null })
+      }, [s])
+
+      useEffect(function () {
+        if (!panelRestored.current) return
+        var op = null
+        var want = ''
+        if (viewer) {
+          op = { kind: 'view', itemId: viewer.id }
+          want = 'view:' + viewer.id
+        } else if (editor && editor.item) {
+          op = { kind: 'item', itemId: editor.item.id }
+          want = 'item:' + editor.item.id
+        } else if (editor) {
+          op = { kind: 'new', nodeId: editor.nodeId || '' }
+          want = 'new:' + (editor.nodeId || '')
+        } else if (nodeEd && nodeEd.node) {
+          op = { kind: 'node', nodeId: nodeEd.node.id }
+          want = 'node:' + nodeEd.node.id
+        } else if (nodeEd) {
+          op = { kind: 'node', parentId: nodeEd.parentId || '' }
+          want = 'node:' + (nodeEd.parentId || '')
+        }
+        if (want === panelSaved.current) {
+
+          panelRestorePending.current = false
+          return
+        }
+
+        if (panelRestorePending.current) return
+        panelSaved.current = want
+        req('settings', { method: 'POST', body: { openPanel: op } }).catch(function () {})
+      }, [viewer, editor, nodeEd])
+
       var selModeSt = useState(false)
       var selMode = selModeSt[0]
       var setSelMode = selModeSt[1]
@@ -3156,7 +3305,7 @@ window.__ModuleLoader__.load({
             : null,
           h(
             'div',
-            { className: 'rnv-tree' },
+            { className: 'rnv-tree', ref: function (el) { scrollRef.current.tree = el }, onScroll: function () { noteScroll() } },
 
             h('div', { className: 'rnv-node', 'data-active': selNode === '*' ? '1' : '0', onClick: function () { setSelNode('*') } },
               h('span', { className: 'rnv-caret' }, ''),
@@ -3317,7 +3466,11 @@ window.__ModuleLoader__.load({
             ' · 数据文件 ' + ((meta && meta.dataFile) || 'state.json')),
           h(
             'div',
-            { className: 'rnv-body' },
+            {
+              className: 'rnv-body',
+              ref: function (el) { scrollRef.current.main = el },
+              onScroll: function () { noteScroll() },
+            },
             !visible.length
               ? h(
                   'div',

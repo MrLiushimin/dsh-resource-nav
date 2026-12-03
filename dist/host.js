@@ -494,6 +494,20 @@ function emptyState() {
       // 每次回来都跳回「全部资源」—— 层级一深就得重新点一遍。
       // 三种取值：'*' 全部资源 / '__root__' 未分组 / 具体分组 id。
       lastNode: '*',
+      // 右侧看板的滚动位置。
+      //
+      // 为什么连滚到哪儿都要记：这个面板的用途是「一览式资源导航」，
+      // 常用分组动辄滚到第二三屏。切去别的页面再回来，组件原地重建、
+      // 滚动条归零，得重新往下找 —— 一天要做十几次，比多看两眼烦得多。
+      // 只记两个数（左栏树、右侧内容区），不记每条资源的展开状态。
+      scroll: { main: 0, tree: 0 },
+      // 退出时开着什么：编辑框 / 分组编辑框 / 全文查看器。
+      //
+      // 形状：{ kind: 'item'|'node'|'view', itemId?, nodeId?, parentId? }
+      // 只记 id 不记整份内容 —— 恢复时按 id 去当前库里找，找得到才开。
+      // 找得到才开这一条很重要：存档里的条目可能已经被删了，
+      // 硬把一份旧的抄回来，用户保存时会得到一个孤魂条目。
+      openPanel: null,
       confirmOpen: false,
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
@@ -575,6 +589,63 @@ function lastNodeOf(v, nodeIds) {
   if (s === LAST_NODE_ALL || s === LAST_NODE_ROOT) return s
   if (s && nodeIds.has(s)) return s
   return LAST_NODE_ALL
+}
+
+/**
+ * 滚动位置。
+ *
+ * 只收有限的非负数：存档是纯文本文件，用户手改一个 `"abc"` 塞进来，
+ * 直接丢给 `scrollTop` 会变成 NaN，然后浏览器忽略赋值 —— 界面上看着
+ * 「记忆失效」，其实是被脏数据卡的。
+ */
+function numOf(v, max) {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n) || n < 0) return 0
+  return Math.min(Math.round(n), max)
+}
+
+function scrollOf(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { main: 0, tree: 0 }
+  return { main: numOf(v.main, 2_000_000), tree: numOf(v.tree, 2_000_000) }
+}
+
+/**
+ * 退出时开着的面板。
+ *
+ * 四种 kind：
+ *   item  改已有资源   —— 要 itemId，且那条还在
+ *   view  看全文       —— 同上
+ *   new   新建资源     —— 只记「在哪一组新建」，分组没了就退回根上新建
+ *   node  分组编辑框   —— 改已有分组（nodeId）或新建子分组（parentId）
+ *
+ * 只记 id 不记整份内容：恢复时按 id 去当前库里找，找不到就不恢复。
+ * 把一份旧内容抄回来，用户一保存就会得到一个孤魂条目。
+ */
+const PANEL_KINDS = ['item', 'view', 'new', 'node']
+
+function openPanelOf(v, nodeIds, itemIds) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const kind = str(v.kind)
+  if (!PANEL_KINDS.includes(kind)) return null
+  if (kind === 'item' || kind === 'view') {
+    const itemId = str(v.itemId)
+    if (!itemId || !itemIds.has(itemId)) return null
+    return { kind, itemId }
+  }
+  if (kind === 'new') {
+    // 新建资源：分组可能已经被删了。这时仍然恢复（在根上新建），
+    // 因为用户关心的是「我刚在写一条东西」，不是「在哪个组写」。
+    const nodeId = str(v.nodeId)
+    return { kind, nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : '' }
+  }
+  const nodeId = str(v.nodeId)
+  if (nodeId) {
+    if (!nodeIds.has(nodeId)) return null
+    return { kind, nodeId }
+  }
+  const parentId = str(v.parentId)
+  if (parentId && !nodeIds.has(parentId)) return null
+  return { kind, parentId: parentId || '' }
 }
 
 /**
@@ -751,6 +822,8 @@ function normalizeState(raw) {
     // 停过的分组被删了就回到「全部资源」，不留一个点不进去的选中态 ——
     // 左栏里没有任何一行是高亮的，用户会以为面板坏了。
     lastNode: lastNodeOf(s.lastNode, nodeIds),
+    scroll: scrollOf(s.scroll),
+    openPanel: openPanelOf(s.openPanel, nodeIds, seenItemIds),
     confirmOpen: Boolean(s.confirmOpen),
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
@@ -3609,6 +3682,12 @@ const __default__ = {
 
           if (body.delete) {
             const next = { ...cur, items: list.filter((it) => it.id !== body.id) }
+            // 删掉的正好是「退出时还开着的那个」就把这条记忆清掉 ——
+            // 否则下次进来会拿一个不存在的 id 去恢复，界面上什么都不会弹，
+            // 而存档里明明写着「开着」。和 lastNode 是同一个道理。
+            if (next.settings && next.settings.openPanel && next.settings.openPanel.itemId === body.id) {
+              next.settings = { ...next.settings, openPanel: null }
+            }
             store.save(next)
             return sendJson(res, 200, state())
           }
@@ -3695,7 +3774,12 @@ const __default__ = {
           const keep = cur.items.filter((it) => !want.has(it.id))
           const removed = cur.items.length - keep.length
 
-          if (removed > 0) store.save({ ...cur, items: keep })
+          if (removed > 0) {
+            const settings = cur.settings && cur.settings.openPanel && want.has(cur.settings.openPanel.itemId)
+              ? { ...cur.settings, openPanel: null }
+              : cur.settings
+            store.save({ ...cur, settings, items: keep })
+          }
           return sendJson(res, 200, {
             ...state(),
             deleted: removed,
@@ -3726,6 +3810,11 @@ const __default__ = {
             // 不主动清的话要等下一次冷启动才会自愈。
             const settings = { ...cur.settings }
             if (settings.lastNode && ids.has(settings.lastNode)) settings.lastNode = LAST_NODE_ALL
+            if (settings.openPanel && typeof settings.openPanel === 'object') {
+              const op = settings.openPanel
+              const hit = (op.nodeId && ids.has(op.nodeId)) || (op.parentId && ids.has(op.parentId))
+              if (hit) settings.openPanel = null
+            }
             if (settings.collapsed && typeof settings.collapsed === 'object') {
               const kept = {}
               for (const k of Object.keys(settings.collapsed)) if (!ids.has(k)) kept[k] = settings.collapsed[k]
@@ -3968,13 +4057,22 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
               // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
               // 写的时候放开一点，前端就不必每次先查一遍。
               settings.collapsed = body.collapsed && typeof body.collapsed === 'object' ? { ...body.collapsed } : {}
+            } else if (k === 'scroll') {
+              // 滚动位置：连着发（滚动事件很密），这里只做形状收敛，
+              // 不做防抖 —— 用户最后一次滚完必须落盘，防抖会把它丢掉。
+              const v = body.scroll && typeof body.scroll === 'object' ? body.scroll : {}
+              settings.scroll = { main: Number(v.main) || 0, tree: Number(v.tree) || 0 }
+            } else if (k === 'openPanel') {
+              // 退出时开着什么。null 表示什么都没开 —— 必须允许显式清空，
+              // 否则关掉编辑框这件事永远写不进存档，下次进来又弹出来。
+              settings.openPanel = body.openPanel && typeof body.openPanel === 'object' ? { ...body.openPanel } : null
             } else if (k === 'learned') {
               // 同理：形状校验交给 normalizeState。这里放开的好处是
               // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。

@@ -32,6 +32,20 @@ export function emptyState() {
       // 每次回来都跳回「全部资源」—— 层级一深就得重新点一遍。
       // 三种取值：'*' 全部资源 / '__root__' 未分组 / 具体分组 id。
       lastNode: '*',
+      // 右侧看板的滚动位置。
+      //
+      // 为什么连滚到哪儿都要记：这个面板的用途是「一览式资源导航」，
+      // 常用分组动辄滚到第二三屏。切去别的页面再回来，组件原地重建、
+      // 滚动条归零，得重新往下找 —— 一天要做十几次，比多看两眼烦得多。
+      // 只记两个数（左栏树、右侧内容区），不记每条资源的展开状态。
+      scroll: { main: 0, tree: 0 },
+      // 退出时开着什么：编辑框 / 分组编辑框 / 全文查看器。
+      //
+      // 形状：{ kind: 'item'|'node'|'view', itemId?, nodeId?, parentId? }
+      // 只记 id 不记整份内容 —— 恢复时按 id 去当前库里找，找得到才开。
+      // 找得到才开这一条很重要：存档里的条目可能已经被删了，
+      // 硬把一份旧的抄回来，用户保存时会得到一个孤魂条目。
+      openPanel: null,
       confirmOpen: false,
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
@@ -113,6 +127,63 @@ function lastNodeOf(v, nodeIds) {
   if (s === LAST_NODE_ALL || s === LAST_NODE_ROOT) return s
   if (s && nodeIds.has(s)) return s
   return LAST_NODE_ALL
+}
+
+/**
+ * 滚动位置。
+ *
+ * 只收有限的非负数：存档是纯文本文件，用户手改一个 `"abc"` 塞进来，
+ * 直接丢给 `scrollTop` 会变成 NaN，然后浏览器忽略赋值 —— 界面上看着
+ * 「记忆失效」，其实是被脏数据卡的。
+ */
+function numOf(v, max) {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n) || n < 0) return 0
+  return Math.min(Math.round(n), max)
+}
+
+function scrollOf(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { main: 0, tree: 0 }
+  return { main: numOf(v.main, 2_000_000), tree: numOf(v.tree, 2_000_000) }
+}
+
+/**
+ * 退出时开着的面板。
+ *
+ * 四种 kind：
+ *   item  改已有资源   —— 要 itemId，且那条还在
+ *   view  看全文       —— 同上
+ *   new   新建资源     —— 只记「在哪一组新建」，分组没了就退回根上新建
+ *   node  分组编辑框   —— 改已有分组（nodeId）或新建子分组（parentId）
+ *
+ * 只记 id 不记整份内容：恢复时按 id 去当前库里找，找不到就不恢复。
+ * 把一份旧内容抄回来，用户一保存就会得到一个孤魂条目。
+ */
+const PANEL_KINDS = ['item', 'view', 'new', 'node']
+
+function openPanelOf(v, nodeIds, itemIds) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const kind = str(v.kind)
+  if (!PANEL_KINDS.includes(kind)) return null
+  if (kind === 'item' || kind === 'view') {
+    const itemId = str(v.itemId)
+    if (!itemId || !itemIds.has(itemId)) return null
+    return { kind, itemId }
+  }
+  if (kind === 'new') {
+    // 新建资源：分组可能已经被删了。这时仍然恢复（在根上新建），
+    // 因为用户关心的是「我刚在写一条东西」，不是「在哪个组写」。
+    const nodeId = str(v.nodeId)
+    return { kind, nodeId: nodeId && nodeIds.has(nodeId) ? nodeId : '' }
+  }
+  const nodeId = str(v.nodeId)
+  if (nodeId) {
+    if (!nodeIds.has(nodeId)) return null
+    return { kind, nodeId }
+  }
+  const parentId = str(v.parentId)
+  if (parentId && !nodeIds.has(parentId)) return null
+  return { kind, parentId: parentId || '' }
 }
 
 /**
@@ -289,6 +360,8 @@ export function normalizeState(raw) {
     // 停过的分组被删了就回到「全部资源」，不留一个点不进去的选中态 ——
     // 左栏里没有任何一行是高亮的，用户会以为面板坏了。
     lastNode: lastNodeOf(s.lastNode, nodeIds),
+    scroll: scrollOf(s.scroll),
+    openPanel: openPanelOf(s.openPanel, nodeIds, seenItemIds),
     confirmOpen: Boolean(s.confirmOpen),
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。

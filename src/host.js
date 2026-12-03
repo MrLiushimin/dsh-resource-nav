@@ -373,6 +373,12 @@ export default {
 
           if (body.delete) {
             const next = { ...cur, items: list.filter((it) => it.id !== body.id) }
+            // 删掉的正好是「退出时还开着的那个」就把这条记忆清掉 ——
+            // 否则下次进来会拿一个不存在的 id 去恢复，界面上什么都不会弹，
+            // 而存档里明明写着「开着」。和 lastNode 是同一个道理。
+            if (next.settings && next.settings.openPanel && next.settings.openPanel.itemId === body.id) {
+              next.settings = { ...next.settings, openPanel: null }
+            }
             store.save(next)
             return sendJson(res, 200, state())
           }
@@ -459,7 +465,12 @@ export default {
           const keep = cur.items.filter((it) => !want.has(it.id))
           const removed = cur.items.length - keep.length
 
-          if (removed > 0) store.save({ ...cur, items: keep })
+          if (removed > 0) {
+            const settings = cur.settings && cur.settings.openPanel && want.has(cur.settings.openPanel.itemId)
+              ? { ...cur.settings, openPanel: null }
+              : cur.settings
+            store.save({ ...cur, settings, items: keep })
+          }
           return sendJson(res, 200, {
             ...state(),
             deleted: removed,
@@ -490,6 +501,11 @@ export default {
             // 不主动清的话要等下一次冷启动才会自愈。
             const settings = { ...cur.settings }
             if (settings.lastNode && ids.has(settings.lastNode)) settings.lastNode = LAST_NODE_ALL
+            if (settings.openPanel && typeof settings.openPanel === 'object') {
+              const op = settings.openPanel
+              const hit = (op.nodeId && ids.has(op.nodeId)) || (op.parentId && ids.has(op.parentId))
+              if (hit) settings.openPanel = null
+            }
             if (settings.collapsed && typeof settings.collapsed === 'object') {
               const kept = {}
               for (const k of Object.keys(settings.collapsed)) if (!ids.has(k)) kept[k] = settings.collapsed[k]
@@ -732,13 +748,22 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned']) {
             if (body[k] === undefined) continue
             if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
               // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
               // 写的时候放开一点，前端就不必每次先查一遍。
               settings.collapsed = body.collapsed && typeof body.collapsed === 'object' ? { ...body.collapsed } : {}
+            } else if (k === 'scroll') {
+              // 滚动位置：连着发（滚动事件很密），这里只做形状收敛，
+              // 不做防抖 —— 用户最后一次滚完必须落盘，防抖会把它丢掉。
+              const v = body.scroll && typeof body.scroll === 'object' ? body.scroll : {}
+              settings.scroll = { main: Number(v.main) || 0, tree: Number(v.tree) || 0 }
+            } else if (k === 'openPanel') {
+              // 退出时开着什么。null 表示什么都没开 —— 必须允许显式清空，
+              // 否则关掉编辑框这件事永远写不进存档，下次进来又弹出来。
+              settings.openPanel = body.openPanel && typeof body.openPanel === 'object' ? { ...body.openPanel } : null
             } else if (k === 'learned') {
               // 同理：形状校验交给 normalizeState。这里放开的好处是
               // 「清掉某一条学习记录」不需要一个专门的删接口 —— 直接 POST 整份就行。

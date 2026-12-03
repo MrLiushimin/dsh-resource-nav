@@ -1808,6 +1808,123 @@ test('存档里记的分组被删了：回到「全部资源」，不留一个�
   view2.unmount()
 })
 
+test('滚动位置写进存档，重开面板还在原处', async () => {
+  const { Panel, host, fetchStub } = await boot()
+  await host.call('node', { method: 'POST', body: { name: '一组' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 假容器：ref 回调拿到的是渲染树节点，scrollTop 由测试自己给。
+  // 真实浏览器里这是真 DOM 上的属性，这里只验「读的是不是那个容器的值」。
+  const body = MR.byClass(view.tree, 'rnv-body')[0]
+  body.scrollTop = 480
+  MR.fire(body, 'scroll', { currentTarget: body })
+  // 左栏和右侧是两个独立容器，各自记各自的：只滚了右侧不能把左栏写成 0。
+  const treeEl = MR.byClass(view.tree, 'rnv-tree')[0]
+  treeEl.scrollTop = 120
+  MR.fire(treeEl, 'scroll', { currentTarget: treeEl })
+  await new Promise((r) => setTimeout(r, 320))
+
+  const st = await host.call('state')
+  assert.equal(st.json.settings.scroll.main, 480, '右侧滚动位置要落到 settings.scroll.main')
+  assert.equal(st.json.settings.scroll.tree, 120, '左栏滚动位置也要落盘（两个容器各自记）')
+  assert.ok(
+    fetchStub.calls.some((c) => c.url === 'resource-nav/settings' && c.body && c.body.scroll),
+    '确实走了 settings 接口',
+  )
+  view.unmount()
+
+  // 重开：新容器初始是 0，恢复后应该被设回原处
+  const view2 = render(Panel)
+  await settle()
+  view2.rerender()
+  await settle()
+  const body2 = MR.byClass(view2.tree, 'rnv-body')[0]
+  assert.equal(body2.scrollTop, 480, '重开面板要滚回上次的位置')
+  assert.equal(MR.byClass(view2.tree, 'rnv-tree')[0].scrollTop, 120, '左栏也要滚回原处')
+  view2.unmount()
+})
+
+test('退出时开着的编辑框，重开面板还在（按 id 找回同一条）', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', title: '某页面', target: 'https://example.com/a' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 右键 → 编辑。右键盘点比「找行内那个改按钮」稳：卡片视图里没有它。
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '✎ 编辑').filter((n) => n.type === 'button')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 1, '编辑框开着')
+
+  const st = await host.call('state')
+  assert.equal(st.json.settings.openPanel && st.json.settings.openPanel.kind, 'item')
+  view.unmount()
+
+  const view2 = render(Panel)
+  await settle()
+  view2.rerender()
+  await settle()
+  assert.equal(MR.byClass(view2.tree, 'rnv-dialog').length, 1, '重开面板时编辑框应该还在')
+  assert.match(MR.textOf(view2.tree), /某页面/, '打开的是同一条')
+  view2.unmount()
+})
+
+test('关掉编辑框后存档要清空，否则下次进来又弹出来', async () => {
+  const { Panel, host } = await boot()
+  await host.call('item', { method: 'POST', body: { type: 'url', title: '某页面', target: 'https://example.com/b' } })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '✎ 编辑').filter((n) => n.type === 'button')[0], 'click')
+  await settle()
+  assert.ok((await host.call('state')).json.settings.openPanel, '先确认已经记上了')
+
+  view.rerender()
+  await settle()
+  MR.fire(MR.byTag(view.tree, 'button').find((b) => MR.textOf(b) === '取消'), 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal((await host.call('state')).json.settings.openPanel, null, '关掉要清空')
+  view.unmount()
+})
+
+test('存档里记的那条被删了：不硬弹一个空编辑框', async () => {
+  const { Panel, host } = await boot()
+  // 库里还得**有别的东西**，否则「不过滤 id 就随便抓一条」这个 bug 抓不出来：
+  // 库里空着的时候 s.items[0] 本来就是 undefined，退化成一样的结果。
+  await host.call('item', { method: 'POST', body: { type: 'url', title: '不相干的邻居', target: 'https://example.com/neighbor' } })
+  const made = await host.call('item', { method: 'POST', body: { type: 'url', title: '会消失的', target: 'https://example.com/c' } })
+  const iid = made.json.createdId
+  await host.call('settings', { method: 'POST', body: { openPanel: { kind: 'item', itemId: iid } } })
+  // 删掉它。host 侧也会顺手清 openPanel，这里再显式写一次，
+  // 验的是**客户端**的兜底（别的窗口删的 / 从备份替换过整库）。
+  await host.call('item', { method: 'POST', body: { id: iid, delete: true } })
+  await host.call('settings', { method: 'POST', body: { openPanel: { kind: 'item', itemId: iid } } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  assert.equal(MR.byClass(view.tree, 'rnv-dialog').length, 0, '找不到那条就别弹，别的条目更不该顶上来')
+  view.unmount()
+})
+
 test('渲染过程中没有任何 console.error', async () => {
   const { Panel } = await boot()
   const errs = []
