@@ -362,6 +362,8 @@ window.__ModuleLoader__.load({
       '.rnv-set-row:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#6b5cff);outline-offset:1px}',
       '.rnv-set-t{font-size:12px;font-weight:600}',
       '.rnv-set-d{font-size:11px;line-height:1.65;opacity:.68;margin-top:3px}',
+      // 宿主不认这一档时要把话说重一点，否则红字和灰字一样容易滑过去
+      '.rnv-set-save[data-stale="1"]{color:var(--dsw-alias-state-error-primary,#d4380d);font-weight:600}',
     ].join('\n')
 
     function useStyles() {
@@ -452,14 +454,32 @@ window.__ModuleLoader__.load({
       var busySt = useState(false)
       var busy = busySt[0]
       var setBusy = busySt[1]
+      // 刚打开时什么都没动过，脚底下写「已保存」是在说谎 —— 用户会以为上次
+      // 那个勾就是刚存下的。所以只有在真的点过一档、并且宿主确认收下了之后
+      // 才说「已保存」；宿主不认这一档就直说，别让人以为切好了。
+      var savedSt = useState('') // '' | 'saved' | 'stale'
+      var saved = savedSt[0]
+      var setSaved = savedSt[1]
 
       // 点了就存，不做「保存」按钮：只有一个设置项，多一步确认反而要猜
       // 「我到底存了没有」。存完留着对话框，方便连着试另外两档。
       function choose(v) {
         if (busy || v === pick) return
+        var was = pick
         setPick(v)
         setBusy(true)
-        props.onSave(v, function () { setBusy(false) })
+        setSaved('')
+        props.onSave(v, function (ok) {
+          setBusy(false)
+          if (ok) {
+            setSaved('saved')
+          } else {
+            // 宿主没认：先把勾退回原位，不然界面上显示的是一个没生效的档，
+            // 用户关掉对话框再打开又会看到旧值 —— 像插件在抽风。
+            setPick(was)
+            setSaved('stale')
+          }
+        })
       }
 
       return h(
@@ -490,7 +510,11 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'rnv-dialog-foot' },
-          h('span', { className: 'rnv-expcount' }, busy ? '保存中…' : '已保存'),
+          h('span', { className: 'rnv-expcount rnv-set-save', 'data-stale': saved === 'stale' ? '1' : '0' },
+            busy ? '保存中…'
+              : saved === 'saved' ? '已保存'
+                : saved === 'stale' ? '宿主还没认这一档：退出 DSH 再打开'
+                  : ''),
           h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: props.onCancel }, '好了'),
         ),
       )
@@ -3562,12 +3586,24 @@ window.__ModuleLoader__.load({
         req('settings', { method: 'POST', body: { clipMode: v } })
           .then(function (j) {
             applyState(j)
-            flash(v === 'rich' ? '复制：文字 + 富文本'
-              : v === 'both' ? '复制：文字 + 整段长图'
-                : '复制：只给整段长图')
+            // 宿主会把自己的答案原样回给我们。要是它压根不认这个键（跑的还是
+            // 旧 host.js），回包里就没有这一格 —— 那这一档等于没存上。必须说出来，
+            // 否则用户以为切好了，去钉钉一贴还是老样子。
+            var got = j && j.settings ? j.settings.clipMode : undefined
+            var ok = got === v
+            if (ok) {
+              flash(v === 'rich' ? '复制：文字 + 富文本'
+                : v === 'both' ? '复制：文字 + 整段长图'
+                  : '复制：只给整段长图')
+            } else {
+              flash('宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了')
+            }
+            if (done) done(ok)
           })
-          .catch(function (e) { flash('没能保存：' + e.message) })
-          .then(function () { if (done) done() })
+          .catch(function (e) {
+            flash('没能保存：' + e.message)
+            if (done) done(false)
+          })
       }
 
       // ---- 拖拽排序 ----

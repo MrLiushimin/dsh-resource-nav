@@ -953,6 +953,76 @@ test('设置对话框：三档都在，点一档就存进存档', async () => {
   await settle()
   const after = await host.call('state')
   assert.equal(after.json.settings.clipMode, 'shot', '点了就要真的存进去')
+
+  // 打开就写着「已保存」是在说谎 —— 用户会以为上次那个勾是刚存下的。
+  // 只有真点过一档之后才允许出现这三个字。
+  assert.equal(savedText(view.tree), '已保存', '存完要说已保存，不然不知道点没点上')
+  view.unmount()
+})
+
+test('设置对话框：刚打开还没动过，不许写着「已保存」', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
+  MR.fire(gear[0], 'click')
+  await settle()
+
+  assert.equal(MR.byClass(view.tree, 'rnv-set-row').length, 3)
+  assert.equal(savedText(view.tree), '', '什么都没点就说「已保存」，等于骗人')
+  view.unmount()
+})
+
+/** 对话框脚底那行状态文字（保存中… / 已保存 / 空） */
+function savedText(tree) {
+  const dlg = MR.byClass(tree, 'rnv-dialog')[0] || tree
+  const spans = MR.byClass(dlg, 'rnv-expcount')
+  return spans.length ? MR.textOf(spans[0]).trim() : ''
+}
+
+/**
+ * 宿主跑的是旧 host.js（不认 clipMode）时，POST 会回 200 但字段被丢。
+ * 这种「假成功」最坑：用户以为切好了，回钉钉一贴还是老样子，然后怀疑插件坏了。
+ * 所以客户端必须拿回包跟请求对一遍，对不上就明说、并把勾退回原位。
+ */
+test('设置对话框：宿主不认这一档时要说出来，并把勾退回原位', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-ui-'))
+  const host = await mountPlugin({ dshHome: home })
+  // 模拟旧宿主：settings 一律回一份不含 clipMode 的固定回包
+  const fetchStub = makeFetch(async ({ url, method, body }) => {
+    const sub = String(url).replace(/^resource-nav\/?/, '')
+    if (sub === 'settings' && method === 'POST') {
+      const r = await host.call('state')
+      const s = { ...r.json.settings }
+      delete s.clipMode
+      return { status: 200, body: { ...r.json, settings: s } }
+    }
+    const r = await host.call(sub, { method, body })
+    return { status: r.status, body: r.json }
+  })
+  const client = loadClient({ fetch: fetchStub })
+  const Panel = pickMain(client.captured, 'resource-nav')
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
+  MR.fire(gear[0], 'click')
+  await settle()
+  const before = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
+  assert.deepEqual(before, ['1', '0', '0'], '一开始默认 rich')
+
+  MR.fire(MR.byClass(view.tree, 'rnv-set-row')[2], 'click')
+  await settle()
+
+  assert.match(savedText(view.tree), /退出 DSH/, '得说清是宿主没认，不是「保存成功」')
+  const after = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
+  assert.deepEqual(after, ['1', '0', '0'], '没生效就别把勾留在一个假装选中的档上')
   view.unmount()
 })
 

@@ -132,6 +132,18 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 这回事，直接给 `image/png`。另外右键菜单里还有 `🖼 只复制图片`（只在条目真的带图时出现），
 给「我这次就是只要这张图」的情况。
 
+**这条设置走的是 host 的 `settings` 白名单，所以它有「改了但没生效」这个失败模式**：
+跑着的 DSH 还是旧 `dist/host.js` 时，`POST settings {clipMode}` 会回 200 但字段被丢掉。
+这种假成功最坑——用户以为切好了，回钉钉一贴还是老样子，然后怀疑插件坏了。
+所以客户端拿到回包要跟自己请求的对一遍，对不上就：脚底红字写「宿主还没认这一档：退出 DSH 再打开」、
+**把勾退回原位**、并弹一条说明。三件事缺一不可——只弹 flash 会飘走，只写脚底容易被当灰字滑过去，
+而不退回勾，用户关掉对话框再打开又看到旧值，像插件在抽风。
+`test/client.render.test.js` 里那条「宿主不认这一档时要说出来，并把勾退回原位」就是拿一份
+剥掉 `clipMode` 的假回包喂进来的。
+
+同理，设置对话框**刚打开时脚底是空的**，不写「已保存」：什么都没点就说已保存，
+用户会以为上次那个勾是刚存下的。
+
 顺带三条：
 
 | 现象 | 原因 |
@@ -655,7 +667,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 438 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 440 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
