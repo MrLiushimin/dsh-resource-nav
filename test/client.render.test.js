@@ -628,6 +628,27 @@ test('复制带图的文本：给的是 text/html（真图），不是那行 ass
     const plain = String(await map['text/plain'].text())
     assert.match(plain, /第一行/, 'text/plain 兜底里也要有正文（不能给个空串）')
     assert.equal(plain.includes('](asset:'), false, '纯文字版也不能有语法残留')
+    // 不带占位符：图已经有真字节在 image/png 那一格，plain 再留「[粘贴的图]」
+    // 就会有人在纯文本路径上看到它（钉钉实测原样贴出来）。
+    assert.equal(plain.includes('[粘贴的图]'), false, '纯文字版不能留图片占位符')
+    assert.equal(plain.includes('[图片]'), false, '纯文字版不能留「[图片]」占位')
+    // 上面两行只钉了两种固定文案，alt 是用户自己写的（这里就叫「截图」），
+    // 所以还得按 alt 本身再钉一次 —— 否则把 plain 换回 stripRich 一样绿（实测漏过一次）。
+    assert.equal(plain.includes('截图'), false, '纯文字版不能留 alt 括号（图已经是真字节了）')
+    assert.equal(/\[[^\]]+\]/.test(plain), false, '纯文字版里不该出现任何方括号占位')
+    // 整段包一个根 div：几个平级的 <div>/<img> 拼起来时，钉钉会挑第一个节点
+    // 判成「这段没法当富文本」然后退回 text/plain（实测贴出来是 [粘贴的图] 那行）。
+    assert.equal(html.charAt(0) === '<' && html.slice(0, 5), '<div>', 'html 要有一个唯一的根 div')
+    assert.equal(html.lastIndexOf('</div>'), html.length - 6, '根 div 要包住全部内容')
+    assert.match(html, /<div><img /, '图自己也要包一层 div，不能裸着当第一个孩子')
+
+    // RTF 必须**不在**里面：实测 Chromium 直接拒（`Type text/rtf not supported
+    // on write`），整次 write 会抛 NotAllowedError → 走 fallback，连 html 都写不进去。
+    // 那是只有真机才看得见的坑，单测里钉死它别再回来。
+    assert.equal(map['text/rtf'], undefined, '不能放 text/rtf（Chromium 会整次拒绝）')
+    // 钉钉不看 html 里的 data: 图，只认剪贴板里的真图片字节
+    assert.ok(map['image/png'], '要带一份 image/png，钉钉只认这一格')
+    assert.match(String(map['image/png'].type), /image\/png/, 'png 那一格类型要对')
   } finally {
     if (hadItem) globalThis.ClipboardItem = realItem
     else delete globalThis.ClipboardItem

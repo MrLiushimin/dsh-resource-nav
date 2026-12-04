@@ -75,15 +75,51 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
   是一个 `<img>` + 一行说明输入框。中间那片 `![..](asset:..)` 语法**只存在于存档里**，
   用户在界面上永远看不到它。
 - **点一下 = 复制，带的还是真图**。纯文字走 `navigator.clipboard.writeText`（和原来一样，
-  一下就是一下，不弹框）；正文里有图时走 `ClipboardItem`，同时塞 `text/html` 和
-  `text/plain`——粘到飞书/微信/Word 里是图，粘到记事本里是文字。图会**内联成 data URL**，
-  因为 `resource-nav/asset/xxx.png` 这个地址只在本宿主里有效，原样带出去就是破图。
-  环境不支持（没有 `ClipboardItem`）就退回只复制文字，并明说「已复制文字」。
+  一下就是一下，不弹框）；正文里有图时走 `ClipboardItem`，**同时塞三格**：
+  `text/html`（图内联成 data URL）、`image/png`（第一张图的真实字节）、`text/plain`（干净正文）。
+  图会内联成 data URL，因为 `resource-nav/asset/xxx.png` 这个地址只在本宿主里有效，
+  原样带出去是破图。环境不支持（没有 `ClipboardItem`）就退回只复制文字，并明说「已复制文字」。
   看全文在右键菜单里（`👁 查看全文`），左键不再弹它。
 - **贴图 / 拖图 / 选图**三条路都有：`Ctrl+V`（只吃 `image/*`，纯文字粘贴照旧）、
   直接拖进编辑区、工具栏「📷 插图」。
 - **表情**是一张 48 个的常用表（工具栏「😀 表情」），点一下插到光标处。表情就是
   Unicode 字符，不需要图片。
+
+#### 为什么钉钉贴不出图（微信可以）—— 三格缺一不可
+
+这不是玄学，是两个具体原因叠在一起，都实测过：
+
+**一、`text/rtf` 不能放。** 一开始想给钉钉、QQ 这些 IM 多塞一份 RTF（它们粘贴时偏好这个）。
+但 Chromium **直接拒收**：`NotAllowedError: Failed to execute 'write' on 'Clipboard':
+Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `ClipboardItem.supports()`
+对 `text/rtf` 返回 `false`、对 `image/png` 和 `text/html` 返回 `true`。
+更要命的是**整次 `write` 会被一起拒掉**——塞了 RTF 之后连 `text/html` 都写不进去，
+代码走进兜底分支，结果比不塞还糟（全退化成纯文本）。
+
+**二、钉钉不认 `text/html` 里的 `data:` 图。** 微信认，所以微信一直好用。钉钉会把
+`data:` 地址剥掉、只留 `<img>` 的 `alt`，贴出来就是 `[粘贴的图]正文` 那一行字。
+它只认剪贴板里 `image/png` 那一格的真图片字节，所以必须单独给一格。
+
+顺带两条：
+
+| 现象 | 原因 |
+| --- | --- |
+| `text/plain` 里能看到 `[粘贴的图]` | `stripRich()` 给图片留了占位符。纯文字版应该用 `plainTextOf()`（把图整个去掉）——图已经是真字节了，再留占位符反而会被人看到 |
+| `image/png` 那一格报 `DataError: Failed to read or decode` | 图本身是坏的。我测试时手搓过一张 99 字节的 PNG（IDAT 只有 42 字节），Chromium 解不开就整格拒收。用真图（或 canvas 现造）就正常 |
+
+三格的最终结构：
+
+```js
+var map2 = {
+  'text/html': new Blob([html], { type: 'text/html' }),   // 微信 / Word / 浏览器
+  'text/plain': new Blob([plain], { type: 'text/plain' }), // 最后的兜底
+}
+if (pngBlob && canWritePng()) map2['image/png'] = pngBlob  // 钉钉这类只看真字节的
+```
+
+`image/png` 只放**第一张**：那是单值槽位，多张只会覆盖成最后一张，
+稳定给头图比随机给一张强。`canWritePng()` 用 `ClipboardItem.supports('image/png')`
+探一下，不支持的浏览器就不放——否则又是「一格连坐整次 write」。
 
 不引第三方包是**刻意的**：客户端 bundle 是 `new Function(source)` 加载的裸脚本，没有模块
 系统，宿主只注入一个迷你 `react`（不是 React DOM），`react-markdown` / Quill / Draft.js
@@ -94,7 +130,7 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 | --- | --- | --- |
 | 多行 + 换行保留 | `white-space: pre-wrap` + `word-break: break-word` | 一行 CSS 就够 |
 | 插图 | 图存成文件，正文存 `![说明](asset:<hash>.png)` | 图片塞进 state.json 会让每次写盘都重写几十 MB |
-| 富文本复制 | `ClipboardItem` 带 `text/html` | 浏览器原生能力，不用库 |
+| 富文本复制 | `ClipboardItem` 带 `text/html` + `image/png` + `text/plain` | 浏览器原生能力，不用库。三格各有接收方，见上一节 |
 | 编辑 | `<textarea>` + 分块 | `contenteditable` 要自己管光标/选区/撤销栈/粘贴净化，几千行下去还不如 textarea 稳 |
 
 后端那一层是 `src/host/assets.js`：`POST asset`（接 data URL，12MB 上限，图本身 8MB

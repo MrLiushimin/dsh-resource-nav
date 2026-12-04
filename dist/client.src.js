@@ -649,6 +649,24 @@ window.__ModuleLoader__.load({
       return out.replace(/\n{3,}/g, '\n\n').trim()
     }
 
+    /**
+     * 纯文字版（给剪贴板的 `text/plain` 那一格）。
+     *
+     * 和 stripRich 的区别：stripRich 会留下 `[粘贴的图]` 这种占位符 ——
+     * 那是「环境根本不支持复制图片」时的兜底，得让用户知道这里有张图。
+     * 但一份带真图片的剪贴板里，plain 只是给「读不了 html/png 的接收方」用的，
+     * 这时留占位符反而糟：钉钉就把那行 `[粘贴的图]正文` 原样贴出来（实测）。
+     * 所以这里把图片整个去掉，只留干净的正文。
+     */
+    function plainTextOf(text) {
+      var parts = richParts(text)
+      var out = ''
+      for (var i = 0; i < parts.length; i += 1) {
+        if (parts[i].kind === 'text') out += parts[i].text
+      }
+      return out.replace(/\n{3,}/g, '\n\n').trim()
+    }
+
     function escapeHtml(s) {
       return String(s)
         .replace(/&/g, '&amp;')
@@ -679,10 +697,45 @@ window.__ModuleLoader__.load({
         if (p.kind === 'text') { buf += p.text; continue }
         flush()
         var d = dataUrls && dataUrls[p.name]
-        if (d) html.push('<img src="' + d + '" alt="' + escapeHtml(p.alt || '') + '">')
+        if (d) {
+          // 图自己包一层 div，不要直接当根节点的第一个孩子。
+          // 有的客户端按「第一个块元素」判类型，碰到裸 <img> 就把整段当不支持。
+          html.push('<div><img src="' + d + '" alt="' + escapeHtml(p.alt || '') + '"></div>')
+        }
       }
       flush()
-      return html.join('')
+      // **整段包在一个根 div 里**。之前是几个平级的 <div>/<img> 拼起来，
+      // 微信读得懂，钉钉的粘贴处理会挑第一个节点判成「这段没法当富文本」，
+      // 然后退回 text/plain —— 用户看到的就是 `[粘贴的图]...` 那行占位符。
+      return '<div>' + html.join('') + '</div>'
+    }
+
+    /**
+     * 同一份内容再给一份 PNG 字节（只给第一张图）。
+     *
+     * 为什么还要这一份：实测各 IM 对 `text/html` 里的 `data:` 图处理不一样 ——
+     * 微信认，钉钉会把 `data:` 地址剥掉、只留 `<img>` 的 alt，于是贴出来是
+     * `[粘贴的图]正文` 这一行字。钉钉这类客户端在剪贴板里**有真图片**时
+     * 才会把图贴进去，所以把第一张图的字节也放一份 `image/png`。
+     *
+     * 只放第一张：`image/png` 是单值槽位，多张只能覆盖成最后一张，
+     * 那还不如稳定给第一张（用户复制多图正文，本来就是想要那段文字+头图）。
+     */
+    function firstImageBlob(names, map) {
+      for (var i = 0; i < names.length; i += 1) {
+        if (!map[names[i]]) continue
+        var job = rawFetch('asset/' + names[i])
+          .then(function (r) { return r.ok ? r.blob() : null })
+          .catch(function () { return null })
+        return job
+      }
+      return Promise.resolve(null)
+    }
+
+    /** 这个浏览器认不认 `image/png` 这一格（认才放，免得整次 write 被拒） */
+    function canWritePng() {
+      if (typeof ClipboardItem === 'undefined' || typeof ClipboardItem.supports !== 'function') return true
+      try { return !!ClipboardItem.supports('image/png') } catch (e) { return false }
     }
 
     /**
@@ -2646,13 +2699,24 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-            var plain = stripRich(text)
-            var itemObj = new ClipboardItem({
-              // 顺序无关；两者都给，接收方挑能用的。
-              'text/html': new Blob([html], { type: 'text/html' }),
-              'text/plain': new Blob([plain], { type: 'text/plain' }),
+            // plain 用 plainTextOf 而不是 stripRich：图片已经以真字节放进
+            // image/png 那一格了，这里再留 `[粘贴的图]` 就会有人在纯文本路径上
+            // 看到那行占位符（钉钉实测就是这样）。
+            var plain = plainTextOf(text)
+            // 别放 text/rtf：实测 Chromium 直接拒（`Type text/rtf not supported on write`），
+            // 整次 write 会抛 NotAllowedError → 走 fallback，连 html 都写不进去。
+            // 真图片字节走 image/png 那一格。
+            return firstImageBlob(names, map).then(function (pngBlob) {
+              var map2 = {
+                // html 给微信/Word/浏览器（图是内联 data URL）；
+                // png 给钉钉这类「不看 html 里的 data: 图」的客户端；
+                // plain 是最后的兜底。
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([plain], { type: 'text/plain' }),
+              }
+              if (pngBlob && canWritePng()) map2['image/png'] = pngBlob
+              return navigator.clipboard.write([new ClipboardItem(map2)])
             })
-            return navigator.clipboard.write([itemObj])
           })
           .then(function () { flash(okMsg) }, function () { fallback() })
       }

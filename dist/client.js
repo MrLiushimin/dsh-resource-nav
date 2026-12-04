@@ -557,6 +557,16 @@ window.__ModuleLoader__.load({
       return out.replace(/\n{3,}/g, '\n\n').trim()
     }
 
+    
+    function plainTextOf(text) {
+      var parts = richParts(text)
+      var out = ''
+      for (var i = 0; i < parts.length; i += 1) {
+        if (parts[i].kind === 'text') out += parts[i].text
+      }
+      return out.replace(/\n{3,}/g, '\n\n').trim()
+    }
+
     function escapeHtml(s) {
       return String(s)
         .replace(/&/g, '&amp;')
@@ -581,10 +591,32 @@ window.__ModuleLoader__.load({
         if (p.kind === 'text') { buf += p.text; continue }
         flush()
         var d = dataUrls && dataUrls[p.name]
-        if (d) html.push('<img src="' + d + '" alt="' + escapeHtml(p.alt || '') + '">')
+        if (d) {
+
+          html.push('<div><img src="' + d + '" alt="' + escapeHtml(p.alt || '') + '"></div>')
+        }
       }
       flush()
-      return html.join('')
+
+      return '<div>' + html.join('') + '</div>'
+    }
+
+    
+    function firstImageBlob(names, map) {
+      for (var i = 0; i < names.length; i += 1) {
+        if (!map[names[i]]) continue
+        var job = rawFetch('asset/' + names[i])
+          .then(function (r) { return r.ok ? r.blob() : null })
+          .catch(function () { return null })
+        return job
+      }
+      return Promise.resolve(null)
+    }
+
+    
+    function canWritePng() {
+      if (typeof ClipboardItem === 'undefined' || typeof ClipboardItem.supports !== 'function') return true
+      try { return !!ClipboardItem.supports('image/png') } catch (e) { return false }
     }
 
     
@@ -2321,13 +2353,18 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-            var plain = stripRich(text)
-            var itemObj = new ClipboardItem({
 
-              'text/html': new Blob([html], { type: 'text/html' }),
-              'text/plain': new Blob([plain], { type: 'text/plain' }),
+            var plain = plainTextOf(text)
+
+            return firstImageBlob(names, map).then(function (pngBlob) {
+              var map2 = {
+
+                'text/html': new Blob([html], { type: 'text/html' }),
+                'text/plain': new Blob([plain], { type: 'text/plain' }),
+              }
+              if (pngBlob && canWritePng()) map2['image/png'] = pngBlob
+              return navigator.clipboard.write([new ClipboardItem(map2)])
             })
-            return navigator.clipboard.write([itemObj])
           })
           .then(function () { flash(okMsg) }, function () { fallback() })
       }
