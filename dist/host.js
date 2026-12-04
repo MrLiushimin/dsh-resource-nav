@@ -509,6 +509,26 @@ function emptyState() {
       // 硬把一份旧的抄回来，用户保存时会得到一个孤魂条目。
       openPanel: null,
       confirmOpen: false,
+      // 复制带图正文时，剪贴板里放不放图片字节。
+      //
+      // 两个取值各有各的代价，而且是互斥的 —— 这不是我们能自己决定的事，
+      // 是各家客户端自己的规矩（都实测过）：
+      //
+      // - 'rich'（默认）：只给 `text/html` + `text/plain`。
+      //   微信 / Word / 浏览器 / 飞书都正常，文字和图一起贴进去；
+      //   **钉钉会把 html 里的 data: 图剥掉，只留文字。**
+      // - 'both'：再塞一格 `image/png`，而且是**把整段文字和所有图合成的一张长图**。
+      //   钉钉这时会弹「选择粘贴的形式 / 保留文字 / 转为图片」：
+      //   选「转为图片」= 完整内容（含所有图）都进去了，只是变成图片；
+      //   微信会只贴那张长图（也是完整的）。
+      // - 'shot'：**只**给那张长图，不给文字。
+      //   于是没有选择框，钉钉/微信/任何收图的地方都是「一次贴全」——
+      //   代价是文字不可编辑、不可搜索。
+      //
+      // 三个选项没有一个是「所有客户端都完美」：钉钉不认 data: URI、微信在有
+      // png + 文字时死认 png。这是客户端自己的规矩，插件这边只能选边站，
+      // 所以做成设置项，让用户按自己当天主要在哪儿粘贴来切。
+      clipMode: 'rich', // rich | both | shot
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
       collapsed: {},
@@ -825,6 +845,10 @@ function normalizeState(raw) {
     scroll: scrollOf(s.scroll),
     openPanel: openPanelOf(s.openPanel, nodeIds, seenItemIds),
     confirmOpen: Boolean(s.confirmOpen),
+    // 只认这三个值，别的一律回落到 'rich'。写成白名单而不是 `s.clipMode || 'rich'`：
+    // 存档里出现过 'true' / 1 / 'BOTH' 这类脏值时，后者会把垃圾值原样带下去，
+    // 于是每条复制都要在「放不放 png」上抛一次异常。
+    clipMode: ['both', 'shot'].includes(s.clipMode) ? s.clipMode : 'rich',
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
     collapsed: collapsedOf(s.collapsed, nodeIds),
@@ -4057,9 +4081,13 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode']) {
             if (body[k] === undefined) continue
-            if (k === 'collapsed') {
+            if (k === 'clipMode') {
+              // 和 sort 一个道理：枚举就地夹住。这个值决定每条复制时剪贴板里放什么，
+              // 写进去一个 'BOTH' 或者 1，客户端就会在每次复制时走到「认不出」那一支。
+              settings.clipMode = ['both', 'shot'].includes(body.clipMode) ? body.clipMode : 'rich'
+            } else if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
               // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
               // 写的时候放开一点，前端就不必每次先查一遍。

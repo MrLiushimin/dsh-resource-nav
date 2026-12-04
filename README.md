@@ -85,9 +85,9 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 - **表情**是一张 48 个的常用表（工具栏「😀 表情」），点一下插到光标处。表情就是
   Unicode 字符，不需要图片。
 
-#### 剪贴板里到底放哪几格 —— 一次贴全，还是让客户端替你选
+#### 剪贴板里到底放哪几格 —— 三档，你自己选
 
-这件事踩过两轮，结论和直觉相反：**有文字的时候，反而不能放 `image/png`。**
+这件事踩过三轮，每一轮的结论都被下一轮推翻过一次，所以先把**为什么没有银弹**写清楚。
 
 **一、`text/rtf` 绝对不能放。** 一开始想给钉钉、QQ 这些 IM 多塞一份 RTF（它们粘贴时偏好这个）。
 但 Chromium **直接拒收**：`NotAllowedError: Failed to execute 'write' on 'Clipboard':
@@ -96,38 +96,56 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 更要命的是**整次 `write` 会被一起拒掉**——塞了 RTF 之后连 `text/html` 都写不进去，
 代码走进兜底分支，结果比不塞还糟（全退化成纯文本）。
 
-**二、剪贴板里同时有图片和文字时，各家客户端会自己挑一个。** 钉钉弹一个
-「粘贴为图片 / 粘贴为文字」让你选（用户原话：「我内容里面有图片也有文字，应该是一并复制才对，
-复制到钉钉中需要我选择，然后复制到微信中只有图片」）；微信更直接，**只贴图片、文字全丢**。
-两边都不是想要的。
+**二、各家客户端对「同时有图有文字」的处置互相打架。**
 
-所以现在的规则：
+| 剪贴板里有什么 | 微信 / Word / 飞书 | 钉钉 |
+| --- | --- | --- |
+| 只有 `text/html` + `text/plain` | 文字和图一起贴 ✔ | **图被剥掉**（它不认 html 里的 `data:` URI），只剩文字 |
+| 再加上 `image/png` | **只贴图片，文字全丢** | 弹「粘贴为图片 / 粘贴为文字」让你选 |
 
-```js
-// 有正文 → 只给 html + plain。一次粘贴，文字和图一起走。
-// 纯图   → 再加上 image/png，谁也拦不住它。
-if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
-```
+两条路都有人不满意：用户原话是「我内容里面有图片也有文字，应该是一并复制才对，
+复制到钉钉中需要我选择，然后复制到微信中只有图片」，后来又变成「现在钉钉里面粘贴，
+就只有文字，没有图片了；微信里面是正常的」。
 
-`withPng` 就是 `!plainTextOf(text)`——**正文去掉图之后是不是空的**。判据简单到不用解释，
-但它决定了钉钉会不会弹那个选择框。
+**唯一能让任何客户端一次贴全的形态，是一张长图**——里面没有「文字格」可争，就没得选。
+代价是文字变成像素，不可再编辑。
 
-代价值得写清楚：钉钉不认 `text/html` 里的 `data:` 图（它会把地址剥掉、只留 `<img>` 的 `alt`）。
-所以混合内容**在钉钉里只贴得出文字，图变成 alt**。这是「一次贴全」和「钉钉里也有图」之间
-必须做的取舍，选了前者——因为选择框每次都要点，而图还能单独拿：右键菜单里有
-`🖼 只复制图片`（只在条目真的带图时才出现），那一项只放 `image/png`，纯图没有「选文字还是选图」这回事。
-微信那边则完全正常：认 html 里的 data: 图，文字和图一起贴进去。
+所以现在是 `settings.clipMode` 三档，默认 `rich`，设置里（顶栏 `⚙`）随时切：
 
-顺带两条：
+| 档 | 剪贴板里放 | 微信 | 钉钉 | 适合 |
+| --- | --- | --- | --- | --- |
+| `rich`（默认） | `text/html` + `text/plain` | 图文一起 ✔ | 只有文字 | 主要在微信/文档/浏览器里用 |
+| `both` | 上面两格 **+** 一格整段长图 `image/png` | 只贴长图（内容完整） | 弹选择框，选「转为图片」= 完整 | 钉钉微信都要用，能接受点一下 |
+| `shot` | **只**给长图 `image/png` | 长图 ✔ | 长图 ✔，**不弹选择框** | 到处贴、不在乎文字能不能再编辑 |
+
+`shot`/`both` 里那张长图是 `composeShot()` 用 canvas 现画的：正文按 `measureText`
+**真实字宽折行**（中英混排宽度差一倍，按字数估会一半撑破一半留白），图按 `min(760, 原宽)`
+等比缩、高度超 1100 再缩。有一个坑：**`cv.width/height` 一赋值就会重置 2d 上下文**，
+字体丢光，所以 resize 之后必须重设 `ctx.font`。
+
+画不出来时（老浏览器 / canvas 被策略禁用 / 超大图让 `toDataURL` 抛 SecurityError）
+**退回第一张原图**，而不是把「复制」变成失败——宁可少几张图，也不能点了没反应。
+这条退路在 `test/client.render.test.js` 里靠「只替换 canvas 的 `toDataURL` 让它抛」来测，
+因为整块都没有 canvas 时 `composeShot` 压根不跑，测不到退路。
+
+不管哪一档，纯图条目（正文去掉图是空的）一律按 `both` 处理：纯图没有「选文字还是选图」
+这回事，直接给 `image/png`。另外右键菜单里还有 `🖼 只复制图片`（只在条目真的带图时出现），
+给「我这次就是只要这张图」的情况。
+
+顺带三条：
 
 | 现象 | 原因 |
 | --- | --- |
-| `text/plain` 里能看到 `[粘贴的图]` | `stripRich()` 给图片留了占位符。纯文字版应该用 `plainTextOf()`（把图整个去掉）——图已经是真字节了，再留占位符反而会被人看到 |
+| 空的那一格会让粘贴出空白 | `writeRich` 里**html/plain 为空就不放进 map**，而不是放一个空 Blob |
+| `text/plain` 里能看到 `[粘贴的图]` | 纯文字版用 `plainTextOf()`（把图整个去掉）；`stripRich()` 留占位符是给卡片摘要用的 |
 | `image/png` 那一格报 `DataError: Failed to read or decode` | 图本身是坏的。手搓的 99 字节小 PNG（IDAT 只有 42 字节）Chromium 解不开，整格拒收。用真图、或用 canvas 现画一张就正常——`scripts/smoke-clip.mjs` 里踩过第二次，所以那段是 `canvas.toDataURL()` 现造的 |
 
-`image/png` 只放**第一张**：那是单值槽位，多张只会覆盖成最后一张，
-稳定给头图比随机给一张强。`canWritePng()` 用 `ClipboardItem.supports('image/png')`
-探一下，不支持的浏览器就不放——否则又是「一格连坐整次 write」。
+`canWritePng()` 用 `ClipboardItem.supports('image/png')` 探一下，不支持的浏览器就不放——
+否则又是「一格连坐整次 write」。
+
+**验证分两层**，因为这两件事单测都测不了：`scripts/shot-check.mjs` 在真 Edge 里跑
+从 `dist/client.js` 抠出来的那份 `composeShot`，断言画出来的是 760 宽、有字有图的长图；
+`scripts/smoke-clip.mjs` 走真剪贴板 `write` → `read` 读回，三档各验一次放进去了哪几格。
 
 不引第三方包是**刻意的**：客户端 bundle 是 `new Function(source)` 加载的裸脚本，没有模块
 系统，宿主只注入一个迷你 `react`（不是 React DOM），`react-markdown` / Quill / Draft.js
@@ -637,7 +655,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 433 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 438 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -653,7 +671,8 @@ node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀
 node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（28 节，约 90 秒）
 node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 40 秒）
 node scripts/smoke-import.mjs # 真浏览器验导入：文件选择框、逐条决策、书签目录变分组（约 30 秒）
-node scripts/smoke-clip.mjs   # 真浏览器验剪贴板：混合内容不放 image/png、纯图才放（约 25 秒）
+node scripts/smoke-clip.mjs   # 真浏览器验剪贴板：三档各读回一次，看放进去了哪几格（约 30 秒）
+node scripts/shot-check.mjs   # 真浏览器验 composeShot：从 dist/client.js 抠出那份函数真画一张长图（约 15 秒）
 node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空；非空库会先备份并要求 --allow-clear）
 node scripts/shots.mjs        # 重生成预览图（--keep 拍真实内容不动数据；灌示例前同样要过安全门）
 ```

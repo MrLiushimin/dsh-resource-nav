@@ -75,12 +75,22 @@ async function makePngDataUrl() {
 
 async function openPanel() {
   await page.goto('http://127.0.0.1:' + PORT + '/', { waitUntil: 'domcontentloaded' })
-  await page.waitForTimeout(4500)
-  await page.evaluate(() => {
-    const b = document.querySelector('button[aria-label="资源导航"]')
-    if (b) b.click()
-  })
-  await page.waitForSelector('.rnv-stat', { timeout: 20000 })
+  // 壳启动期要恢复会话，这时候挂上去的 main 槽位面板会被顶掉（别的面板同理），
+  // 所以要等壳安静下来再点。4800ms 是实测值；点完还看不到就再点一次 ——
+  // 库大的时候（几百条）首帧渲染会慢一拍，一次点不中很常见。
+  await page.waitForTimeout(4800)
+  let mounted = false
+  for (let i = 0; i < 4 && !mounted; i += 1) {
+    await page.evaluate(() => {
+      const b = document.querySelector('button[aria-label="资源导航"]')
+      if (b) b.click()
+    })
+    mounted = await page
+      .waitForSelector('.rnv-stat', { timeout: 6000 })
+      .then(() => true)
+      .catch(() => false)
+  }
+  if (!mounted) throw new Error('面板没挂上：点了 4 次「资源导航」都没看到 .rnv-stat')
   await page.waitForTimeout(1200)
   // 面板会记着上次停在哪个分组，新造的条目在「未分组」里 —— 先点回「全部资源」，
   // 否则卡片根本不在页面上，点不到，剪贴板永远是空的（第一版就是这么假红的）。
@@ -93,6 +103,15 @@ async function openPanel() {
     }
   })
   await page.waitForTimeout(700)
+  // 预热一次剪贴板：新页面第一次 clipboard.write 会因为文档还没拿到焦点而失败，
+  // 表现是读回来一片空 —— 看着像「插件没复制」，其实是浏览器在等用户激活。
+  await page.evaluate(async () => {
+    try {
+      await navigator.clipboard.writeText('warmup')
+      window.focus()
+    } catch (e) { /* 预热失败不影响后面的断言，真失败会在用例里体现 */ }
+  })
+  await page.waitForTimeout(150)
 }
 
 async function api(p, method, body) {
@@ -203,10 +222,72 @@ try {
     }
     return out
   })
-  // 纯图的 text/plain 必须是空的 —— 这同时也是「上一次的混合内容还留在剪贴板里」的判据：
-  // 如果这里能读到上一次的正文，说明这张卡片根本没被点到（第一版就是这么假红的）。
-  check(got2.plain.trim() === '', '纯图条目把剪贴板换成了空的纯文字（不是上一次的残留）', JSON.stringify(got2.plain.slice(0, 40)))
+  // 纯图条目现在不塞空的 text/plain（空 Blob 会让纯文本输入框贴出一片空白），
+  // 所以判据从「plain 是空的」改成「压根没有 text/plain 这一格」。
   check(got2.types.includes('image/png'), '纯图条目剪贴板里有 image/png', got2.types.join(','))
+  check(!got2.types.includes('text/plain'), '纯图条目不放空的 text/plain（那会让纯文本框贴出空白）', got2.types.join(','))
+
+  // ── 三、clipMode=both / 四、clipMode=shot
+  // 这两档的前提是**宿主**认 clipMode（src/host.js 的 settings 白名单）。
+  // 改了 host 却还没重启 DSH 时，POST 会 200 但字段被丢掉 —— 那时客户端读到的
+  // 永远是默认的 rich，下面几条必然红。与其报一串看不懂的红，不如直接说清楚。
+  const probe = JSON.parse((await api('settings', 'POST', { clipMode: 'both' })).body)
+  const hostKnowsClipMode = probe.settings && probe.settings.clipMode === 'both'
+  if (!hostKnowsClipMode) {
+    console.log('  ⚠ 宿主还不认 clipMode（改完 src/host.js 需要你自己完全退出 DSH 再打开）—— 三、四两节先跳过')
+  } else {
+    await openPanel()
+    await page.evaluate((title) => {
+      const cards = Array.from(document.querySelectorAll('.rnv-card'))
+      const hit = cards.find((c) => (c.innerText || '').includes(title))
+      if (hit) hit.click()
+    }, mixed)
+    await page.waitForTimeout(1400)
+
+    const got3 = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read()
+      const out = { types: [], sizes: {} }
+      for (const it of items) {
+        for (const t of it.types) {
+          out.types.push(t)
+          if (t === 'image/png') out.sizes.png = (await it.getType(t)).size
+        }
+      }
+      return out
+    })
+    check(got3.types.includes('image/png'), 'both 档给真图片字节（否则钉钉没有「转为图片」）', got3.types.join(','))
+    check(got3.types.includes('text/html'), 'both 档不丢 html', got3.types.join(','))
+    // 合成的长图必须够大：一张 1x1 或几百字节的图说明 canvas 没把正文画上
+    check((got3.sizes.png || 0) > 2000, 'both 档那张图是合成的整段长图，不是占位图', String(got3.sizes.png || 0) + ' 字节')
+
+    await api('settings', 'POST', { clipMode: 'shot' })
+    await openPanel()
+    await page.evaluate((title) => {
+      const cards = Array.from(document.querySelectorAll('.rnv-card'))
+      const hit = cards.find((c) => (c.innerText || '').includes(title))
+      if (hit) hit.click()
+    }, mixed)
+    await page.waitForTimeout(1400)
+
+    const got4 = await page.evaluate(async () => {
+      const items = await navigator.clipboard.read()
+      const out = { types: [], png: 0 }
+      for (const it of items) {
+        for (const t of it.types) {
+          out.types.push(t)
+          if (t === 'image/png') out.png = (await it.getType(t)).size
+        }
+      }
+      return out
+    })
+    check(got4.types.includes('image/png'), 'shot 档有图片', got4.types.join(','))
+    check(!got4.types.includes('text/html'), 'shot 档不给 html（给了又变成二选一）', got4.types.join(','))
+    check(!got4.types.includes('text/plain'), 'shot 档不给文字', got4.types.join(','))
+    check(got4.png > 2000, 'shot 档那张图里含着整段正文（不是第一张原图）', String(got4.png) + ' 字节')
+
+    // 收尾：把设置改回默认，别把用户的库留在「只给图」这一档上
+    await api('settings', 'POST', { clipMode: 'rich' })
+  }
 
   check(pageErrors.length === 0, '全程没有 pageerror', pageErrors.join(' | '))
 } finally {

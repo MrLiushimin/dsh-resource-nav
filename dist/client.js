@@ -304,6 +304,16 @@ window.__ModuleLoader__.load({
       '.rnv-card[data-sel="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
       '.rnv-row[data-sel="1"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 10%,transparent)}',
       '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{padding-left:22px}',
+
+      '.rnv-set-h{font-size:12px;font-weight:600;margin:2px 0 2px}',
+      '.rnv-set-note{font-size:11px;line-height:1.7;opacity:.62;margin-bottom:8px}',
+      '.rnv-set-list{display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow:auto}',
+      '.rnv-set-row{padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;cursor:pointer}',
+      '.rnv-set-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.03))}',
+      '.rnv-set-row[data-on="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
+      '.rnv-set-row:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#6b5cff);outline-offset:1px}',
+      '.rnv-set-t{font-size:12px;font-weight:600}',
+      '.rnv-set-d{font-size:11px;line-height:1.65;opacity:.68;margin-top:3px}',
     ].join('\n')
 
     function useStyles() {
@@ -352,6 +362,77 @@ window.__ModuleLoader__.load({
             )
           : null,
         open ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 54 }, onMouseDown: function () { setOpen(false) } }) : null,
+      )
+    }
+
+    
+
+    var CLIP_MODE_ITEMS = [
+      {
+        v: 'rich',
+        label: '文字 + 富文本',
+        hint: '微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。',
+      },
+      {
+        v: 'both',
+        label: '文字 + 整段长图',
+        hint: '钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。',
+      },
+      {
+        v: 'shot',
+        label: '只给整段长图',
+        hint: '不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。',
+      },
+    ]
+
+    function SettingsDialog(props) {
+      var st = props.state
+      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
+      var pickSt = useState(cur)
+      var pick = pickSt[0]
+      var setPick = pickSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+
+      function choose(v) {
+        if (busy || v === pick) return
+        setPick(v)
+        setBusy(true)
+        props.onSave(v, function () { setBusy(false) })
+      }
+
+      return h(
+        Dialog,
+        { label: '设置', onCancel: props.onCancel, onSubmit: null },
+        h('h3', { className: 'rnv-dialog-title' }, '⚙ 设置'),
+        h('div', { className: 'rnv-set-h' }, '复制带图的文本时，剪贴板里放什么'),
+        h('div', { className: 'rnv-set-note' },
+          '钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ' +
+          '两边没法同时满足，只能选一档。选完点一下卡片就能试。'),
+        h('div', { className: 'rnv-set-list' },
+          CLIP_MODE_ITEMS.map(function (it) {
+            return h('div', {
+              key: it.v,
+              className: 'rnv-set-row',
+              'data-on': pick === it.v ? '1' : '0',
+              role: 'radio',
+              'aria-checked': pick === it.v ? 'true' : 'false',
+              tabIndex: 0,
+              onClick: function () { choose(it.v) },
+              onKeyDown: function (e) {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(it.v) }
+              },
+            },
+              h('div', { className: 'rnv-set-t' }, (pick === it.v ? '● ' : '○ ') + it.label),
+              h('div', { className: 'rnv-set-d' }, it.hint),
+            )
+          }),
+        ),
+        h('div', { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount' }, busy ? '保存中…' : '已保存'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: props.onCancel }, '好了'),
+        ),
       )
     }
 
@@ -611,6 +692,116 @@ window.__ModuleLoader__.load({
         return job
       }
       return Promise.resolve(null)
+    }
+
+    
+    function composeShot(plain, names, map) {
+      return new Promise(function (resolve) {
+        var doc = typeof document !== 'undefined' ? document : null
+        if (!doc || typeof doc.createElement !== 'function' || typeof Image !== 'function') {
+          resolve(null)
+          return
+        }
+        var cv
+        try {
+          cv = doc.createElement('canvas')
+        } catch (e) { resolve(null); return }
+        if (!cv || typeof cv.getContext !== 'function') { resolve(null); return }
+        var ctx = cv.getContext('2d')
+        if (!ctx || typeof ctx.measureText !== 'function') { resolve(null); return }
+
+        var W = 760
+        var PAD = 24
+        var LH = 26
+        var FS = 15
+        var MAXW = W - PAD * 2
+
+        ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+
+        var lines = []
+        var paras = String(plain || '').split('\n')
+        for (var p = 0; p < paras.length; p += 1) {
+          var para = paras[p]
+          if (!para) { lines.push(''); continue }
+          var cur = ''
+          for (var ci = 0; ci < para.length; ci += 1) {
+            var t = cur + para[ci]
+            if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+          }
+          lines.push(cur)
+        }
+        if (!lines.length) lines.push('')
+
+        var loaded = []
+        var idx = 0
+        function next() {
+          if (idx >= names.length) { draw(); return }
+          var name = names[idx]
+          idx += 1
+          var src = map[name]
+          if (!src) { next(); return }
+          var img = new Image()
+          img.onload = function () {
+            loaded.push(img)
+            next()
+          }
+          img.onerror = function () { next() }
+          img.src = src
+        }
+        next()
+
+        function draw() {
+
+          var heights = []
+          var total = PAD + lines.length * LH
+          for (var k = 0; k < loaded.length; k += 1) {
+            var im = loaded[k]
+            var w = Math.min(MAXW, im.width || MAXW)
+            var h = im.width ? Math.round(im.height * (w / im.width)) : 0
+            if (h > 1100) { w = Math.round(w * (1100 / h)); h = 1100 }
+            heights.push({ w: w, h: h })
+            total += h + 18
+          }
+          total += PAD
+
+          cv.width = W
+          cv.height = Math.max(120, total)
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, cv.width, cv.height)
+          ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+          ctx.fillStyle = '#111111'
+          ctx.textBaseline = 'top'
+
+          var y = PAD
+          for (var li = 0; li < lines.length; li += 1) {
+            ctx.fillText(lines[li], PAD, y)
+            y += LH
+          }
+          for (var ii = 0; ii < loaded.length; ii += 1) {
+            var sz = heights[ii]
+            y += 9
+            try { ctx.drawImage(loaded[ii], PAD, y, sz.w, sz.h) } catch (e) {  }
+            y += sz.h + 9
+          }
+
+          try {
+
+            resolve(cv.toDataURL('image/png'))
+          } catch (e) { resolve(null) }
+        }
+      })
+    }
+
+    
+    function dataUrlToBlob(dataUrl) {
+      try {
+        var parts = String(dataUrl).split(',')
+        var mime = (parts[0].match(/data:([^;]+)/) || [])[1] || 'image/png'
+        var bin = atob(parts[1] || '')
+        var arr = new Uint8Array(bin.length)
+        for (var i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i)
+        return new Blob([arr], { type: mime })
+      } catch (e) { return null }
     }
 
     
@@ -2331,10 +2522,10 @@ window.__ModuleLoader__.load({
 
       
       function writeRich(html, plain, withPng, pngBlob, onOk, onFail) {
-        var map = {
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([plain], { type: 'text/plain' }),
-        }
+        var map = {}
+
+        if (html) map['text/html'] = new Blob([html], { type: 'text/html' })
+        if (plain) map['text/plain'] = new Blob([plain], { type: 'text/plain' })
         if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
         var job
         try {
@@ -2364,7 +2555,9 @@ window.__ModuleLoader__.load({
 
         var plain = plainTextOf(text)
 
-        var withPng = !plain
+        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
+        if (mode !== 'both' && mode !== 'shot') mode = 'rich'
+        if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
           pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
@@ -2374,17 +2567,44 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-            if (!withPng) {
+
+            if (mode === 'rich') {
               writeRich(html, plain, false, null,
                 function () { flash(okMsg) },
                 function () { fallback() })
               return null
             }
 
-            return firstImageBlob(names, map).then(function (pngBlob) {
-              writeRich(html, plain, true, pngBlob,
-                function () { flash(okMsg) },
-                function () { fallback() })
+            return composeShot(plain, names, map).then(function (shotUrl) {
+              var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
+
+              if (mode === 'shot') {
+
+                if (!shotBlob) {
+                  return firstImageBlob(names, map).then(function (pngBlob) {
+                    if (!pngBlob) { fallback('这张图发不出去，已复制文字'); return null }
+                    writeRich('', '', true, pngBlob,
+                      function () { flash(okMsg) },
+                      function () { fallback() })
+                  })
+                }
+                writeRich('', '', true, shotBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+                return null
+              }
+
+              if (shotBlob) {
+                writeRich(html, plain, true, shotBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+                return null
+              }
+              return firstImageBlob(names, map).then(function (pngBlob) {
+                writeRich(html, plain, !!pngBlob, pngBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+              })
             })
           })
           .then(null, function () { fallback() })
@@ -2583,6 +2803,10 @@ window.__ModuleLoader__.load({
       var viewerSt = useState(null)
       var viewer = viewerSt[0]
       var setViewer = viewerSt[1]
+
+      var settingsOpenSt = useState(false)
+      var settingsOpen = settingsOpenSt[0]
+      var setSettingsOpen = settingsOpenSt[1]
 
       var scrollRef = useRef({ main: null, tree: null })
       var scrollTimer = useRef(0)
@@ -2838,6 +3062,18 @@ window.__ModuleLoader__.load({
         req('settings', { method: 'POST', body: { sort: v } })
           .then(function (j) { applyState(j); flash(v === 'recent' ? '已按最近打开排' : '已按手动顺序排') })
           .catch(function () {})
+      }
+
+      function setClipMode(v, done) {
+        req('settings', { method: 'POST', body: { clipMode: v } })
+          .then(function (j) {
+            applyState(j)
+            flash(v === 'rich' ? '复制：文字 + 富文本'
+              : v === 'both' ? '复制：文字 + 整段长图'
+                : '复制：只给整段长图')
+          })
+          .catch(function (e) { flash('没能保存：' + e.message) })
+          .then(function () { if (done) done() })
       }
 
       var dragSt = useState(null) // {kind:'item'|'node', id, overId}
@@ -3486,6 +3722,13 @@ window.__ModuleLoader__.load({
 
             h('button', {
               className: 'rnv-btn',
+              title: '设置（复制到钉钉 / 微信时放什么）',
+              'aria-label': '设置',
+              onClick: function () { setSettingsOpen(true) },
+            }, '⚙'),
+
+            h('button', {
+              className: 'rnv-btn',
               'data-on': selMode ? '1' : '0',
               title: selMode ? '退出多选（Esc 也能退）' : '多选：勾几条一起删',
               onClick: function () { if (selMode) exitSelMode(); else setSelMode(true) },
@@ -3703,6 +3946,13 @@ window.__ModuleLoader__.load({
               onCancel: function () { setViewer(null) },
               onCopy: function (it) { copyRich(it, '已复制全文') },
               onEdit: function (it) { setViewer(null); setEditor({ item: it, nodeId: it.nodeId }) },
+            })
+          : null,
+        settingsOpen
+          ? h(SettingsDialog, {
+              state: s,
+              onCancel: function () { setSettingsOpen(false) },
+              onSave: setClipMode,
             })
           : null,
       )

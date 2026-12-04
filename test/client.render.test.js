@@ -694,8 +694,10 @@ test('纯图的条目：剪贴板里放 image/png（这时没有「选文字还�
     assert.match(String(map['image/png'].type), /image\/png/)
     assert.ok(map['text/html'], '纯图也要给 html')
     assert.match(String(await map['text/html'].text()), /<img /)
-    // plain 是空的 —— 这正是「纯图」的判据，也是 copyRich 决定放不放 png 的依据
-    assert.equal(String(await map['text/plain'].text()).trim(), '', '纯图条目的 plain 应该是空的')
+    // plain 是空的 —— 这正是「纯图」的判据，也是 copyRich 决定放不放 png 的依据。
+    // 空的那格现在直接不放：塞一个空 Blob 进去，只接受纯文本的输入框会得到
+    // 一段空白，看着像「复制成功但什么都没贴上」。
+    assert.equal(map['text/plain'], undefined, '纯图条目不该塞一格空的 text/plain')
   } finally {
     if (hadItem) globalThis.ClipboardItem = realItem
     else delete globalThis.ClipboardItem
@@ -738,7 +740,7 @@ test('右键「只复制图片」：混合内容也能单独把图拿出去', as
     assert.equal(written.length, 1, '要真的写一次剪贴板')
     const map = written[0].map
     assert.ok(map['image/png'], '只复制图片时当然要有 png')
-    assert.equal(String(await map['text/plain'].text()).trim(), '', '只复制图片时不留正文')
+    assert.equal(map['text/plain'], undefined, '只复制图片时不留正文（空的那格干脆不放）')
   } finally {
     if (hadItem) globalThis.ClipboardItem = realItem
     else delete globalThis.ClipboardItem
@@ -775,6 +777,183 @@ test('没有 ClipboardItem 时退回只复制文字，不弹失败', async () =>
     globalThis.navigator.clipboard = { writeText: async () => {} }
     view.unmount()
   }
+})
+
+test('clipMode=both：除了 html 还塞一格整段长图，钉钉才弹得出「转为图片」', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '图文混排', target: '第一行\n![截图](asset:' + up.json.name + ')' },
+  })
+  const set = await host.call('settings', { method: 'POST', body: { clipMode: 'both' } })
+  assert.equal(set.status, 200)
+  assert.equal(set.json.settings.clipMode, 'both')
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(written.length, 1)
+    const map = written[0].map
+    assert.ok(map['image/png'], 'both 档必须给真图片字节（否则钉钉没有「转为图片」可选）')
+    assert.ok(map['text/html'], 'both 档不能丢掉 html')
+    assert.match(String(await map['text/html'].text()), /<img /)
+    // 测试环境没有 canvas（fakeDocument 的 createElement 不给 getContext），
+    // composeShot 会 resolve(null)，这里走的是「退回第一张原图」那条路。
+    // 这条断言钉的就是那个退路 —— 画不出长图也得让图能出去。
+    assert.equal(String(map['text/plain'].text()).trim().length > 0, true, 'both 档仍要保住正文')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('clipMode=shot：只给图片一格，没有文字格可争，所以不会弹选择框', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '图文混排', target: '第一行\n![截图](asset:' + up.json.name + ')' },
+  })
+  await host.call('settings', { method: 'POST', body: { clipMode: 'shot' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(written.length, 1)
+    const map = written[0].map
+    assert.ok(map['image/png'], 'shot 档要给图片')
+    // 这就是「没有选择框」的机制：剪贴板里根本没有文字这一格。
+    assert.equal(map['text/html'], undefined, 'shot 档不给 html（给了就又变成二选一）')
+    assert.equal(map['text/plain'], undefined, 'shot 档不给文字')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+/**
+ * shot 档的退路：合成长图画不出来时（老浏览器 / canvas 被禁用 / 超大图让
+ * toDataURL 抛 SecurityError），不能就这么把「复制」变成失败 —— 退回把
+ * 第一张原图放进去，至少图能出去。
+ *
+ * 这条测的不是「画得出来」，而正是「画不出来时退到哪儿」。画得出来那件事
+ * 只能靠 scripts/shot-check.mjs 在真浏览器里验。
+ */
+test('clipMode=shot：合成画不出来时退回第一张原图，而不是弹失败', async () => {
+  const { Panel, host, doc } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '图文混排', target: '第一行\n![截图](asset:' + up.json.name + ')' },
+  })
+  await host.call('settings', { method: 'POST', body: { clipMode: 'shot' } })
+
+  // 让 canvas 合成失败：getContext 还在（否则 composeShot 直接 resolve(null)
+  // 走的是同一条退路，测不出「合成到一半失败」），只让 toDataURL 抛。
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'canvas') el.toDataURL = () => { throw new Error('SecurityError') }
+    return el
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  const flashed = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async (t) => { flashed.push('text:' + t) },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(written.length, 1, '还是得往剪贴板里写一次')
+    const map = written[0].map
+    assert.ok(map['image/png'], '合成失败要退回第一张原图，不能一格 png 都没有')
+    assert.equal(map['text/html'], undefined, 'shot 档就是不给 html，退了也一样')
+    assert.equal(map['text/plain'], undefined, 'shot 档就是不给文字')
+  } finally {
+    doc.createElement = realCreate
+    globalThis.ClipboardItem = realItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('设置对话框：三档都在，点一档就存进存档', async () => {
+  const { Panel, host } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
+  assert.equal(gear.length, 1, '顶栏要有一个齿轮')
+  MR.fire(gear[0], 'click')
+  await settle()
+
+  const rows = MR.byClass(view.tree, 'rnv-set-row')
+  assert.equal(rows.length, 3, '三档都得摆出来，不能只给一个下拉让人猜')
+  // 默认是 rich（第一档）
+  assert.equal(rows[0].props['data-on'], '1', '默认选中「文字 + 富文本」')
+  // 每一档都得说清在钉钉/微信里分别是什么表现 —— 只说「兼容模式」等于没说
+  assert.match(MR.textOf(rows[1]), /钉钉/)
+  assert.match(MR.textOf(rows[1]), /微信/)
+
+  MR.fire(rows[2], 'click')
+  await settle()
+  const after = await host.call('state')
+  assert.equal(after.json.settings.clipMode, 'shot', '点了就要真的存进去')
+  view.unmount()
 })
 
 test('编辑器里图片显示成图，不是那行字：分块渲染', async () => {

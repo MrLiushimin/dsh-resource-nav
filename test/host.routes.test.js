@@ -260,6 +260,31 @@ test('settings 只接受已知键，非法值不改', async () => {
   assert.equal(bad.json.settings.view, 'list', '未知键被忽略')
 })
 
+/**
+ * clipMode 决定「复制一条带图的文本时，剪贴板里放哪几格」，写错一格用户
+ * 就被迫在钉钉里二选一，或者在微信里只剩图。所以它必须和 sort 一样是枚举：
+ * 前端发什么脏值都不能原样落盘，只能在三个合法值之间。
+ */
+test('settings 的 clipMode 是枚举：认三档，别的（含大小写变形 / 数字）一律回落 rich', async () => {
+  const { call } = await fresh()
+  assert.equal((await call('state')).json.settings.clipMode, 'rich', '默认必须是 rich')
+
+  for (const v of ['both', 'shot', 'rich']) {
+    const r = await call('settings', { method: 'POST', body: { clipMode: v } })
+    assert.equal(r.status, 200)
+    assert.equal((await call('state')).json.settings.clipMode, v)
+  }
+
+  for (const v of ['BOTH', 'Shot', 'all', '', 1, true, null, ['both'], { v: 'both' }]) {
+    await call('settings', { method: 'POST', body: { clipMode: v } })
+    assert.equal(
+      (await call('state')).json.settings.clipMode,
+      'rich',
+      '脏值 ' + JSON.stringify(v) + ' 得回落成 rich，不能原样写进存档',
+    )
+  }
+})
+
 test('open 接口：只认库里的 id，拒绝请求里传来的任意路径', async () => {
   const { call } = await fresh()
   const r = await call('open', { method: 'POST', body: { id: '不存在', target: 'C:\\Windows\\System32\\calc.exe' } })

@@ -350,6 +350,18 @@ window.__ModuleLoader__.load({
       '.rnv-card[data-sel="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
       '.rnv-row[data-sel="1"]{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 10%,transparent)}',
       '.rnv-card[data-selmode="1"],.rnv-row[data-selmode="1"]{padding-left:22px}',
+      // 设置对话框里那三条：整行可点，选中那条描边高亮。
+      // 不用 <input type=radio> —— 原生单选圆点只有 13px，而这里每条都带一行
+      // 说明文字，用户真正想点的是那整块，不是那个小圆点。
+      '.rnv-set-h{font-size:12px;font-weight:600;margin:2px 0 2px}',
+      '.rnv-set-note{font-size:11px;line-height:1.7;opacity:.62;margin-bottom:8px}',
+      '.rnv-set-list{display:flex;flex-direction:column;gap:6px;max-height:46vh;overflow:auto}',
+      '.rnv-set-row{padding:8px 10px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;cursor:pointer}',
+      '.rnv-set-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.03))}',
+      '.rnv-set-row[data-on="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:color-mix(in srgb,var(--dsw-alias-brand-primary,#6b5cff) 7%,transparent)}',
+      '.rnv-set-row:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#6b5cff);outline-offset:1px}',
+      '.rnv-set-t{font-size:12px;font-weight:600}',
+      '.rnv-set-d{font-size:11px;line-height:1.65;opacity:.68;margin-top:3px}',
     ].join('\n')
 
     function useStyles() {
@@ -404,6 +416,83 @@ window.__ModuleLoader__.load({
             )
           : null,
         open ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 54 }, onMouseDown: function () { setOpen(false) } }) : null,
+      )
+    }
+
+    /* ---------------- 设置 ---------------- */
+
+    // 「复制到别的软件」只有三档可调，而且三档没有一个是完美的 ——
+    // 这是几家客户端自己的规矩打架，不是我们偷懒。所以必须把每档的
+    // 真实表现写出来，让用户按自己当天主要在哪儿粘贴来选，
+    // 而不是塞一个「复制模式：标准 / 兼容」这种谁看都猜不出区别的下拉。
+    var CLIP_MODE_ITEMS = [
+      {
+        v: 'rich',
+        label: '文字 + 富文本',
+        hint: '微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。',
+      },
+      {
+        v: 'both',
+        label: '文字 + 整段长图',
+        hint: '钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。',
+      },
+      {
+        v: 'shot',
+        label: '只给整段长图',
+        hint: '不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。',
+      },
+    ]
+
+    function SettingsDialog(props) {
+      var st = props.state
+      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
+      var pickSt = useState(cur)
+      var pick = pickSt[0]
+      var setPick = pickSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+
+      // 点了就存，不做「保存」按钮：只有一个设置项，多一步确认反而要猜
+      // 「我到底存了没有」。存完留着对话框，方便连着试另外两档。
+      function choose(v) {
+        if (busy || v === pick) return
+        setPick(v)
+        setBusy(true)
+        props.onSave(v, function () { setBusy(false) })
+      }
+
+      return h(
+        Dialog,
+        { label: '设置', onCancel: props.onCancel, onSubmit: null },
+        h('h3', { className: 'rnv-dialog-title' }, '⚙ 设置'),
+        h('div', { className: 'rnv-set-h' }, '复制带图的文本时，剪贴板里放什么'),
+        h('div', { className: 'rnv-set-note' },
+          '钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ' +
+          '两边没法同时满足，只能选一档。选完点一下卡片就能试。'),
+        h('div', { className: 'rnv-set-list' },
+          CLIP_MODE_ITEMS.map(function (it) {
+            return h('div', {
+              key: it.v,
+              className: 'rnv-set-row',
+              'data-on': pick === it.v ? '1' : '0',
+              role: 'radio',
+              'aria-checked': pick === it.v ? 'true' : 'false',
+              tabIndex: 0,
+              onClick: function () { choose(it.v) },
+              onKeyDown: function (e) {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(it.v) }
+              },
+            },
+              h('div', { className: 'rnv-set-t' }, (pick === it.v ? '● ' : '○ ') + it.label),
+              h('div', { className: 'rnv-set-d' }, it.hint),
+            )
+          }),
+        ),
+        h('div', { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount' }, busy ? '保存中…' : '已保存'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: props.onCancel }, '好了'),
+        ),
       )
     }
 
@@ -730,6 +819,134 @@ window.__ModuleLoader__.load({
         return job
       }
       return Promise.resolve(null)
+    }
+
+    /**
+     * 把「正文 + 所有图」画成一张长图。
+     *
+     * 为什么要这一张：钉钉会把 `text/html` 里的 `data:` 图整个剥掉（实测），
+     * 所以「给 html 就一次贴全」在钉钉里做不到；而只要剪贴板里同时有 png 和文字，
+     * 钉钉就会弹「保留文字 / 转为图片」、微信会死认 png 把文字丢掉。
+     *
+     * 长图是唯一能让「所有客户端都一次贴全」的形态 —— 因为里面根本没有
+     * 「文字」这一格可以争，谁收到都是同一张图。代价是文字变成像素，不可编辑。
+     *
+     * 画不出图的环境（没有 canvas/document，比如 node 里的渲染用例）resolve(null)，
+     * 调用方退回纯文字那条路 —— 宁可少图，也不能因为画不出来就不给复制。
+     */
+    function composeShot(plain, names, map) {
+      return new Promise(function (resolve) {
+        var doc = typeof document !== 'undefined' ? document : null
+        if (!doc || typeof doc.createElement !== 'function' || typeof Image !== 'function') {
+          resolve(null)
+          return
+        }
+        var cv
+        try {
+          cv = doc.createElement('canvas')
+        } catch (e) { resolve(null); return }
+        if (!cv || typeof cv.getContext !== 'function') { resolve(null); return }
+        var ctx = cv.getContext('2d')
+        if (!ctx || typeof ctx.measureText !== 'function') { resolve(null); return }
+
+        var W = 760
+        var PAD = 24
+        var LH = 26
+        var FS = 15
+        var MAXW = W - PAD * 2
+
+        ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+
+        // 按真实字宽折行（不是按字数估）：中英文混排的宽度差一倍，估出来的
+        // 行会一半撑破右边、一半留一大块空白。
+        var lines = []
+        var paras = String(plain || '').split('\n')
+        for (var p = 0; p < paras.length; p += 1) {
+          var para = paras[p]
+          if (!para) { lines.push(''); continue }
+          var cur = ''
+          for (var ci = 0; ci < para.length; ci += 1) {
+            var t = cur + para[ci]
+            if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+          }
+          lines.push(cur)
+        }
+        if (!lines.length) lines.push('')
+
+        // 图一张都不能少 —— 「一次贴全」的意思就是全在里面。
+        var loaded = []
+        var idx = 0
+        function next() {
+          if (idx >= names.length) { draw(); return }
+          var name = names[idx]
+          idx += 1
+          var src = map[name]
+          if (!src) { next(); return }
+          var img = new Image()
+          img.onload = function () {
+            loaded.push(img)
+            next()
+          }
+          img.onerror = function () { next() }
+          img.src = src
+        }
+        next()
+
+        function draw() {
+          // 先量总量再定高：canvas 一旦 resize，2d 上下文的状态（字体）会被重置，
+          // 所以后面必须重新设置一次 font，否则文字会画成默认的 10px sans。
+          var heights = []
+          var total = PAD + lines.length * LH
+          for (var k = 0; k < loaded.length; k += 1) {
+            var im = loaded[k]
+            var w = Math.min(MAXW, im.width || MAXW)
+            var h = im.width ? Math.round(im.height * (w / im.width)) : 0
+            if (h > 1100) { w = Math.round(w * (1100 / h)); h = 1100 }
+            heights.push({ w: w, h: h })
+            total += h + 18
+          }
+          total += PAD
+
+          cv.width = W
+          cv.height = Math.max(120, total)
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, cv.width, cv.height)
+          ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+          ctx.fillStyle = '#111111'
+          ctx.textBaseline = 'top'
+
+          var y = PAD
+          for (var li = 0; li < lines.length; li += 1) {
+            ctx.fillText(lines[li], PAD, y)
+            y += LH
+          }
+          for (var ii = 0; ii < loaded.length; ii += 1) {
+            var sz = heights[ii]
+            y += 9
+            try { ctx.drawImage(loaded[ii], PAD, y, sz.w, sz.h) } catch (e) { /* 画不了就跳过这张 */ }
+            y += sz.h + 9
+          }
+
+          try {
+            // 用 toDataURL 而不是 toBlob：toBlob 是异步回调，而 shot 模式下
+            // html 里也要内联这张图（html 里只有图、没有文字，钉钉才没得选）。
+            // 一次同步拿到 data URL，Blob 由它再转，两处用同一份字节。
+            resolve(cv.toDataURL('image/png'))
+          } catch (e) { resolve(null) }
+        }
+      })
+    }
+
+    /** data:image/png;base64,xxx → Blob。composeShot 的产物要同时当 html 内联图和 image/png 那一格。 */
+    function dataUrlToBlob(dataUrl) {
+      try {
+        var parts = String(dataUrl).split(',')
+        var mime = (parts[0].match(/data:([^;]+)/) || [])[1] || 'image/png'
+        var bin = atob(parts[1] || '')
+        var arr = new Uint8Array(bin.length)
+        for (var i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i)
+        return new Blob([arr], { type: mime })
+      } catch (e) { return null }
     }
 
     /** 这个浏览器认不认 `image/png` 这一格（认才放，免得整次 write 被拒） */
@@ -2671,25 +2888,24 @@ window.__ModuleLoader__.load({
       /**
        * 把 HTML + 纯文字写进剪贴板。
        *
-       * `withPng` 是这整件事的开关，也是踩了两轮才想明白的地方：
+       * `withPng` 是这整件事的开关，也是踩了几轮才想明白的地方：
        *
-       * - **剪贴板里同时有 `image/png` 和文字时，各家客户端会自己挑一个**。
-       *   钉钉弹「粘贴为图片 / 粘贴为文字」让你选（用户原话：「为什么要选择」），
-       *   微信更狠，直接只贴图片、文字全丢。两边都不是我们要的。
-       * - 所以**只有内容本身是纯图（没有正文）时**才放 `image/png`，
-       *   有文字就只给 `text/html` + `text/plain` —— 一次粘贴，文字和图一起走。
-       *   代价写清楚：钉钉不吃 html 里的 data: 图，混合内容在钉钉里会只贴出文字，
-       *   图变成 alt。这是「一次贴全」和「钉钉里也有图」之间必须做的取舍，
-       *   选了前者 —— 因为选择框每次都要点，而图还能用菜单里「只复制图片」单独拿。
+       * - **剪贴板里同时有 `image/png` 和文字时，各家客户端会自己挑一个。**
+       *   钉钉弹「选择粘贴的形式 / 保留文字 / 转为图片」；微信更狠，直接只贴图片、
+       *   文字全丢。两边都不是「一次贴全」。
+       * - 但反过来说，**不给 png 时钉钉也拿不到图** —— 它会剥掉 html 里的 data: 图，
+       *   只留文字。所以没有一种塞法能让所有客户端都「图文一起贴」，
+       *   这是客户端规矩打架，不是实现问题。选择权交给用户：设置里的 clipMode。
        *
        * 别放 `text/rtf`：Chromium 直接拒（`Type text/rtf not supported on write`），
        * 而且**整次 write 会一起被拒**，连 html 都写不进去。
        */
       function writeRich(html, plain, withPng, pngBlob, onOk, onFail) {
-        var map = {
-          'text/html': new Blob([html], { type: 'text/html' }),
-          'text/plain': new Blob([plain], { type: 'text/plain' }),
-        }
+        var map = {}
+        // 空的那格就别放进去：shot 模式刻意不给文字（给了就又成「二选一」了），
+        // Chromium 对空 Blob 的容忍度各版本不一，塞个空串进去纯属自找麻烦。
+        if (html) map['text/html'] = new Blob([html], { type: 'text/html' })
+        if (plain) map['text/plain'] = new Blob([plain], { type: 'text/plain' })
         if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
         var job
         try {
@@ -2709,6 +2925,14 @@ window.__ModuleLoader__.load({
        * `![粘贴的图](asset:xxxx.png)`，用户要的是图本身。
        * ClipboardItem 在部分环境不存在（非安全上下文 / 老内核）或被策略拒绝，
        * 那就退回到「只复制文字、图片写成占位」—— 宁可少图，也不能弹个失败。
+       *
+       * 「有文字时放不放 image/png」交给设置里的 clipMode，因为这是几家客户端的
+       * 规矩打架，不是我们能替用户决定的：
+       *   rich（默认）只给 html → 微信/Word/飞书图文一起贴；钉钉只出文字。
+       *   both 再塞一张长图 → 钉钉弹「保留文字 / 转为图片」，选后者能拿到完整图文；
+       *                      微信只贴那张长图（也是完整的）。
+       *   shot 只给长图 + 一段纯文字 → 没有选择框，任何客户端都是「一次贴全」，
+       *                      代价是文字不可编辑。
        */
       function copyRich(item, okMsg) {
         var text = String(item.target || '')
@@ -2725,8 +2949,11 @@ window.__ModuleLoader__.load({
         }
 
         var plain = plainTextOf(text)
-        // 有正文就不放 image/png（理由见 writeRich 的注释）。纯图才放。
-        var withPng = !plain
+        // 纯图条目（正文去掉图就是空的）无论如何都要给 png —— 那种情况下
+        // 没有「选文字还是选图」这回事，谁也不该拦着它。
+        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
+        if (mode !== 'both' && mode !== 'shot') mode = 'rich'
+        if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
           pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
@@ -2736,17 +2963,50 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-            if (!withPng) {
+
+            if (mode === 'rich') {
               writeRich(html, plain, false, null,
                 function () { flash(okMsg) },
                 function () { fallback() })
               return null
             }
-            // 纯图：同时给 html 和真字节，谁认哪个都能贴出来
-            return firstImageBlob(names, map).then(function (pngBlob) {
-              writeRich(html, plain, true, pngBlob,
-                function () { flash(okMsg) },
-                function () { fallback() })
+
+            // both / shot：要一份真图片字节。优先用「整段文+所有图」合成的长图，
+            // 合成失败（没有 canvas）再退回第一张原图，好歹让图能出去。
+            return composeShot(plain, names, map).then(function (shotUrl) {
+              var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
+
+              if (mode === 'shot') {
+                // 只给那一格 image/png：没有文字格可以让客户端「挑」，
+                // 所以不会弹选择框，钉钉 / 微信 / 任何收图的地方都是同一张图。
+                // 合成不出来（没有 canvas）就退回第一张原图 —— 至少不是纯文字。
+                if (!shotBlob) {
+                  return firstImageBlob(names, map).then(function (pngBlob) {
+                    if (!pngBlob) { fallback('这张图发不出去，已复制文字'); return null }
+                    writeRich('', '', true, pngBlob,
+                      function () { flash(okMsg) },
+                      function () { fallback() })
+                  })
+                }
+                writeRich('', '', true, shotBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+                return null
+              }
+
+              // both：html 里照旧内联原图（谁认 html 谁就能拿到可编辑的图文），
+              // 再补一格整段长图 —— 钉钉这时会弹选择框，选「转为图片」是完整内容。
+              if (shotBlob) {
+                writeRich(html, plain, true, shotBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+                return null
+              }
+              return firstImageBlob(names, map).then(function (pngBlob) {
+                writeRich(html, plain, !!pngBlob, pngBlob,
+                  function () { flash(okMsg) },
+                  function () { fallback() })
+              })
             })
           })
           .then(null, function () { fallback() })
@@ -2980,6 +3240,10 @@ window.__ModuleLoader__.load({
       var viewerSt = useState(null)
       var viewer = viewerSt[0]
       var setViewer = viewerSt[1]
+      // 设置对话框。同样必须在早退之前（它自己也有 useState）。
+      var settingsOpenSt = useState(false)
+      var settingsOpen = settingsOpenSt[0]
+      var setSettingsOpen = settingsOpenSt[1]
 
       // ---- 退出时是什么状态，再进来就是什么状态 ----
       // 面板是 DSH 主界面的一个槽位：切去别的页面再回来 = 组件原地重建，
@@ -3290,6 +3554,20 @@ window.__ModuleLoader__.load({
         req('settings', { method: 'POST', body: { sort: v } })
           .then(function (j) { applyState(j); flash(v === 'recent' ? '已按最近打开排' : '已按手动顺序排') })
           .catch(function () {})
+      }
+
+      // 复制模式：三档没有一档完美（各家客户端规矩打架），所以落进存档、
+      // 由用户按自己当天主要在哪儿粘贴来选。
+      function setClipMode(v, done) {
+        req('settings', { method: 'POST', body: { clipMode: v } })
+          .then(function (j) {
+            applyState(j)
+            flash(v === 'rich' ? '复制：文字 + 富文本'
+              : v === 'both' ? '复制：文字 + 整段长图'
+                : '复制：只给整段长图')
+          })
+          .catch(function (e) { flash('没能保存：' + e.message) })
+          .then(function () { if (done) done() })
       }
 
       // ---- 拖拽排序 ----
@@ -4046,6 +4324,15 @@ window.__ModuleLoader__.load({
               onReplace: replaceAll,
             }),
             h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
+            // 设置入口。齿轮放在「多选」之前、视图/排序/备份之后：
+            // 它是最低频的那个，但也不能收进「备份」下拉 —— 那里全是
+            // 「我的数据在谁手上」的动作，混一个剪贴板设置进去语义就散了。
+            h('button', {
+              className: 'rnv-btn',
+              title: '设置（复制到钉钉 / 微信时放什么）',
+              'aria-label': '设置',
+              onClick: function () { setSettingsOpen(true) },
+            }, '⚙'),
             // 多选入口。放在最后（挨着「＋ 添加」）而不是最前：它是低频动作，
             // 天天用的搜索框和视图切换应该先看到。
             h('button', {
@@ -4285,6 +4572,13 @@ window.__ModuleLoader__.load({
               onCancel: function () { setViewer(null) },
               onCopy: function (it) { copyRich(it, '已复制全文') },
               onEdit: function (it) { setViewer(null); setEditor({ item: it, nodeId: it.nodeId }) },
+            })
+          : null,
+        settingsOpen
+          ? h(SettingsDialog, {
+              state: s,
+              onCancel: function () { setSettingsOpen(false) },
+              onSave: setClipMode,
             })
           : null,
       )

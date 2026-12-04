@@ -748,9 +748,13 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode']) {
             if (body[k] === undefined) continue
-            if (k === 'collapsed') {
+            if (k === 'clipMode') {
+              // 和 sort 一个道理：枚举就地夹住。这个值决定每条复制时剪贴板里放什么，
+              // 写进去一个 'BOTH' 或者 1，客户端就会在每次复制时走到「认不出」那一支。
+              settings.clipMode = ['both', 'shot'].includes(body.clipMode) ? body.clipMode : 'rich'
+            } else if (k === 'collapsed') {
               // 折叠状态是 id → true 的映射。不在这里校验 id 是否存在：
               // normalizeState 读盘时会过滤掉已删分组的残留（只保留真实存在的），
               // 写的时候放开一点，前端就不必每次先查一遍。

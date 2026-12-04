@@ -118,6 +118,78 @@ class FakeFileReader {
 const fileReads = []
 
 /**
+ * canvas 替身。
+ *
+ * clipMode=both/shot 这两档靠 `composeShot` 把「正文 + 所有图」画成一张长图。
+ * 少了这个替身，`createElement('canvas')` 没有 getContext，composeShot 只能
+ * resolve(null) 走退路 —— 那条退路会被测到，但**正路（真的画出一张图）永远没验过**，
+ * 于是「shot 档不给 html/plain」这种断言在测试里根本跑不到，变异也抓不住。
+ *
+ * 这里不真画像素（node 没有 canvas），只保证：
+ *   - getContext 返回的对象有 composeShot 用到的全部成员；
+ *   - toDataURL 返回一段**合法的、能 atob 回真字节**的 PNG data URL，
+ *     长度随画布高度变（所以「图里是否含正文」还能从字节数上验）。
+ * 真正的「画出来是不是白板」由 scripts/shot-check.mjs 在真 Edge 里验。
+ */
+export const PNG_1X1 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+function makeFakeCanvas() {
+  const canvas = {
+    tagName: 'CANVAS',
+    style: {},
+    children: [],
+    width: 300,
+    height: 150,
+  }
+  const ctx = {
+    font: '10px sans-serif',
+    fillStyle: '#000',
+    textBaseline: 'alphabetic',
+    // 按真实字宽折行靠它：中文算 1 个字宽、ASCII 算半个，跟真浏览器量级接近。
+    measureText(s) {
+      let w = 0
+      for (const ch of String(s)) w += ch.charCodeAt(0) > 0x2e80 ? 15 : 7.5
+      return { width: w }
+    },
+    fillRect() {},
+    fillText() {},
+    drawImage() {},
+  }
+  canvas.getContext = () => ctx
+  canvas.toDataURL = () => {
+    // 高度越大 base64 越长 —— 用作「长图里含正文」的代理指标。
+    // 必须是真的合法 base64（Buffer 生成）：随手拼 'A' 会让 atob 抛
+    // InvalidCharacterError，dataUrlToBlob 返回 null，整条 shot 分支就
+    // 悄悄退化成「只给第一张原图」—— 测试照样绿，正路却没被验过。
+    const filler = Buffer.from('fake-png-' + canvas.height + '-' + '#'.repeat(canvas.height)).toString('base64')
+    return 'data:image/png;base64,' + filler
+  }
+  return canvas
+}
+
+/**
+ * 图片替身：`new Image()` 之后读 `.onload` —— composeShot 靠它判断图齐了没。
+ * 下一轮微任务触发 onload，和真浏览器一样是异步的。
+ */
+class FakeImage {
+  constructor() {
+    this.width = 200
+    this.height = 120
+    this.onload = null
+    this.onerror = null
+    this._src = ''
+  }
+
+  get src() { return this._src }
+
+  set src(v) {
+    this._src = v
+    setImmediate(() => { if (this.onload) this.onload() })
+  }
+}
+
+/**
  * 加载 bundle 并 apply。
  * @param {object} opt
  * @param {Function} opt.fetch  假 fetch
@@ -146,7 +218,10 @@ export function loadClient(opt = {}) {
     // 备份/恢复用到 createElement('a')（导出下载）和 createElement('input')（选文件）。
     // 前者要能点、后者要记下 onchange 让测试自己喂 files —— 所以不能是空壳。
     createElement: (tag) => {
-      const el = { tagName: String(tag || '').toUpperCase(), style: {}, children: [] }
+      const name = String(tag || '').toLowerCase()
+      // canvas 要能真「画」：composeShot（clipMode=both/shot）靠它合成整段长图。
+      if (name === 'canvas') return makeFakeCanvas()
+      const el = { tagName: name.toUpperCase(), style: {}, children: [] }
       el.click = () => { el.__clicked = (el.__clicked || 0) + 1 }
       el.appendChild = (c) => { el.children.push(c); return c }
       el.removeChild = (c) => { el.children = el.children.filter((x) => x !== c); return c }
@@ -220,6 +295,7 @@ export function loadClient(opt = {}) {
     matchMedia: () => ({ matches: false, addListener() {}, removeListener() {} }),
     URL: FakeURL,
     FileReader: FakeFileReader,
+    Image: FakeImage,
   })
 
   // window 内部的 fetch/document 也指过去，避免 bundle 用 window.fetch 时又断了
