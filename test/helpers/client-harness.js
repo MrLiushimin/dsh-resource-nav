@@ -325,7 +325,39 @@ export function loadClient(opt = {}) {
     throw new Error('factory 返回的对象没有 apply')
   }
 
+  /**
+   * 宿主的 locale 服务（真 DSH 里由 @deepseek-ai/dsh-client-locale 提供）。
+   *
+   * 面板的「跟随 DSH」那一档就是读它 —— 少了这个替身，那条路只会退化到
+   * navigator 兜底，于是「DSH 切成英文、面板跟着变英文」这件事根本没法测。
+   *
+   * opt.locale 可以摆 active，或者传 onSubscribe 让测试自己模拟宿主切语言。
+   */
+  const langListeners = new Set()
+  const localeState = {
+    active: (opt.locale && opt.locale.active) || 'zh',
+    locales: (opt.locale && opt.locale.locales) || [{ id: 'zh' }, { id: 'en' }],
+    revision: 1,
+  }
+  const fakeLocale = {
+    getSnapshot: () => ({ ...localeState }),
+    subscribe(fn) {
+      langListeners.add(fn)
+      return () => langListeners.delete(fn)
+    },
+    /** 测试用：模拟宿主换语言（真宿主会 notify 所有订阅者） */
+    __switch(lang) {
+      localeState.active = lang
+      localeState.revision += 1
+      for (const fn of Array.from(langListeners)) fn({ ...localeState })
+    },
+    register() { return () => {} },
+    bind: () => (s) => s,
+    resolveText: (s) => s,
+  }
+
   const fakeCtx = {
+    locale: fakeLocale,
     slots: {
       inject(name, fn) {
         captured.injections.push(name)
@@ -350,7 +382,7 @@ export function loadClient(opt = {}) {
 
   factoryResult.apply(fakeCtx)
 
-  return { captured, factoryResult, fakeWindow, fakeDocument, source, restore }
+  return { captured, factoryResult, fakeWindow, fakeDocument, source, restore, locale: fakeLocale }
 }
 
 /** 从注册表里取 main 组件 */

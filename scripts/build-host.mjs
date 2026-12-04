@@ -40,6 +40,11 @@ const OUT = path.join(root, 'dist', 'host.js')
 // 内联顺序 = 依赖顺序。被依赖的必须在前。
 const ORDER = [
   'core/tree.js',
+  // 字典必须排在 i18n 之前（i18n 从这里取英文表），并且它自己零依赖
+  'core/dict.js',
+  'core/i18n.js',
+  // 默认分组的名字是 { zh, en } 两份，和语言设置相关的都在这里
+  'core/presets.js',
   'core/query.js',
   'core/store.js',
   'core/openplan.js',

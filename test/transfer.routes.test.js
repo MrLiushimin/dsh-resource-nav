@@ -19,9 +19,20 @@ function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
 }
 
+const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+
 async function fresh(opts = {}) {
   const home = tmpHome()
   const p = await mountPlugin({ dshHome: home, ...opts })
+  // 这个文件里所有用例都在数「我导出去/导进来几个分组」，那七个默认分组
+  // 只会让数字对不上（3 变成 10），验的东西一点没变。所以这里默认清掉，
+  // 想验默认分组本身去 host.routes.test.js —— 那边才有「新库长什么样」。
+  //
+  // 不用 opts.empty 让调用方自己写：25 个用例都固定同一套新库，写 25 遍
+  // 只是噪音；调用方真要留着（目前没有）传 keepPresets:true。
+  if (!opts.keepPresets) {
+    for (const id of PRESET_IDS) await p.call('node', { method: 'POST', body: { id, delete: true } })
+  }
   return { ...p, home, stateFile: path.join(home, 'resource-nav', 'state.json') }
 }
 

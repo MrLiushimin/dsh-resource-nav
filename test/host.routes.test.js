@@ -20,11 +20,113 @@ function tmpHome() {
   return d
 }
 
+/** 新库里自带的那七个默认分组（见 src/core/presets.js） */
+const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+
 async function fresh(opts = {}) {
   const home = tmpHome()
   const p = await mountPlugin({ dshHome: home, ...opts })
+  // 要不要清空那七个默认分组，取决于这条用例在验什么：
+  //
+  //   · 验「我自己建的分组/条目的形状」—— 必须 empty:true。不清的话
+  //     底下永远多着七个，`nodes.length === 1` 这种断言会莫名其妙红，
+  //     而红的原因和它想验的东西一点关系都没有。
+  //   · 验「新库长什么样」「删掉会不会自己长回来」—— 不能 empty，
+  //     那七个正是被测对象。
+  if (opts.empty) {
+    for (const id of PRESET_IDS) await p.call('node', { method: 'POST', body: { id, delete: true } })
+  }
   return { ...p, home, stateFile: path.join(home, 'resource-nav', 'state.json') }
 }
+
+/* ##preset-restore-tests */
+
+test('item 删除是幂等的：删一个早就没了的 id 不该报错', async () => {
+  const { call } = await fresh()
+  const r = await call('item', { method: 'POST', body: { delete: 'it_long_gone' } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.error, undefined)
+})
+
+test('preset/restore：删光了能补回来，补的是缺的几个，不是整片重来', async () => {
+  const { call } = await fresh()
+  // 先删三个、再改一个的图标 —— 还原之后：删的回来、改的不许被覆盖。
+  for (const k of ['project', 'tool', 'bookmark']) {
+    const r = await call('node', { method: 'POST', body: { id: 'nd_preset_' + k, delete: true } })
+    assert.equal(r.status, 200)
+  }
+  const ok = await call('node', { method: 'POST', body: { id: 'nd_preset_folder', name: '目录·我改的', icon: '📚' } })
+  assert.equal(ok.status, 200)
+
+  const r = await call('preset/restore', { method: 'POST', body: {} })
+  assert.equal(r.status, 200, JSON.stringify(r.json))
+  assert.deepEqual(r.json.added.map((x) => x.id).sort(), ['nd_preset_bookmark', 'nd_preset_project', 'nd_preset_tool'])
+  assert.equal(r.json.skipped, 4, '四个都还在：folder(改过名的) + text + site + spare')
+
+  const folder = r.json.nodes.find((n) => n.id === 'nd_preset_folder')
+  assert.equal(folder.name, '目录·我改的', '已有分组的一个字段都不能动 —— 名字被还原冲掉，这按钮就没人敢点了')
+  assert.equal(folder.icon, '📚')
+
+  // 再来一次：一个都不补，但也不报错
+  const again = await call('preset/restore', { method: 'POST', body: {} })
+  assert.equal(again.status, 200)
+  assert.deepEqual(again.json.added, [], '连点两次不该长出第二批')
+  assert.equal(again.json.skipped, 7)
+})
+
+test('preset/restore：我自己就有个叫「项目」的分组，就不再给我补一个同名的', async () => {
+  const { call } = await fresh()
+  await call('node', { method: 'POST', body: { id: 'nd_preset_project', delete: true } })
+  const mine = await call('node', { method: 'POST', body: { name: '项目', icon: '🗂' } })
+  assert.equal(mine.status, 200)
+
+  const r = await call('preset/restore', { method: 'POST', body: {} })
+  assert.equal(r.status, 200)
+  assert.equal(
+    r.json.nodes.filter((n) => n.name === '项目').length,
+    1,
+    '按名字判重：两个都叫「项目」会让人不知道该点哪个',
+  )
+  assert.ok(!r.json.added.some((x) => x.id === 'nd_preset_project'))
+})
+
+test('语言：带 ?lang=en，报错就是英文；不带就是中文', async () => {
+  const { call } = await fresh()
+  // 404 是业务结果（这条 id 真不存在），不是错误 —— 这里验的是 error 那句话。
+  const zh = await call('item', { method: 'POST', body: { id: 'it_not_a_thing' } })
+  assert.equal(zh.status, 404, JSON.stringify(zh.json))
+  assert.match(String(zh.json.error || ''), /条目不存在/, '缺省必须是中文：老用户的界面一直是中文')
+
+  const en = await call('item?lang=en', { method: 'POST', body: { id: 'it_not_a_thing' } })
+  assert.match(String(en.json.error || ''), /Item not found/)
+
+  // 认不出的一律回中文，不要出现 「It...」
+  const bad = await call('item?lang=fr', { method: 'POST', body: { id: 'it_not_a_thing' } })
+  assert.match(String(bad.json.error || ''), /条目不存在/)
+})
+
+test('语言：accept-language 也能翻（手工 curl 会用到）', async () => {
+  const { call } = await fresh()
+  const r = await call('item', { method: 'POST', headers: { 'accept-language': 'en-US,en;q=0.9' }, body: { id: 'it_nope' } })
+  assert.match(String(r.json.error || ''), /Item not found/, 'curl 不带 ?lang= 时靠这个头')
+})
+
+test('语言：把设置存成英文之后，不带语言的请求也跟着英文', async () => {
+  const { call } = await fresh()
+  const saved = await call('settings', { method: 'POST', body: { lang: 'en' } })
+  assert.equal(saved.json.settings.lang, 'en')
+
+  const r = await call('item', { method: 'POST', body: { id: 'it_nope' } })
+  assert.match(String(r.json.error || ''), /Item not found/, '用户选了英文，报错不该还是中文')
+})
+
+test('语言：存档里是 auto（默认），没有 ?lang= 时仍然是中文', async () => {
+  const { call } = await fresh()
+  const st = await call('state')
+  assert.equal(st.json.settings.lang, 'auto')
+  const r = await call('item', { method: 'POST', body: { id: 'it_nope' } })
+  assert.match(String(r.json.error || ''), /条目不存在/, 'auto 不能归成 en —— toLang 会把非中文都算英文')
+})
 
 test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）', async () => {
   const { call } = await fresh()
@@ -32,11 +134,30 @@ test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）'
   assert.equal(r.status, 200)
   assert.equal(r.json.schemaVersion, 1)
   assert.deepEqual(r.json.items, [])
-  assert.deepEqual(r.json.nodes, [])
-  assert.deepEqual(r.json.stats, { nodes: 0, items: 0, tags: 0, byType: {} })
+  assert.equal(r.json.nodes.length, 7, '新库自带七个默认分组')
+  assert.equal(r.json.stats.nodes, 7)
+  assert.equal(r.json.stats.items, 0)
+  assert.equal(r.json.flatNodes.length, 7)
+  assert.deepEqual(r.json.stats.byType, {})
   assert.deepEqual(r.json.tags, [])
-  assert.deepEqual(r.json.flatNodes, [])
   assert.ok(['win32', 'darwin', 'linux'].includes(r.json.platform))
+})
+
+test('新库的默认分组：能改名、能删、删光了也不会自己长回来', async () => {
+  const { call } = await fresh()
+  const first = (await call('state')).json.nodes
+  assert.equal(first.length, 7)
+
+  // 手动删掉一个（不带 cascade 也不会报错：它底下本来就没有东西）
+  const del = await call('node', { method: 'POST', body: { id: 'nd_preset_text', delete: true } })
+  assert.equal(del.status, 200)
+  assert.equal(del.json.nodes.length, 6)
+  assert.ok(!del.json.nodes.some((n) => n.id === 'nd_preset_text'))
+
+  // 关键：读回来还是 6 个。normalizeState 里不能有「缺了就补」的逻辑 ——
+  // 那样这个分组永远删不掉，用户会以为按钮坏了。
+  const again = await call('state')
+  assert.equal(again.json.nodes.length, 6)
 })
 
 test('路径空串与 state 等价（集合代理可能不带尾段）', async () => {
@@ -61,7 +182,7 @@ test('鉴权：connection 不存在（缺服务）时给 403 而不是放行', a
 })
 
 test('新建分组 → 新建条目 → 存档落盘', async () => {
-  const { call, stateFile } = await fresh()
+  const { call, stateFile } = await fresh({ empty: true })
   const g = await call('node', { method: 'POST', body: { name: '项目' } })
   assert.equal(g.status, 200)
   const nodeId = g.json.createdId
@@ -83,7 +204,7 @@ test('新建分组 → 新建条目 → 存档落盘', async () => {
 })
 
 test('嵌套分组：三级 + flatNodes 深度正确', async () => {
-  const { call } = await fresh()
+  const { call } = await fresh({ empty: true })
   let parentId = null
   const expectedDepth = [0, 1, 2]
   for (const [i, name] of ['一', '二', '三'].entries()) {
@@ -111,7 +232,7 @@ test('移动分组：非法移动被拒（不会把树弄成环）', async () =>
 })
 
 test('删分组：有内容时先要 cascade，确认后才连子分组一起删', async () => {
-  const { call } = await fresh()
+  const { call } = await fresh({ empty: true })
   const g = (await call('node', { method: 'POST', body: { name: '要删的' } })).json.createdId
   const child = (await call('node', { method: 'POST', body: { name: '子', parentId: g } })).json.createdId
   await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', nodeId: child } })
@@ -128,7 +249,7 @@ test('删分组：有内容时先要 cascade，确认后才连子分组一起删
 })
 
 test('删空分组不需要 cascade', async () => {
-  const { call } = await fresh()
+  const { call } = await fresh({ empty: true })
   const g = (await call('node', { method: 'POST', body: { name: '空' } })).json.createdId
   const r = await call('node', { method: 'POST', body: { id: g, delete: true } })
   assert.equal(r.status, 200)
@@ -572,7 +693,7 @@ test('跨组移动条目：插入位置按纯 order 算，不被置顶带偏', a
 })
 
 test('分组拖拽排序：只提交一部分 id 时，整层也要收敛（不留空档）', async () => {
-  const { call } = await fresh()
+  const { call } = await fresh({ empty: true })
   const n1 = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
   const n2 = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
   const n3 = (await call('node', { method: 'POST', body: { name: '丙' } })).json.createdId
@@ -606,7 +727,7 @@ test('分组拖拽排序：同层重排，跨层 id 被拒', async () => {  cons
 test('跨层移动分组：给 index 就插到那一位，不是掉到末尾', async () => {
   // 用户的原始抱怨：「一个一级目录，拖到二级之后，就拖不回一级目录了」。
   // 根因是移动只带 parentId，落点只能是新层末尾；想回到原来的位置就得能指定下标。
-  const { call } = await fresh()
+  const { call } = await fresh({ empty: true })
   const a = (await call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
   const b = (await call('node', { method: 'POST', body: { name: '乙' } })).json.createdId
   const c = (await call('node', { method: 'POST', body: { name: '丙' } })).json.createdId

@@ -206,6 +206,861 @@ function flattenTree(nodes, { parentId = ROOT, depth = 0, out = [] } = {}) {
   return out
 }
 
+// ─── src/core/dict.js ────────────────────────────────────────────
+/**
+ * 英文字典。**键是中文原文**（理由见 i18n.js 文件头）。
+ *
+ * 这份文件是纯数据，被两个地方消费：
+ *   · host 侧：build-host.mjs 内联进 dist/host.js；
+ *   · 客户端：build-client.mjs 把同一份 JSON 注入 dist/client.js 顶部
+ *     （客户端 bundle 没有模块系统，不能 import，只能注入）。
+ * 所以**只放中英对照，不写任何逻辑**。
+ *
+ * 写译文的几条纪律：
+ *   · 界面里是动词的地方（"删除" 按钮），译文也用动词（Delete），不用名词。
+ *   · 带 `{0}` 的按位置对齐，不要改占位符的个数和顺序。
+ *   · 中文里的「」引号在英文里用直引号或留空 —— 英文里没有这对括号。
+ *   · 前后带空格的碎片（如 " 条资源"）**必须原样保留首尾空格**：
+ *     调用点靠 `'共 ' + n + t(' 条资源')` 这样拼，去掉空格会粘在一起。
+ */
+
+const DICT_EN = {
+  /* ---------------- host · 通用 ---------------- */
+  未授权: 'Not authorized',
+  内部错误: 'Internal error',
+  请求体过大: 'Request body too large',
+  '请求体不是合法 JSON': 'Request body is not valid JSON',
+
+  /* ---------------- host · 条目 / 分组 ---------------- */
+  条目不存在: 'Item not found',
+  '分组不存在：': 'Group not found: ',
+  没有这个分组: 'No such group',
+  '没有这个分组：': 'No such group: ',
+  '没有这个条目：': 'No such item: ',
+  '没有这个接口：': 'No such endpoint: ',
+  '目标分组不存在：': 'Target group not found: ',
+  '分组名不能为空': 'Group name cannot be empty',
+  '目标不能为空（文本类型除外）': 'Target cannot be empty (except for text)',
+  '这一条没有填目标（网址 / 路径）': 'This item has no target (URL / path)',
+  '条目「{0}」所属分组不存在，已挂到根': 'Item "{0}" belongs to a missing group; moved to root',
+  '条目「{0}」指定的打开方式不存在，已改为系统默认': 'Item "{0}" pointed to a missing opener; reset to system default',
+  '条目 id 重复：{0}，改成 {1}': 'Duplicate item id: {0}, renamed to {1}',
+  '第 {0} 个条目没有目标且不是文本，已丢弃': 'Item #{0} has no target and is not text; discarded',
+  '第 {0} 个分组不是对象，已丢弃': 'Group #{0} is not an object; discarded',
+  '第 {0} 个分组缺 id，已丢弃': 'Group #{0} has no id; discarded',
+  '分组 id 重复：{0}，改成 {1}': 'Duplicate group id: {0}, renamed to {1}',
+  '分组「{0}」的父分组 {1} 不存在，已挂到根': 'Group "{0}" had a missing parent ({1}); moved to root',
+  '分组「{0}」的父分组是自己，已挂到根': 'Group "{0}" was its own parent; moved to root',
+  '分组「{0}」的父分组链成环，已挂到根': 'Group "{0}" had a cyclic parent chain; moved to root',
+  未命名分组: 'Untitled group',
+  未命名: 'Untitled',
+  未命名文件夹: 'Untitled folder',
+
+  /* ---------------- host · 移动 / 排序 ---------------- */
+  '这些分组不在目标层：': 'These groups are not in that level: ',
+  '这些条目不在目标分组里：': 'These items are not in the target group: ',
+  '不能把分组移到自己下面': 'Cannot move a group inside itself',
+  '不能把分组移到自己的子分组下面': 'Cannot move a group under its own descendant',
+  'ids 不能为空': 'ids cannot be empty',
+  'cmd 不能为空': 'cmd cannot be empty',
+  'icon 不能为空': 'icon cannot be empty',
+  'kind 只能是 opener 或 icon': 'kind must be opener or icon',
+  '路径里有不可用的字符': 'The path contains unusable characters',
+  '命令里有不可执行的字符': 'The command contains characters that cannot be run',
+  '这个分组里还有内容': 'This group still has content',
+  '网址没有「所在文件夹」': 'URLs have no "containing folder"',
+  '命令没有「所在文件夹」': 'Commands have no "containing folder"',
+  '文本片段没有「所在文件夹」': 'Snippets have no "containing folder"',
+  '这个应用没有可显示的文件夹': 'This app has no folder to show',
+  '不是可打开的网址（只支持 http / https / file）': 'Not an openable URL (only http / https / file)',
+  '没有勾选任何条目': 'No items selected',
+
+  /* ---------------- host · 选择器 / 打开 ---------------- */
+  '已经有一个选择窗口开着了，先在那边选完': 'A picker window is already open — finish that one first',
+  '文本类型的条目不需要打开，点一下就是复制': 'Text items do not open; clicking one copies it',
+  '「{0}」已经在库里了': '"{0}" is already in the library',
+  '找不到程序 {0}': 'Cannot find program {0}',
+  '选择一个程序': 'Choose a program',
+  '选择一个文件': 'Choose a file',
+  '选择一个文件夹': 'Choose a folder',
+  '对话框退出码 ': 'Dialog exit code ',
+  启动对话框失败: 'Failed to start the dialog',
+  '对话框被中断了（': 'The dialog was interrupted (',
+  对话框没返回路径: 'The dialog returned no path',
+  '对话框等太久了，已取消。要重试就再点一次。': 'The dialog timed out and was cancelled. Click again to retry.',
+  '）还没接系统对话框，先手动把路径填进来': ') has no system dialog wired up here — type the path in by hand',
+  '这个平台（': 'This platform (',
+  打开失败: 'Failed to open',
+  无法打开: 'Cannot open',
+  直接运行: 'Runs directly',
+  系统关联程序: 'System default program',
+  系统默认浏览器: 'Default browser',
+  程序: 'Program',
+  资源管理器: 'File Explorer',
+  命令提示符: 'Command Prompt',
+  记事本: 'Notepad',
+  画图: 'Paint',
+  截图工具: 'Snipping Tool',
+  印象笔记: 'Evernote',
+  印象笔记剪藏: 'Evernote Web Clipper',
+  网易云音乐: 'NetEase Cloud Music',
+  微信: 'WeChat',
+  钉钉: 'DingTalk',
+  'QQ 浏览器': 'QQ Browser',
+  '360 压缩': '360 Zip',
+  '360 安全浏览器': '360 Safe Browser',
+  '360 极速浏览器': '360 Speed Browser',
+  文件夹: 'Folder',
+  图片: 'Image',
+
+  /* ---------------- host · 图片 ---------------- */
+  '没有这张图：': 'No such image: ',
+  图片是空的: 'The image is empty',
+  '图片太大（{0} KB，上限 {1} KB）': 'Image too large ({0} KB, limit {1} KB)',
+  '不支持的图片格式：{0}': 'Unsupported image format: {0}',
+  '图片数据不是合法的 base64': 'Image data is not valid base64',
+  '不认识的图片数据（要 data:image/...;base64,...）': 'Unrecognized image data (expected data:image/...;base64,...)',
+  '存图片失败：{0}': 'Failed to store image: {0}',
+
+  /* ---------------- host · 存档 / 自保护 ---------------- */
+  '存档不是对象，已重置为空库': 'The save file is not an object; reset to an empty library',
+  '存档版本 {0} 与当前 {1} 不同，已按当前结构读取': 'Save version {0} differs from {1}; read with the current structure',
+  '[resource-nav] 存档已修复：': '[resource-nav] save file repaired: ',
+  '[resource-nav] 审计日志轮转失败：': '[resource-nav] audit log rotation failed: ',
+  '[resource-nav] 审计日志写入失败：': '[resource-nav] audit log write failed: ',
+  '[dsh-resource-nav] 拦住一个本插件逃出来的 ': '[dsh-resource-nav] caught a stray failure escaped from this plugin: ',
+  'installSelfGuard 需要 pluginDir': 'installSelfGuard needs a pluginDir',
+  '（已忽略，DSH 继续运行）：': ' (ignored, DSH keeps running): ',
+  '（已拦截）：': ' (intercepted): ',
+
+  /* ---------------- 客户端 · 带前后空格的碎片 ----------------
+   * 这些是拼接用的片段（`'共 ' + n + ' 条资源'`），**首尾空格必须原样保留**，
+   * 去掉就会粘成「共12条资源」在英文里变成「Total12items」。
+   */
+  ' · 当前显示 ': ' · showing ',
+  ' · 覆盖 ': ' · overwrite ',
+  ' · 改名 ': ' · rename ',
+  ' · 数据文件 ': ' · data file ',
+  ' · 新增 ': ' · added ',
+  ' · 已置顶': ' · pinned',
+  ' 打开': ' open',
+  ' 单独挑资源（': ' pick individual items (',
+  ' 个': ' items',
+  ' 个标签': ' tags',
+  ' 个分组': ' groups',
+  ' 个分组 · ': ' groups · ',
+  ' 个分组 / ': ' groups / ',
+  ' 个分组（直接上级都铺出来了）': ' groups (their parents are expanded too)',
+  ' 个目录': ' folders',
+  ' 个同名会并进现有的）': ' same-named ones will merge into existing)',
+  ' 个已安装应用）': ' installed apps)',
+  ' 个子分组': ' subgroups',
+  ' 个字符': ' characters',
+  ' 看看这 ': ' preview the ',
+  ' 条': ' items',
+  ' 条，点删除会真的删掉': ', deleting them really removes them',
+  ' 条，含子分组共 ': ' here, ',
+  ' 条。哪一份该留取决于它挂在哪个目录下 —— ': '. Which one to keep depends on which folder it lives in — ',
+  ' 条本来就不在了）': ' were already gone)',
+  ' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过':
+    ' were not openable URLs (javascript: / chrome:// etc.) and were skipped',
+  ' 条打不开的已跳过': ' unopenable ones were skipped',
+  ' 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。':
+    ' will be removed from the library. This only deletes the records — the files and pages themselves are untouched.',
+  ' 条会新增什么': ' will be added',
+  ' 条库里已经有了': ' already exist in the library',
+  ' 条库里有没，会直接加进来。': ' are not in the library yet and will be added directly.',
+  ' 条手挑的资源': ' hand-picked items',
+  ' 条书签，': ' bookmarks, ',
+  ' 条书签，但都不是能打开的网址': ' bookmarks, but none of them are openable URLs',
+  ' 条书签、': ' bookmarks, ',
+  ' 条已选）': ' selected)',
+  ' 条重复': ' duplicates',
+  ' 条重名': ' with duplicate names',
+  ' 条资源': ' items',
+  ' 条资源 · ': ' items · ',
+  ' 条资源，每一条都是独一份的。': ' items, each one unique.',
+  ' 条资源？': ' items?',
+  ' 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）':
+    'Merge same-named groups (unchecked creates a second set — you may end up with two groups with the same name)',
+  ' 一起删除。': ' all together.',
+  '　在「': ' in "',
+  ' 张图 · 点图片看大图': ' images · click one to enlarge',
+  ' 组重复，多出来 ': ' duplicate groups, ',
+  '；另有 ': '; plus ',
+  '…还有 ': '…plus ',
+  '（别处）': ' (elsewhere)',
+  '（空）': ' (empty)',
+  '（另有 ': ' (plus ',
+  '（已删除的分组）': ' (deleted group)',
+  '（最外层，不放进任何分组）': ' (top level — not inside any group)',
+  '（最外层）': ' (top level)',
+  '「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」':
+    'In "Recently used" the position comes from the open count — switch back to "⇅ Manual order" to reorder',
+  '」，在「': '", in "',
+  '」打开这类资源？': '" to open this kind of item?',
+  '」会从资源库里移除。': '" will be removed from the library.',
+  '」里': '"',
+  '\n参数：': '\nArguments: ',
+
+  /* ---------------- 客户端 · 短词 ---------------- */
+  网址: 'URL',
+  文件: 'File',
+  文件夹: 'Folder',
+  应用: 'App',
+  文本: 'Text',
+  命令: 'Command',
+  图片: 'Image',
+  分组: 'Group',
+  标签: 'Tags',
+  类型: 'Type',
+  路径: 'Path',
+  备注: 'Note',
+  图标: 'Icon',
+  设置: 'Settings',
+  保存: 'Save',
+  '保存中…': 'Saving…',
+  编辑: 'Edit',
+  '编辑资源': 'Edit item',
+  新增资源: 'New item',
+  '新建分组': 'New group',
+  '新建分组（建在当前选中的分组里面）': 'New group (inside the selected group)',
+  '重命名分组': 'Rename group',
+  '删除分组': 'Delete group',
+  '删除分组「': 'Delete group "',
+  '取消置顶': 'Unpin',
+  置顶: 'Pin',
+  取消: 'Cancel',
+  关闭: 'Close',
+  确定: 'OK',
+  好了: 'Done',
+  删除: 'Delete',
+  '删除中…': 'Deleting…',
+  '删除这条资源？': 'Delete this item?',
+  '删除勾选的 ': 'Delete selected ',
+  '删除这 ': 'Delete ',
+  删: 'Del',
+  '多选：勾几条一起删': 'Multi-select: tick several to delete together',
+  '改': 'Edit',
+  改回系统默认程序: 'Reset to system default',
+  '↺ 改回系统默认程序': '↺ Reset to system default',
+  清除: 'Clear',
+  '清除全部筛选': 'Clear all filters',
+  清掉图标: 'Clear icon',
+  收起: 'Collapse',
+  '收起': 'Collapse',
+  '😀 收起': '😀 Collapse',
+  更多: 'More',
+  跳过: 'Skip',
+  '跳过 ': 'Skip ',
+  覆盖: 'Overwrite',
+  '覆盖 ': 'Overwrite ',
+  '改名新增': 'Rename & add',
+  '改名新增 ': 'Rename & add ',
+  全跳过: 'Skip all',
+  全覆盖: 'Overwrite all',
+  全改名: 'Rename all',
+  '全选当前 ': 'Select all ',
+  全不选: 'Select none',
+  '全部展开': 'Expand all',
+  '全部折叠': 'Collapse all',
+  '全部资源': 'All items',
+  未分组: 'Ungrouped',
+  最外层: 'Top level',
+  '最近用过': 'Recently used',
+  '已保存': 'Saved',
+  '已复制': 'Copied',
+  '已复制 ✓': 'Copied ✓',
+  '已复制命令': 'Command copied',
+  '已复制全文': 'Full text copied',
+  '已复制图片': 'Image copied',
+  '已复制文本': 'Text copied',
+  '已复制整段图，钉钉直接贴就好': 'Whole block copied as one image — paste straight into DingTalk',
+  '已复制整段图（工具不够，只有第一张）': 'Copied as one image (fallback: only the first one)',
+  '已删除': 'Deleted',
+  '已删除 ': 'Deleted ',
+  '已删除分组': 'Group deleted',
+  '已删掉 ': 'Removed ',
+  '已移动': 'Moved',
+  '已移回最外层': 'Moved back to top level',
+  '已移进这个分组': 'Moved into this group',
+  '已在文件夹中显示': 'Shown in folder',
+  '已导出全量备份': 'Full backup exported',
+  '已按手动顺序排': 'Sorted by manual order',
+  '已按最近打开排': 'Sorted by recently used',
+  '已替换成备份里的内容': 'Replaced with the backup contents',
+  '已挑着导出：': 'Exported selection: ',
+  '已打开：': 'Opened: ',
+  '什么都没变': 'Nothing changed',
+  '没有重复。库里 ': 'No duplicates. The library has ',
+  '没有名字像这样的分组': 'No group with a name like that',
+  '没有匹配的资源。试试清掉筛选条件。': 'No matching items. Try clearing the filters.',
+  '还没勾任何一条': 'Nothing ticked yet',
+  '还没有标签 —— 编辑资源时可以给它加，像「开发」「参考」「工作区」':
+    'No tags yet — add them while editing an item, e.g. "dev", "reference", "workspace"',
+  '还没有分组': 'No groups yet',
+  '还没有分组。点上面的 ＋ 建一个，比如「项目」「参考网站」「常用工具」。':
+    'No groups yet. Click ＋ above to create one, e.g. "Projects", "Reading", "Tools".',
+  '库里还没有资源': 'No items in the library yet',
+  '库里已经有一条一样的了': 'The library already has an identical one',
+  '库里已有的': 'Already in library',
+  '库里用过的：': 'Used in this library: ',
+  '查看文本': 'View text',
+  '查找可用程序…': 'Finding available programs…',
+  '查找中…': 'Searching…',
+  '查重复': 'Find duplicates',
+  '🔍 查重复': '🔍 Find duplicates',
+  '查不了重复：': 'Cannot check duplicates: ',
+  '正在查…': 'Checking…',
+  '正在问系统有哪些程序…': 'Asking the system which programs exist…',
+  '读取中…': 'Loading…',
+  '读取资源库…': 'Loading library…',
+  '选图标': 'Choose icon',
+  '选定程序': 'Program',
+  '可选打开程序': 'Optional opener',
+  '从已安装应用里选': 'Pick from installed apps',
+  '用其它程序打开': 'Open with another program',
+  '从书签文件读出 ': 'Read from the bookmarks file: ',
+  '读出 ': 'Read ',
+  '读出': 'Read',
+  '导入到哪个分组（可选）': 'Import into (optional)',
+  '导入这份备份': 'Import this backup',
+  '导入中…': 'Importing…',
+  '导入完成：': 'Import finished: ',
+  '开始导入': 'Start import',
+  '导出选中': 'Export selected',
+  '导出中…': 'Exporting…',
+  '导出失败：': 'Export failed: ',
+  '挑着导出': 'Export selection',
+  '替换全部': 'Replace all',
+  '替换失败：': 'Replace failed: ',
+  '加载失败：': 'Failed to load: ',
+  '删失败：': 'Delete failed: ',
+  '排序失败：': 'Sort failed: ',
+  '移动失败：': 'Move failed: ',
+  '打开失败：': 'Failed to open: ',
+  '打开文件夹失败：': 'Failed to open folder: ',
+  '解析书签失败：': 'Failed to parse bookmarks: ',
+  '读不了这份备份：': 'Cannot read this backup: ',
+  '读不了这个文件': 'Cannot read this file',
+  '没从这个文件里读出书签': 'No bookmarks found in this file',
+  '这个文件不是有效 JSON': 'This file is not valid JSON',
+  '这个文件里有 ': 'This file has ',
+  '这份备份里没有能导入的分组或资源': 'This backup has no groups or items to import',
+  '这份文件里本身就重复了一次': 'This file already contains it twice',
+  '没能保存：': 'Could not save: ',
+  '请求失败 ': 'Request failed ',
+  '没选到': 'Nothing picked',
+  '点一下取消指定': 'Click to clear',
+  '点一下 / 按 Esc 关掉': 'Click or press Esc to close',
+  '点一下关掉': 'Click to close',
+  '点一下看大图': 'Click to enlarge',
+  '点一下加进这条资源的标签': 'Click to add this tag to the item',
+  '点一个就用它（共 ': 'Click one to use it (',
+  '复制全文': 'Copy full text',
+  '复制失败，请手动选中': 'Copy failed — please select manually',
+  '复制图片失败': 'Failed to copy image',
+  '复制图片失败，已复制文字': 'Could not copy the image; text copied instead',
+  '合成不了长图，已复制文字': 'Could not compose the image; text copied instead',
+  '这个环境不支持复制图片': 'This environment cannot copy images',
+  '这个环境不支持复制图片，已复制文字': 'This environment cannot copy images; text copied instead',
+  '这个环境不支持自动复制，请手动选中': 'This environment cannot copy automatically — please select manually',
+  '这个类型没找到可选的程序': 'No programs found for this type',
+  '这个分组是空的。': 'This group is empty.',
+  '资源库还是空的。': 'The library is still empty.',
+  '资源库': 'Library',
+  '资源导航': 'Resource Nav',
+  '这段正文里有 ': 'This text contains ',
+  '这张图读不出来': 'Cannot load this image',
+  '这张图读不了': 'Cannot read this image',
+  '这张图取不回来': 'Cannot fetch this image',
+  '这张图取不回来（HTTP ': 'Cannot fetch this image (HTTP ',
+  '这张图没存进去': 'The image was not stored',
+  '这张图发不出去，已复制文字': 'The image could not be sent; text copied instead',
+  '这条没有图片': 'No image here',
+  '这句图的说明（可留空）': 'Image caption (optional)',
+  '从正文里去掉这张图': 'Remove this image from the text',
+  '粘贴的图': 'Pasted image',
+  '插一个表情': 'Insert an emoji',
+  '插入 ': 'Insert ',
+  '找一个程序': 'Find a program',
+  '拼一个程序': 'Find a program',
+  '挑选程序': 'Pick a program',
+  '目标不能为空': 'Target cannot be empty',
+  '分组名': 'Group name',
+  '分组 ': 'Group ',
+  '先在左边框里打任意字符': 'Type anything in the box on the left',
+  '常用（也可以直接在左边框里打任意字符）': 'Common (or just type anything in the box on the left)',
+  '用到过的': 'Used before',
+  '标签（逗号分隔，也可以点下面已用过的）': 'Tags (comma separated, or click a used one below)',
+  '(没有标题)': '(untitled)',
+  '(没有路径)': '(no path)',
+  '找不到': 'Missing',
+  '去看看那条': 'Go to that one',
+  '建议留这份': 'Keep this one',
+  '还是再存一条': 'Save another one anyway',
+  '找到 ': 'Found ',
+  '找分组…': 'Find group…',
+  '搜索标题 / 路径 / 标签…': 'Search title / path / tags…',
+  '一共 ': 'Total ',
+  '共 ': 'Total ',
+  '勾了 ': 'Ticked ',
+  '将导出 ': 'Will export ',
+  '将用 ': 'Will use ',
+  '用 ': 'Use ',
+  '以后用 ': 'Always use ',
+  '以后都用「': 'Always use "',
+  '以后都用它打开（会先确认）': 'Always open with it (asks first)',
+  '点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——':
+    'Click "＋ Add" in the top right to collect the URLs, project folders, docs and launch scripts you use —',
+  '以后在这个面板里一眼看全、点一下就打开。':
+    'then this panel shows them all at once and opens any of them in one click.',
+  '随便一段要随手复制的话，可以换行、插图、加表情':
+    'A snippet you copy often — line breaks, images and emoji all work',
+  '拖中间 = 放进去 · 拖边缘 = 换位置': 'Drop in the middle = put inside · drop on an edge = reorder',
+  '搜索时层级自动铺开，清掉关键字就恢复原来的折叠':
+    'Matching levels expand automatically; clearing the query restores your collapsing',
+  '没有匹配的资源。试试清掉筛选条件。2': 'No matching items. Try clearing the filters.',
+  '现在按你自己拖的顺序排（点一下换成最近打开的）':
+    'Sorted by the order you dragged them (click to sort by recently used)',
+  '现在按最近打开排（点一下回到手动拖的顺序）':
+    'Sorted by recently used (click to go back to your manual order)',
+  '打开系统文件对话框挑一个文件，类型自动变成「文件」':
+    'Open the system file dialog to pick a file; the type becomes "File"',
+  '打开系统对话框挑一个文件夹，类型自动变成「文件夹」':
+    'Open the system dialog to pick a folder; the type becomes "Folder"',
+  '挑一个程序来「打开」这条明细（不是把明细本身设成应用）':
+    'Pick a program that opens this item (this does not make the item an app)',
+  '挑一个程序/exe 当作这条明细（类型自动变成「应用」）':
+    'Pick a program / exe as this item (the type becomes "App")',
+  '只是删掉这条记录，磁盘上的文件、网页本身都不受影响。':
+    'This only deletes the record — the file or page itself is untouched.',
+  '删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。':
+    'Their items will not move to "Ungrouped" — they disappear with the group.',
+  '勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。':
+    'Tick the groups to include (with their subgroups), or tick individual items.',
+  '两边没法同时满足，只能选一档。选完点一下卡片就能试。':
+    'The two cannot both be satisfied — pick one. Click a card to try it.',
+  '当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。':
+    'Every group and item in the library will be replaced by the file contents. This cannot be undone.',
+  '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n':
+    'This program runs with your permissions and will be used every time you open this item.\n',
+  '\n选错了可以右键「改回系统默认程序」。': '\nPicked the wrong one? Right-click → "Reset to system default".',
+  '点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出':
+    'Click to tick one · Shift-click to select a range · Esc to exit',
+  '宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了':
+    'The host has not picked up this setting yet — fully quit DSH (closing the window is not enough) and reopen it.',
+  '宿主还没认这一档：退出 DSH 再打开': 'The host has not picked up this option yet — quit DSH and reopen',
+  '钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ':
+    'DingTalk strips images out of rich text, and WeChat throws the text away when the clipboard has an image — ',
+  '微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。':
+    'WeChat / Word / Feishu / browser: text and images paste together. DingTalk: text only, images dropped.',
+  '不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。':
+    'No chooser anywhere: DingTalk / WeChat / anything that accepts images gets it all in one paste. Cost: the text becomes an image and cannot be edited or searched.',
+  '钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。':
+    'DingTalk asks "keep text / convert to image"; the latter keeps everything. WeChat pastes only that one image (complete, but an image).',
+  '复制带图的文本时，剪贴板里放什么': 'What goes on the clipboard when copying text with images',
+  '设置（复制到钉钉 / 微信时放什么）': 'Settings (what goes on the clipboard for DingTalk / WeChat)',
+
+  /* ---------------- 客户端 · 图标 / 按钮 ---------------- */
+  '＋ 添加': '＋ Add',
+  '＋ 新建子分组': '＋ New subgroup',
+  '＋ 在这里添加资源': '＋ Add an item here',
+  '⇄ 用备份替换全部': '⇄ Replace everything with a backup',
+  '⇅ 备份': '⇅ Backup',
+  '⇅ 手动顺序': '⇅ Manual order',
+  '▤ 列表': '▤ List',
+  '▦ 看板': '▦ Board',
+  '☑ 多选': '☑ Multi-select',
+  '⚙ 设置': '⚙ Settings',
+  '✎ 编辑': '✎ Edit',
+  '✎ 重命名 / 改图标': '✎ Rename / change icon',
+  '✓ 多选中': '✓ Selecting',
+  '✓ 没有重名': '✓ No duplicate names',
+  '✕ 删除': '✕ Delete',
+  '✕ 删除分组': '✕ Delete group',
+  '⧉ 复制路径': '⧉ Copy path',
+  '⧉ 复制全文': '⧉ Copy full text',
+  '⬆ 导入…（逐条决定冲突）': '⬆ Import… (decide each conflict)',
+  '⬇ 导出成 JSON 文件（全量备份）': '⬇ Export to a JSON file (full backup)',
+  '🎯 挑着导出…（只导一部分）': '🎯 Export a selection… (part of the library)',
+  '👁 查看全文': '👁 View full text',
+  '📁 挑文件夹': '📁 Pick folder',
+  '📂 挑文件': '📂 Pick file',
+  '📂 在文件夹中显示': '📂 Show in folder',
+  '📂 只看这一组': '📂 Only this group',
+  '📋 复制成整段图（钉钉用）': '📋 Copy as one image (DingTalk)',
+  '📷 插图': '📷 Image',
+  '🔍 查重复…（同一个东西进了好几份）': '🔍 Find duplicates… (the same thing added twice)',
+  '🔖 导入浏览器书签…': '🔖 Import browser bookmarks…',
+  '🔧 挑打开程序': '🔧 Choose opener',
+  '🕘 最近打开': '🕘 Recently used',
+  '🖼 只复制图片': '🖼 Copy the image only',
+  '🗑 去掉': '🗑 Remove',
+  '🗑 删除勾选的': '🗑 Delete selected',
+  '🗑 删除勾选的 ': '🗑 Delete selected ',
+  '😀 表情': '😀 Emoji',
+  '🚀 挑应用': '🚀 Pick app',
+  '↗ 打开': '↗ Open',
+  '↗ 用 ': '↗ with ',
+  '⊂ 并进「': '⊂ Merge into "',
+  '文字 + 富文本': 'Text + rich text',
+  '文字 + 整段长图': 'Text + one long image',
+  '只给整段长图': 'One long image only',
+  '复制：文字 + 富文本': 'Copy: text + rich text',
+  '复制：文字 + 整段长图': 'Copy: text + one long image',
+  '复制：只给整段长图': 'Copy: one long image only',
+  '先勾点东西': 'Tick something first',
+  '先勾几条': 'Tick a few first',
+  '看看这 ': 'Preview the ',
+  '会新建 / 合并这些分组': 'Will create / merge these groups',
+  '显示名称（留空就用上面的目标）': 'Display name (leave blank to use the target above)',
+  '图可以直接拖进来、或 Ctrl+V 粘贴': 'Drag an image in, or press Ctrl+V to paste',
+  '选一张本地图片插进来（插在光标处）': 'Insert an image from disk (at the cursor)',
+  '切换视图': 'Switch view',
+  '退出多选（Esc 也能退）': 'Exit multi-select (Esc works too)',
+  '放进哪个分组（也可以在列表里拖）': 'Which group (you can also drag it in the list)',
+  '也可以在列表里拖动卡片换组': 'You can also drag cards in the list to regroup',
+  '放到这里 = 移回最外层': 'Drop here = back to the top level',
+  '本层 ': 'Here: ',
+  '开发, 参考': 'dev, reference',
+  '标签（逗号分隔，也可以点下面已用过的）2': 'Tags (comma separated, or click a used one below)',
+  '网址': 'URL',
+  '文件': 'File',
+  '文件夹': 'Folder',
+  '应用': 'App',
+  '文本': 'Text',
+  '命令': 'Command',
+  '最外层': 'Top level',
+  '跟随 DSH': 'Follow DSH',
+  'DSH 是中文就是中文；它切英文，这个面板也跟着切。': 'If DSH is in Chinese, so is this; switch DSH to English and this follows.',
+  '中文': '中文',
+  '不管 DSH 用哪种语言，这个面板都是中文。': 'This panel stays in Chinese whatever DSH uses.',
+  '面板里的按钮、提示、类型名都用英文；你自己起的分组名不会被翻。': 'Buttons, hints and type names switch to English. Group names you wrote yourself are left alone.',
+  '设置': 'Settings',
+  '语言': 'Language',
+  '默认跟随 DSH。它在宿主设置里是哪种语言，这里就是哪种。': 'Follows DSH by default: whatever language DSH is set to is what you get here.',
+  '钉钉会把富文本里的图剥掉，微信又会因为剪贴板里有图片而把文字全丢掉 —— ': 'DingTalk strips images out of rich text, and WeChat drops all the text once there is an image in the clipboard — ',
+  '好了': 'Done',
+  '…还有更多图，点开看': '…more images. Click to open',
+  '[图片]': '[image]',
+  '[粘贴的图]': '[pasted image]',
+  '[粘贴的图]正文': '[pasted image] body',
+  '未分组': 'Unsorted',
+  '取消': 'Cancel',
+  '勾上你想删掉的，再点下面的删除。': 'Tick what you want gone, then hit delete below.',
+  ' 份': ' items',
+  '关闭': 'Close',
+  '未命名': 'Untitled',
+  '编辑': 'Edit',
+  '这 ': 'This ',
+  '全跳过': 'Skip all',
+  '全覆盖': 'Overwrite all',
+  '全改名': 'Rename all',
+  '库里已有「': 'Already have “',
+  '跳过': 'Skip',
+  '覆盖': 'Overwrite',
+  '对话框': 'Dialog',
+  '![说明](asset:xxx.png)': '![caption](asset:xxx.png)',
+  '![粘贴的图](asset:76cd52f858661da6.png)': '![pasted image](asset:76cd52f858661da6.png)',
+  '存图中…': 'Saving image…',
+  '图标': 'Icon',
+  '清掉图标': 'Clear icon',
+  '清除': 'Clear',
+  '程序：': 'App: ',
+  '就用它': 'Use it',
+  '新增资源': 'New resource',
+  '类型': 'Type',
+  '文本内容': 'Text body',
+  '路径': 'Path',
+  '备注': 'Note',
+  '置顶': 'Pin',
+  '等对话框…': 'Waiting for the picker…',
+  '保存': 'Save',
+  '![粘贴的图](asset:xxxx.png)': '![pasted image](asset:xxxx.png)',
+  '新增 ': 'New ',
+  '用这份备份替换整个资源库？': 'Replace the whole library with this backup?',
+  '改回系统默认程序': 'Back to the system default app',
+  '删除': 'Delete',
+  '连同 ': 'Along with ',
+  '语言：跟随 DSH': 'Language: follow DSH',
+  '语言：中文': 'Language: 中文',
+  '更多': 'More',
+  '分组': 'Groups',
+  '⌨ 复制打开命令': '⌨ Copy the open command',
+  '确定': 'OK',
+  '已勾选 ': 'Selected ',
+  '全不选': 'Select none',
+  '标签': 'Tags',
+  ' · 拖着卡片换位置，拖到别的分组上就移进去': ' · drag a card to reorder, drop it on another group to move it in',
+  '删': 'Delete',
+  '已经在库里：': 'Already in the library: ',
+  '补回了 ': 'Restored ',
+  ' 个默认分组': ' default groups',
+  ' 个你本来就有）': ' you already had)',
+  ' 个）': ' of them)',
+  '默认分组都在呢（': 'Your default groups are all there (',
+  '还原默认分组（只补缺的，已有的一个都不动）': 'Restore default groups (adds only the missing ones; the ones you have stay as they are)',
+}
+
+// ─── src/core/i18n.js ────────────────────────────────────────────
+/**
+ * 文案国际化 —— 内核。
+ *
+ * 设计上一个决定贯穿全文件：**中文原文就是键**。
+ *
+ * 常见做法是给每条文案编个 `t('dialog.delete.title')` 这样的键。这里不这么做：
+ *
+ *   1. 本项目有 470 多条文案，编 470 个键和翻 470 条一样费劲，还多一层
+ *      「键和文案对不上」的可能性。
+ *   2. 中文原文当键，**漏翻时自动退化成中文**，界面顶多是中英混排，
+ *      绝不会出现 `t.dialog.delete.title` 这种裸露的键名。
+ *   3. 改文案时字典跟着失效（键变了），不会出现「界面改了、英文还是老意思」
+ *      这种最难发现的不一致。
+ *
+ * 代价是键很长、且改一个字就丢翻译。对单人维护的项目，这个代价比编译期
+ * 强类型的收益大得多。
+ *
+ * 占位用 `{0}` `{1}`（位置参数），不用命名参数：这些文案里带变量的地方
+ * 基本都是「第 N 个」「「X」」这类，位置参数读起来更直接。
+ */
+
+/** 支持的语言。加新语言 = 在 dict.js 里加一栏 + 这里加一个 id。 */
+const LANGS = ['zh', 'en']
+
+/**
+ * 系统语言 → 我们支持的语言。
+ *
+ * DSH 内置 8 种（zh/en/ja/es/fr/de/ru/pt），我们只翻了中英两种。日语法语
+ * 用户进来看到英文（而不是中文），因为英文是这套界面里更通用的那一边。
+ */
+function toLang(raw) {
+  const v = String(raw || '').toLowerCase()
+  if (v.indexOf('zh') === 0) return 'zh'
+  if (v.indexOf('en') === 0) return 'en'
+  return 'en'
+}
+
+/**
+ * 存档里的 lang 设置 → 具体语言。
+ *
+ * `'auto'` 表示跟随 DSH。脏值一律回落到 `'auto'` —— 和 clipMode 那条
+ * 「缺省值三处必须一致」是同一个纪律：存档里出现过 `'zh-CN'`、`true`、
+ * `1` 这类东西时，不能让它们把整个界面切成一份不存在的语言。
+ *
+ * @param {string} raw     存档里的 settings.lang
+ * @param {string} system  DSH 当前的界面语言（locale.getSnapshot().active）
+ */
+function resolveLang(raw, system) {
+  if (raw === 'zh' || raw === 'en') return raw
+  return toLang(system)
+}
+
+/**
+ * 取一条文案。
+ *
+ * @param {string} lang  'zh' | 'en'
+ * @param {string} zh    中文原文（同时是键）
+ * @param {Array}  vars  位置参数，替换 {0} {1} …
+ */
+function t(lang, zh, vars) {
+  const src = String(zh == null ? '' : zh)
+  const text = lang === 'en' && DICT_EN[src] ? DICT_EN[src] : src
+  if (!vars || !vars.length) return text
+  return text.replace(/\{(\d+)\}/g, (m, i) => {
+    const v = vars[Number(i)]
+    return v == null ? m : String(v)
+  })
+}
+
+/**
+ * 造一个绑定了语言的 t。
+ *
+ * 存在理由：host 侧一个请求里要翻十几条文案，每处都写 `t(lang, '…')`
+ * 很容易漏掉 lang 变成固定中文。`const tr = makeT(lang)` 之后一路 `tr('…')`，
+ * 就不可能漏。
+ */
+function makeT(lang) {
+  const L = lang === 'en' ? 'en' : 'zh'
+  return function tr(zh, vars) {
+    return t(L, zh, vars)
+  }
+}
+
+/**
+ * 从 HTTP 请求里猜语言。
+ *
+ * 优先级：`?lang=en` > body.lang > `accept-language` 头 > 存档设置 > 默认。
+ * body 排在头前面，是因为面板知道自己选了哪一档，比浏览器的 accept-language
+ * 更准（用户可能把 DSH 设成英文、插件单独设成中文）。
+ *
+ * 只认 `zh` / `en` 这两个精确值加 `auto`。别的（比如 `zh-CN`）交给 toLang 归一，
+ * 归一不出结果的落 en —— 与 toLang 的兜底保持一致。
+ */
+function langFromRequest(req, body, fallback) {
+  let q = ''
+  try {
+    q = new URL(req.url, 'http://placeholder').searchParams.get('lang') || ''
+  } catch { /* 解析不了就当没给 */ }
+  // 只认 zh / en。给个 ?lang=fr 时**当作没提**，而不是归一成 en ——
+  // 用户看到的是「界面中文、报错英文」，比全中文更像坏了。
+  if (q) {
+    const v = String(q).toLowerCase()
+    if (v.indexOf('zh') === 0) return 'zh'
+    if (v.indexOf('en') === 0) return 'en'
+  }
+
+  if (body && typeof body === 'object' && typeof body.lang === 'string') {
+    const b = body.lang
+    if (b === 'auto') return toLang(fallback)
+    return toLang(b)
+  }
+
+  const head = String((req.headers && req.headers['accept-language']) || '')
+  if (head) {
+    // 「zh-CN,zh;q=0.9,en;q=0.8」→ 按 q 值取第一个能识别的
+    const parts = head.split(',').map((s) => s.trim().split(';')[0]).filter(Boolean)
+    for (const p of parts) {
+      const v = String(p).toLowerCase()
+      if (v.indexOf('zh') === 0) return 'zh'
+      if (v.indexOf('en') === 0) return 'en'
+    }
+  }
+
+  return toLang(fallback)
+}
+
+// ─── src/core/presets.js ─────────────────────────────────────────
+/**
+ * 开箱自带的第一级分组。
+ *
+ * 为什么要有：新装一个资源导航，左栏是一片空白 + 「还没有分组」。用户第一眼
+ * 看见的是「这东西要我自己搭」，而不是「我往里丢东西就行」—— 大多数人在这一步
+ * 就退出了。默认分组的作用是给出一张「这张表该长什么样」的样例。
+ *
+ * 三条硬规矩（都来自用户原话「可以删除,也可以还原默认分组,但是还原默认分组
+ * 不会动已有分组」）：
+ *
+ *   1. 能删。新建库时塞进去，之后和普通分组完全一样，删了就是删了 ——
+ *      不能有「系统分组删不掉」这种特权，那会让人觉得面板不听自己的。
+ *   2. 能还原。但还原 **只补缺的**，一个已有字段都不改。
+ *   3. 不改已有分组。所以判重不能只看 id：用户自己建的「项目」和预设的
+ *      「项目」是两个 id、同一个名字，按 id 判重会并出两个「项目」来。
+ *      按「同一父级 + 同名」判重（和导入时那条规则同一个理由）。
+ *
+ * 名字存成 { zh, en } 而不是直接存字符串：默认分组是唯一一批「由插件起名字」
+ * 的分组，用户在英文界面下看到的应该是 Projects 而不是「项目」。用户自己起的
+ * 名字当然不翻 —— 那是他的字，不是我们的文案。
+ */
+
+/** 预设分组的固定 id 前缀。改这个前缀等于让所有老库的预设分组「变成新的」。 */
+const ID_PREFIX = 'nd_preset_'
+
+/**
+ * 七个一级分组。
+ *
+ * 为什么是这七个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
+ * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文本 / 常用网站 / 备用），
+ * 覆盖了资源导航的六种类型 —— 项目=文件夹、工具=应用、书签栏=网址、
+ * 目录=文件夹、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
+ * 顺序按「一天里点得最多的排在前面」。
+ */
+const PRESET_GROUPS = [
+  { key: 'project', icon: '🚀', order: 0, name: { zh: '项目', en: 'Projects' } },
+  { key: 'tool', icon: '🛠', order: 1, name: { zh: '工具', en: 'Tools' } },
+  { key: 'bookmark', icon: '🌐', order: 2, name: { zh: '书签栏', en: 'Bookmarks' } },
+  { key: 'folder', icon: '📁', order: 3, name: { zh: '目录', en: 'Folders' } },
+  { key: 'text', icon: '📝', order: 4, name: { zh: '文本', en: 'Snippets' } },
+  { key: 'site', icon: '⭐', order: 5, name: { zh: '常用网站', en: 'Sites' } },
+  { key: 'spare', icon: '📦', order: 6, name: { zh: '备用', en: 'Spare' } },
+]
+
+function presetNodeId(key) {
+  return ID_PREFIX + key
+}
+
+function isPresetNodeId(id) {
+  return String(id || '').indexOf(ID_PREFIX) === 0
+}
+
+/** 预设分组名按语言取。lang 只认 'zh' / 'en'，别的当 zh。 */
+function presetName(item, lang) {
+  const name = item && item.name
+  if (!name || typeof name !== 'object') return ''
+  return lang === 'en' ? name.en || name.zh : name.zh || name.en
+}
+
+/**
+ * 生成预设分组的 node 列表（挂根）。
+ *
+ * `now` 由调用方给：emptyState() 是个纯函数，不自己去摸时钟 ——
+ * 同一个输入必须永远得到同一个输出，否则测试没法断言。
+ */
+function presetNodes(lang, now = '') {
+  return PRESET_GROUPS.map((g) => ({
+    id: presetNodeId(g.key),
+    name: presetName(g, lang),
+    parentId: null,
+    order: g.order,
+    icon: g.icon,
+    note: '',
+    createdAt: now,
+  }))
+}
+
+/** 同名判定用的键：同一父级 + 去掉首尾空白 + 不分大小写 */
+function nameKey(parentId, name) {
+  return String(parentId == null ? 'ROOT' : parentId) + '\u0000' + String(name || '').trim().toLowerCase()
+}
+
+/**
+ * 把缺的预设分组补进去 —— 「还原默认分组」的全部逻辑。
+ *
+ * 两个判重条件任一命中就跳过：
+ *   · 已经有这个 id 的分组（预设分组本身还在，可能被改过名字/图标）
+ *   · 根上已经有一个同名分组（用户自己建过一个「项目」）
+ *
+ * 只补不改：已存在的分组连 icon / order 都不碰。用户把「项目」的图标换成 🍎，
+ * 还原一次就变回 🚀，那这个按钮没人敢点第二次。
+ *
+ * @returns {{ nodes: Array, added: Array<{id,name}>, skipped: number }}
+ *          nodes 是**合并后的完整列表**，added 是这次真的补进去的。
+ */
+function mergePresetGroups(nodes, lang, now = '') {
+  const list = Array.isArray(nodes) ? nodes.slice() : []
+  const byId = new Set()
+  const byName = new Set()
+  for (const n of list) {
+    if (!n || typeof n !== 'object') continue
+    byId.add(String(n.id || ''))
+    byName.add(nameKey(n.parentId, n.name))
+  }
+
+  const added = []
+  let skipped = 0
+  for (const node of presetNodes(lang, now)) {
+    if (byId.has(node.id) || byName.has(nameKey(node.parentId, node.name))) {
+      skipped += 1
+      continue
+    }
+    // 同层的 order 可能已经被占：放到末尾，不要硬塞进 0..6 挤走用户拖好的顺序
+    let maxOrder = -1
+    for (const n of list) {
+      if (!n || typeof n !== 'object') continue
+      if (String(n.parentId == null ? 'ROOT' : n.parentId) !== 'ROOT') continue
+      const o = Number.isFinite(n.order) ? n.order : 0
+      if (o > maxOrder) maxOrder = o
+    }
+    const placed = { ...node, order: maxOrder + 1 }
+    list.push(placed)
+    byId.add(placed.id)
+    byName.add(nameKey(placed.parentId, placed.name))
+    added.push({ id: placed.id, name: placed.name })
+  }
+
+  return { nodes: list, added, skipped }
+}
+
 // ─── src/core/query.js ───────────────────────────────────────────
 /**
  * 条目筛选 / 搜索 —— 纯函数。
@@ -474,10 +1329,28 @@ function filterItems(items, opt = {}) {
 
 const SCHEMA_VERSION = 1
 
+/**
+ * 空库的「最后修改时间」—— 固定成一个不可能有真实含义的时刻。
+ *
+ * 为什么不写 `new Date().toISOString()`：emptyState 之后到处都在拿它比
+ * 「这份东西有没有变过」，而一个每次调用都不同的值会让
+ * `assert.deepEqual(emptyState(), emptyState())` 这种最基本的纯函数性质失效 ——
+ * 测试里第一件事就是把两份 emptyState 摆平，摆不平的纯函数不算纯函数。
+ */
+const EPOCH = new Date(0).toISOString()
+
 function emptyState() {
   return {
     schemaVersion: SCHEMA_VERSION,
-    nodes: [],
+    // 新建的库自带七个一级分组（见 presets.js）。
+    //
+    // 为什么不是空的：空库打开是一张白纸 + 一句「还没有分组」，用户第一眼
+    // 看到的是「这东西要我自己搭」。默认分组给的是「这张表该长什么样」的样例，
+    // 之后和普通分组完全一样 —— 能改名、能删掉。
+    //
+    // 只在 emptyState 里给，normalizeState 里**不补**：用户要是把这七个删光了，
+    // 说明他就想要空的；每次读盘又长回来会让人以为删不掉。
+    nodes: presetNodes('zh', EPOCH),
     items: [],
     settings: {
       view: 'board', // board | list
@@ -542,6 +1415,12 @@ function emptyState() {
       // 钉钉要图文一起时不必改这里 —— 文本条目右键有「🖼 复制成整段图」，
       // 那一下只放 png，钉钉不会弹选择框，直接贴全。
       clipMode: 'rich',
+      // 面板语言：'auto' 跟着 DSH 走，'zh' / 'en' 是自己钉死的。
+      //
+      // 为什么默认是 auto 而不是 zh：这插件装在 DSH 里，用户很可能已经把
+      // DSH 自己切成了 English。资源导航是同一块屏幕上的一个面板，
+      // 它只有一半是英文、会显得像个没做完的东西。
+      lang: 'auto',
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
       collapsed: {},
@@ -864,6 +1743,10 @@ function normalizeState(raw) {
     // 缺省必须和 emptyState 里那一行保持一致，两处写岔了会变成
     // 「新库是 rich、读一次盘就变 both」这种鬼打墙。
     clipMode: ['rich', 'both', 'shot'].includes(s.clipMode) ? s.clipMode : 'rich',
+    // 语言：'auto' 跟随 DSH，'zh' / 'en' 是手选的。别的一律回落 auto ——
+    // 存过 'zh-CN' / '中文' 这类值（手改存档最常见）时照原样带下去，
+    // 客户端就会拿一个认不出来的 lang 去查字典，界面看起来像没翻译完。
+    lang: ['auto', 'zh', 'en'].includes(s.lang) ? s.lang : 'auto',
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
     collapsed: collapsedOf(s.collapsed, nodeIds),
@@ -3538,13 +4421,77 @@ const __default__ = {
 
     const handler = async (req, res) => {
       const rejection = requestRejection(ctx, req)
-      if (rejection) return sendJson(res, rejection, { error: '未授权' })
+      if (rejection) {
+        // 这一条在 LANG 算出来之前就要回，所以自己算一遍。
+        //
+        // 未授权只会出现在「没带凭证直接打接口」的场合，正常界面碰不到；
+        // 但既然是要给人看的字，就跟着语言走 —— 一半英文一半中文，
+        // 用户会以为那是另一个插件串过来的。
+        let saved = 'zh'
+        try {
+          const peeked = store.peek()
+          saved = (peeked && peeked.settings && peeked.settings.lang) || 'zh'
+        } catch { /* 没存档就当中文 */ }
+        if (saved !== 'en') saved = 'zh'
+        let rejectLang = 'zh'
+        try { rejectLang = toLang(langFromRequest(req, null, saved)) } catch { rejectLang = 'zh' }
+        return sendJson(res, rejection, { error: makeT(rejectLang)('未授权') })
+      }
 
       const url = new URL(req.url, 'http://placeholder')
       const route = routeNameOf(url)
       const q = url.searchParams
       const method = (req.method || 'GET').toUpperCase()
       const isPrivileged = PRIVILEGED.has(route) && method === 'POST'
+
+      // ---- 这一条请求用哪国话答 ----
+      //
+      // 优先级在 i18n.js 的 langFromRequest 里：?lang= > body.lang > accept-language
+      // > 存档设置 > 中文。客户端每个请求都会带 ?lang=，所以正常路径下这里
+      // 只是把它读出来；手工 curl 时靠 accept-language 也能拿到对应语言。
+      //
+      // 注意不能只读 body.lang —— GET 没有 body，而「找不到这个分组」这类
+      // 提示恰恰大量出现在 GET 上。
+      // 没有任何声音时（?lang= 没带、body 没给、accept-language 也没有 —— 比如
+      // node 测试里直接调 handler）跟存档里的设置走，而不是写死中文。
+      //
+      // 走过的弯路：这里曾经无条件 'zh'。结果是「用户把界面设成英文、也没重启」
+      // 的时候，界面上的字英文、请求回来的报错中文 —— 报错是原样显示给用户的，
+      // 一半一半比全中文更像坏了。
+      let savedLang = 'zh'
+      try {
+        const saved = store.peek()
+        savedLang = (saved && saved.settings && saved.settings.lang) || 'zh'
+      } catch { /* 读不出来就当中文，绝不因为翻译挂掉请求 */ }
+      // 'auto' 在这里不能直接过 toLang —— 它会被归成 en（toLang: 不是中文就是英文），
+      // 于是一个从没动过语言设置的人，回包里的报错是英文的。
+      //
+      // 也没法在这里知道 DSH 是哪种语言（那是客户端 locale 服务的事），
+      // 所以 auto 就当中文：客户端已经把它的选择放进 ?lang= 了，
+      // 走到「auto 且没有 ?lang=」的只有 curl 和测试。
+      if (savedLang !== 'en') savedLang = 'zh'
+      let LANG = 'zh'
+      try {
+        LANG = toLang(langFromRequest(req, BODY_SEEN.get(req), savedLang))
+      } catch { LANG = 'zh' }
+      const tr = makeT(LANG)
+
+      // 所有回包都从这儿走：`error` 字段顺手翻一下。
+      //
+      // 为什么在边界统一翻，而不是把每条都改成 tr('…')：
+      //   · 字典的键就是中文原文，翻一条 = 包一层，改错的风险为 0；
+      //   · 漏包的那些只会显出中文，不会显出 '#error.xxx' 这种键名；
+      //   · 光 host.js 就有 40 多条要包，手改四十处必有漏，边界一处不漏。
+      //
+      // 只翻 `error` 这一格是有意的：别处（分组名、条目标题）是用户数据，
+      // 拿去查字典可能把「文件」这种真名字翻成 File —— 那是改用户的数据。
+      const send = (code, body) => {
+        let out = body
+        if (out && typeof out === 'object' && !Array.isArray(out) && typeof out.error === 'string') {
+          out = { ...out, error: tr(out.error) }
+        }
+        return sendJson(res, code, out)
+      }
 
       // 特权动作留痕（STANDARD §3.7.1 的「audit」那一件）。
       //
@@ -3572,7 +4519,7 @@ const __default__ = {
 
       try {
         if (method === 'GET' && (route === '' || route === 'state')) {
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'asset') {
@@ -3586,8 +4533,8 @@ const __default__ = {
           // 拍一张 4K 截图就顶到了。这里按 ASSET_MAX_BYTES(8MB) 原图算，留足余量。
           const body = await readBody(req, 12 * 1024 * 1024)
           const r = saveAsset(dir, body.dataUrl || body.data || '')
-          if (r.error) return sendJson(res, 400, { error: r.error })
-          return sendJson(res, 200, r)
+          if (r.error) return send(400, { error: r.error })
+          return send(200, r)
         }
 
         if (method === 'GET' && route.startsWith('asset/')) {
@@ -3597,7 +4544,7 @@ const __default__ = {
           // 换成 fetch + blobURL 在集合里会拿不到图。
           const name = route.slice('asset/'.length)
           const hit = readAsset(dir, name)
-          if (!hit) return sendJson(res, 404, { error: '没有这张图：' + name })
+          if (!hit) return send(404, { error: '没有这张图：' + name })
           res.statusCode = 200
           res.setHeader('content-type', contentTypeOf(name))
           // 名字就是内容哈希，内容变了名字就变了 —— 可以放心长缓存。
@@ -3609,7 +4556,7 @@ const __default__ = {
 
         if (method === 'GET' && route === 'asset') {
           const cur = store.load()
-          return sendJson(res, 200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
+          return send(200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
         }
 
         if (method === 'POST' && route === 'asset/sweep') {
@@ -3618,7 +4565,7 @@ const __default__ = {
           // 动作一个规矩。
           const cur = store.load()
           const r = sweepAssets(dir, cur.items)
-          return sendJson(res, 200, { ...state(), swept: r })
+          return send(200, { ...state(), swept: r })
         }
 
         if (method === 'GET' && route === 'export') {          const s = store.load()
@@ -3636,7 +4583,7 @@ const __default__ = {
           //
           // 同步锁：一个面板同时点两次会弹两个对话框（第二个藏在第一个后面），
           // 用户会以为卡死了。这里用模块级标志挡住重复请求，直接回 409。
-          if (picking) return sendJson(res, 409, { error: '已经有一个选择窗口开着了，先在那边选完' })
+          if (picking) return send(409, { error: '已经有一个选择窗口开着了，先在那边选完' })
           const body = await readBody(req)
           const kind = body.kind === 'app' || body.kind === 'folder' ? body.kind : 'file'
           picking = true
@@ -3650,7 +4597,7 @@ const __default__ = {
               try { isDir = fs.statSync(r.path).isDirectory() } catch { isDir = false }
               r.type = typeFromPicked(r.path, isDir)
             }
-            return sendJson(res, 200, r)
+            return send(200, r)
           } finally {
             picking = false
           }
@@ -3663,7 +4610,7 @@ const __default__ = {
           // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
           const learned = store.load().settings?.learned?.openers || {}
           const list = candidatesFor({ platform, type, target, learned })
-          return sendJson(res, 200, {
+          return send(200, {
             platform,
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
@@ -3681,7 +4628,7 @@ const __default__ = {
           const target = q.get('target') || ''
           const type = q.get('type') || 'file'
           if (!target || type === 'url' || type === 'text' || type === 'cmd') {
-            return sendJson(res, 200, { exists: null })
+            return send(200, { exists: null })
           }
           let exists = false
           try {
@@ -3689,7 +4636,7 @@ const __default__ = {
           } catch {
             exists = false
           }
-          return sendJson(res, 200, { exists })
+          return send(200, { exists })
         }
 
         if (method === 'POST' && route === 'probe') {
@@ -3711,7 +4658,7 @@ const __default__ = {
               exists[id] = false
             }
           }
-          return sendJson(res, 200, { exists })
+          return send(200, { exists })
         }
 
         if (method === 'POST' && route === 'item') {
@@ -3728,12 +4675,12 @@ const __default__ = {
               next.settings = { ...next.settings, openPanel: null }
             }
             store.save(next)
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           if (body.id) {
             const i = list.findIndex((it) => it.id === body.id)
-            if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            if (i === -1) return send(404, { error: '条目不存在' })
             // 编辑也要查重：把 B 的目标改成和 A 一样，同样会长出两条一样的。
             // 排除自己 —— 只改个标题不该被自己拦下来。
             //
@@ -3744,7 +4691,7 @@ const __default__ = {
             if (!body.force) {
               const dup = findDuplicate(list, { ...list[i], ...body }, { ignoreId: body.id })
               if (dup) {
-                return sendJson(res, 409, {
+                return send(409, {
                   error: `「${dup.title}」已经在库里了`,
                   duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
                 })
@@ -3756,7 +4703,7 @@ const __default__ = {
             )
             list[i] = merged
             store.save({ ...cur, items: list })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           /**
@@ -3774,7 +4721,7 @@ const __default__ = {
           if (!body.force) {
             const dup = findDuplicate(list, body)
             if (dup) {
-              return sendJson(res, 409, {
+              return send(409, {
                 error: `「${dup.title}」已经在库里了`,
                 duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
               })
@@ -3787,7 +4734,7 @@ const __default__ = {
           )
           list.push(created)
           store.save({ ...cur, items: list })
-          return sendJson(res, 200, { ...state(), createdId: created.id })
+          return send(200, { ...state(), createdId: created.id })
         }
 
         /**
@@ -3806,7 +4753,7 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : []
-          if (!ids.length) return sendJson(res, 400, { error: '没有勾选任何条目' })
+          if (!ids.length) return send(400, { error: '没有勾选任何条目' })
 
           const want = new Set(ids)
           const had = new Set(cur.items.map((it) => it.id))
@@ -3819,7 +4766,7 @@ const __default__ = {
               : cur.settings
             store.save({ ...cur, settings, items: keep })
           }
-          return sendJson(res, 200, {
+          return send(200, {
             ...state(),
             deleted: removed,
             missing: ids.filter((id) => !had.has(id)),
@@ -3837,7 +4784,7 @@ const __default__ = {
                 cur.nodes.some((n) => ids.has(n.parentId) && n.parentId !== body.id) ||
                 cur.items.some((it) => ids.has(it.nodeId))
               if (hasChild) {
-                return sendJson(res, 409, { error: '这个分组里还有内容', needCascade: true })
+                return send(409, { error: '这个分组里还有内容', needCascade: true })
               }
             }
             // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
@@ -3865,11 +4812,11 @@ const __default__ = {
               nodes: keepNodes,
               items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
             })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           if (body.id && !body.name) {
-            return sendJson(res, 400, { error: '分组名不能为空' })
+            return send(400, { error: '分组名不能为空' })
           }
 
           if (body.id) {
@@ -3882,12 +4829,12 @@ const __default__ = {
               return next
             })
             store.save({ ...cur, nodes })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           const node = makeNode(body, cur.nodes, { now: new Date().toISOString() })
           store.save({ ...cur, nodes: [...cur.nodes, node] })
-          return sendJson(res, 200, { ...state(), createdId: node.id })
+          return send(200, { ...state(), createdId: node.id })
         }
 
         if (method === 'POST' && route === 'node/move') {
@@ -3901,13 +4848,13 @@ const __default__ = {
           const cur = store.load()
           const parentId = body.parentId === undefined || body.parentId === null ? ROOT : String(body.parentId)
           if (!cur.nodes.some((n) => n.id === body.id)) {
-            return sendJson(res, 404, { error: '没有这个分组：' + body.id })
+            return send(404, { error: '没有这个分组：' + body.id })
           }
           const nodes = moveNode(cur.nodes, body.id, parentId)
           const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
           if (index == null) {
             store.save({ ...cur, nodes })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
           // 先把移动后的兄弟按现有 order 排好（moveNode 会把它挂到新层末尾），
           // 再把它抽出来插到 index 处，最后把整层 order 收敛成 0..n-1。
@@ -3920,7 +4867,7 @@ const __default__ = {
           const rank = new Map(ordered.map((n, i) => [n.id, i]))
           const next = nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes: next })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'item/move') {
@@ -3930,7 +4877,7 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const target = cur.items.find((it) => it.id === body.id)
-          if (!target) return sendJson(res, 404, { error: '没有这个条目：' + body.id })
+          if (!target) return send(404, { error: '没有这个条目：' + body.id })
 
           const nodeId = body.nodeId === undefined
             ? (target.nodeId ?? ROOT)
@@ -3942,7 +4889,7 @@ const __default__ = {
               it.id === body.id ? { ...it, nodeId, order, updatedAt: new Date().toISOString() } : it
             ))
             store.save({ ...cur, items })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
@@ -3964,7 +4911,7 @@ const __default__ = {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'item/reorder') {
@@ -3978,12 +4925,12 @@ const __default__ = {
           const cur = store.load()
           const nodeId = body.nodeId == null ? ROOT : String(body.nodeId)
           const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
-          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+          if (!ids.length) return send(400, { error: 'ids 不能为空' })
 
           const inGroup = new Set(cur.items.filter((it) => (it.nodeId ?? ROOT) === nodeId).map((it) => it.id))
           const unknown = ids.filter((id) => !inGroup.has(id))
           if (unknown.length) {
-            return sendJson(res, 400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
+            return send(400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
           }
 
           // 整层收敛：ids 可能只列了一部分（比如前端只提交了筛选后可见的那些，
@@ -4005,7 +4952,7 @@ const __default__ = {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'node/reorder') {
@@ -4015,12 +4962,12 @@ const __default__ = {
           const cur = store.load()
           const parentId = body.parentId == null ? ROOT : String(body.parentId)
           const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
-          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+          if (!ids.length) return send(400, { error: 'ids 不能为空' })
 
           const inGroup = new Set(cur.nodes.filter((n) => (n.parentId ?? ROOT) === parentId).map((n) => n.id))
           const unknown = ids.filter((id) => !inGroup.has(id))
           if (unknown.length) {
-            return sendJson(res, 400, { error: '这些分组不在目标层：' + unknown.join(', ') })
+            return send(400, { error: '这些分组不在目标层：' + unknown.join(', ') })
           }
 
           // 同 item/reorder：整层收敛，没列出的按现有顺序补在后面，
@@ -4034,7 +4981,7 @@ const __default__ = {
           const rank = new Map(full.map((id, i) => [id, i]))
           const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'learn') {
@@ -4054,7 +5001,7 @@ const __default__ = {
 
           if (body.kind === 'opener') {
             const cmd = String(body.cmd || '').trim()
-            if (!cmd) return sendJson(res, 400, { error: 'cmd 不能为空' })
+            if (!cmd) return send(400, { error: 'cmd 不能为空' })
             const type = String(body.type || 'file')
             const key = cmd.toLowerCase()
             const bucket = Array.isArray(learned.openers[type]) ? [...learned.openers[type]] : []
@@ -4075,7 +5022,7 @@ const __default__ = {
             learned.openers[type] = bucket
           } else if (body.kind === 'icon') {
             const icon = String(body.icon || '').trim()
-            if (!icon) return sendJson(res, 400, { error: 'icon 不能为空' })
+            if (!icon) return send(400, { error: 'icon 不能为空' })
             const hit = learned.icons.find((o) => o.icon === icon)
             if (hit) {
               hit.count = (Number(hit.count) || 1) + 1
@@ -4084,21 +5031,25 @@ const __default__ = {
               learned.icons.push({ icon, count: 1, lastAt: now })
             }
           } else {
-            return sendJson(res, 400, { error: 'kind 只能是 opener 或 icon' })
+            return send(400, { error: 'kind 只能是 opener 或 icon' })
           }
 
           settings.learned = learned
           store.save({ ...cur, settings })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'settings') {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode', 'lang']) {
             if (body[k] === undefined) continue
-            if (k === 'clipMode') {
+            if (k === 'lang') {
+              // 'auto' 是「跟着 DSH 走」，不是缺一个值。这里不能把 auto 当垃圾
+              // 夹成 'zh'，否则用户选了「跟随」重启一次就变成钉死中文了。
+              settings.lang = ['auto', 'zh', 'en'].includes(body.lang) ? body.lang : 'auto'
+            } else if (k === 'clipMode') {
               // 和 sort 一个道理：枚举就地夹住。这个值决定每条复制时剪贴板里放什么，
               // 写进去一个 'BOTH' 或者 1，客户端就会在每次复制时走到「认不出」那一支。
               settings.clipMode = ['rich', 'both', 'shot'].includes(body.clipMode) ? body.clipMode : 'rich'
@@ -4128,7 +5079,25 @@ const __default__ = {
             } else settings[k] = body[k]
           }
           store.save({ ...cur, settings })
-          return sendJson(res, 200, state())
+          return send(200, state())
+        }
+
+        if (method === 'POST' && route === 'preset/restore') {
+          // 把「默认分组」补回来 —— 只补缺的那几个，已经有的一个字段都不改。
+          //
+          // 为什么必须幂等：用户点一次「还原默认分组」看到多了三个，再点一次
+          // 还是这三个，才敢信这个按钮。要是每点一次都重建，他改过的图标、
+          // 拖好的顺序、改过的名字全被冲掉，这个按钮就成了删不掉的灾难。
+          // 判重的细节（同 id / 同父同名）在 presets.js 里，是纯函数。
+          const body = await readBody(req)
+          const cur = store.load()
+          const lang = body && (body.lang === 'en' || body.lang === 'zh') ? body.lang : 'zh'
+          const merged = mergePresetGroups(cur.nodes, lang, new Date().toISOString())
+          if (!merged.added.length) {
+            return send(200, { ...state(), added: [], skipped: merged.skipped })
+          }
+          store.save({ ...cur, nodes: merged.nodes })
+          return send(200, { ...state(), added: merged.added, skipped: merged.skipped })
         }
 
         if (method === 'POST' && route === 'export/select') {
@@ -4142,7 +5111,7 @@ const __default__ = {
             itemIds: Array.isArray(body.itemIds) ? body.itemIds.map(String) : null,
           })
           void counts
-          return sendJson(res, 200, doc)
+          return send(200, doc)
         }
 
         if (method === 'POST' && route === 'import/preview') {
@@ -4154,7 +5123,7 @@ const __default__ = {
             parentId: body.parentId,
             mergeNodes: body.mergeNodes !== false,
           })
-          return sendJson(res, 200, plan)
+          return send(200, plan)
         }
 
         if (method === 'POST' && route === 'import/apply') {
@@ -4169,7 +5138,7 @@ const __default__ = {
           // 手改过的 json、坏的 id、越界的 openerIndex 都会在这里被理顺。
           const { state: safe, repaired } = normalizeState(out.state)
           store.save(safe)
-          return sendJson(res, 200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+          return send(200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
         }
 
         if (method === 'POST' && route === 'import/bookmarks') {
@@ -4184,7 +5153,7 @@ const __default__ = {
           })
           const cur = store.load()
           const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
-          return sendJson(res, 200, {
+          return send(200, {
             parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
             doc: body.withDoc ? doc : undefined,
             plan,
@@ -4199,7 +5168,7 @@ const __default__ = {
           const { state: next, repaired } = normalizeState(raw)
           const merged = body.mode === 'replace' ? next : mergeState(store.load(), next)
           store.save(merged)
-          return sendJson(res, 200, { ...state(), repaired })
+          return send(200, { ...state(), repaired })
         }
 
         if (method === 'POST' && route === 'open') {
@@ -4207,7 +5176,7 @@ const __default__ = {
           const cur = store.load()
           // 目标只取自保存的记录，绝不接受请求里传来的任意路径
           const item = cur.items.find((it) => it.id === body.id)
-          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+          if (!item) return send(404, { error: '条目不存在' })
 
           const opener =
             Number.isInteger(body.openerIndex) && body.openerIndex >= 0
@@ -4217,10 +5186,10 @@ const __default__ = {
                 : null
 
           const plan = buildOpenPlan({ platform, type: item.type, target: item.target, opener })
-          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+          if (!plan.ok) return send(400, { error: plan.error, plan })
 
           if (body.dryRun) {
-            return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+            return send(200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
           }
 
           const result = await runPlan(plan)
@@ -4232,7 +5201,7 @@ const __default__ = {
             )
             store.save({ ...cur, items })
           }
-          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+          return send(result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
         }
 
         // 「在文件夹中显示」：把资源所在位置在资源管理器里选中/打开。
@@ -4241,14 +5210,14 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const item = cur.items.find((it) => it.id === body.id)
-          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+          if (!item) return send(404, { error: '条目不存在' })
 
           const plan = buildRevealPlan({ platform, type: item.type, target: item.target })
-          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+          if (!plan.ok) return send(400, { error: plan.error, plan })
 
-          if (body.dryRun) return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          if (body.dryRun) return send(200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
           const result = await runPlan(plan)
-          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+          return send(result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
         }
 
         if (method === 'POST' && route === 'filter') {
@@ -4264,11 +5233,11 @@ const __default__ = {
             onlyPinned: Boolean(body.onlyPinned),
             index: buildIndex(s.items),
           })
-          return sendJson(res, 200, { items })
+          return send(200, { items })
         }
 
         if (method === 'GET' && route === 'meta') {
-          return sendJson(res, 200, {
+          return send(200, {
             name,
             version: '0.1.0',
             platform,
@@ -4287,7 +5256,7 @@ const __default__ = {
           // 后端只把候选和「建议保留」摆出来，删哪些由人在界面上点。
           const cur = store.load()
           const groups = findDuplicateGroups(cur.items)
-          return sendJson(res, 200, {
+          return send(200, {
             groups,
             stats: {
               groups: groups.length,
@@ -4303,12 +5272,21 @@ const __default__ = {
           // 界面上只用来回答「刚才那次导入成没成」。
           const limit = Number(q.get('limit'))
           const out = audit.read(Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 50)
-          return sendJson(res, 200, { entries: out.entries, stats: out.stats })
+          return send(200, { entries: out.entries, stats: out.stats })
         }
 
-        return sendJson(res, 404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
+        return send(404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
       } catch (e) {
-        return sendJson(res, 500, { error: e?.message || '内部错误' })
+        // 上面那个 `send` 在 try 里，这里在 try 外面，拿不到它 —— 但 500
+        // 同样该是当前语言。所以独立算一次，且**吞掉一切异常**：
+        // 这句话出现的地方，本来就已经有一个错误在飞了。
+        let head = 'Internal error'
+        try {
+          let lang = 'zh'
+          try { lang = toLang(langFromRequest(req, null, store.peek().settings.lang || 'zh')) } catch { lang = 'zh' }
+          head = makeT(lang)('内部错误')
+        } catch { head = 'Internal error' }
+        return sendJson(res, 500, { error: e?.message || head })
       }
     }
 

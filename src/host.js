@@ -21,6 +21,8 @@ import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGrou
 import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
+import { mergePresetGroups } from './core/presets.js'
+import { langFromRequest, makeT, toLang } from './core/i18n.js'
 import { candidatesFor } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
@@ -190,13 +192,77 @@ export default {
 
     const handler = async (req, res) => {
       const rejection = requestRejection(ctx, req)
-      if (rejection) return sendJson(res, rejection, { error: '未授权' })
+      if (rejection) {
+        // 这一条在 LANG 算出来之前就要回，所以自己算一遍。
+        //
+        // 未授权只会出现在「没带凭证直接打接口」的场合，正常界面碰不到；
+        // 但既然是要给人看的字，就跟着语言走 —— 一半英文一半中文，
+        // 用户会以为那是另一个插件串过来的。
+        let saved = 'zh'
+        try {
+          const peeked = store.peek()
+          saved = (peeked && peeked.settings && peeked.settings.lang) || 'zh'
+        } catch { /* 没存档就当中文 */ }
+        if (saved !== 'en') saved = 'zh'
+        let rejectLang = 'zh'
+        try { rejectLang = toLang(langFromRequest(req, null, saved)) } catch { rejectLang = 'zh' }
+        return sendJson(res, rejection, { error: makeT(rejectLang)('未授权') })
+      }
 
       const url = new URL(req.url, 'http://placeholder')
       const route = routeNameOf(url)
       const q = url.searchParams
       const method = (req.method || 'GET').toUpperCase()
       const isPrivileged = PRIVILEGED.has(route) && method === 'POST'
+
+      // ---- 这一条请求用哪国话答 ----
+      //
+      // 优先级在 i18n.js 的 langFromRequest 里：?lang= > body.lang > accept-language
+      // > 存档设置 > 中文。客户端每个请求都会带 ?lang=，所以正常路径下这里
+      // 只是把它读出来；手工 curl 时靠 accept-language 也能拿到对应语言。
+      //
+      // 注意不能只读 body.lang —— GET 没有 body，而「找不到这个分组」这类
+      // 提示恰恰大量出现在 GET 上。
+      // 没有任何声音时（?lang= 没带、body 没给、accept-language 也没有 —— 比如
+      // node 测试里直接调 handler）跟存档里的设置走，而不是写死中文。
+      //
+      // 走过的弯路：这里曾经无条件 'zh'。结果是「用户把界面设成英文、也没重启」
+      // 的时候，界面上的字英文、请求回来的报错中文 —— 报错是原样显示给用户的，
+      // 一半一半比全中文更像坏了。
+      let savedLang = 'zh'
+      try {
+        const saved = store.peek()
+        savedLang = (saved && saved.settings && saved.settings.lang) || 'zh'
+      } catch { /* 读不出来就当中文，绝不因为翻译挂掉请求 */ }
+      // 'auto' 在这里不能直接过 toLang —— 它会被归成 en（toLang: 不是中文就是英文），
+      // 于是一个从没动过语言设置的人，回包里的报错是英文的。
+      //
+      // 也没法在这里知道 DSH 是哪种语言（那是客户端 locale 服务的事），
+      // 所以 auto 就当中文：客户端已经把它的选择放进 ?lang= 了，
+      // 走到「auto 且没有 ?lang=」的只有 curl 和测试。
+      if (savedLang !== 'en') savedLang = 'zh'
+      let LANG = 'zh'
+      try {
+        LANG = toLang(langFromRequest(req, BODY_SEEN.get(req), savedLang))
+      } catch { LANG = 'zh' }
+      const tr = makeT(LANG)
+
+      // 所有回包都从这儿走：`error` 字段顺手翻一下。
+      //
+      // 为什么在边界统一翻，而不是把每条都改成 tr('…')：
+      //   · 字典的键就是中文原文，翻一条 = 包一层，改错的风险为 0；
+      //   · 漏包的那些只会显出中文，不会显出 '#error.xxx' 这种键名；
+      //   · 光 host.js 就有 40 多条要包，手改四十处必有漏，边界一处不漏。
+      //
+      // 只翻 `error` 这一格是有意的：别处（分组名、条目标题）是用户数据，
+      // 拿去查字典可能把「文件」这种真名字翻成 File —— 那是改用户的数据。
+      const send = (code, body) => {
+        let out = body
+        if (out && typeof out === 'object' && !Array.isArray(out) && typeof out.error === 'string') {
+          out = { ...out, error: tr(out.error) }
+        }
+        return sendJson(res, code, out)
+      }
 
       // 特权动作留痕（STANDARD §3.7.1 的「audit」那一件）。
       //
@@ -224,7 +290,7 @@ export default {
 
       try {
         if (method === 'GET' && (route === '' || route === 'state')) {
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'asset') {
@@ -238,8 +304,8 @@ export default {
           // 拍一张 4K 截图就顶到了。这里按 ASSET_MAX_BYTES(8MB) 原图算，留足余量。
           const body = await readBody(req, 12 * 1024 * 1024)
           const r = saveAsset(dir, body.dataUrl || body.data || '')
-          if (r.error) return sendJson(res, 400, { error: r.error })
-          return sendJson(res, 200, r)
+          if (r.error) return send(400, { error: r.error })
+          return send(200, r)
         }
 
         if (method === 'GET' && route.startsWith('asset/')) {
@@ -249,7 +315,7 @@ export default {
           // 换成 fetch + blobURL 在集合里会拿不到图。
           const name = route.slice('asset/'.length)
           const hit = readAsset(dir, name)
-          if (!hit) return sendJson(res, 404, { error: '没有这张图：' + name })
+          if (!hit) return send(404, { error: '没有这张图：' + name })
           res.statusCode = 200
           res.setHeader('content-type', contentTypeOf(name))
           // 名字就是内容哈希，内容变了名字就变了 —— 可以放心长缓存。
@@ -261,7 +327,7 @@ export default {
 
         if (method === 'GET' && route === 'asset') {
           const cur = store.load()
-          return sendJson(res, 200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
+          return send(200, { dir: assetDirOf(dir), ...assetStats(dir), items: cur.items.length })
         }
 
         if (method === 'POST' && route === 'asset/sweep') {
@@ -270,7 +336,7 @@ export default {
           // 动作一个规矩。
           const cur = store.load()
           const r = sweepAssets(dir, cur.items)
-          return sendJson(res, 200, { ...state(), swept: r })
+          return send(200, { ...state(), swept: r })
         }
 
         if (method === 'GET' && route === 'export') {          const s = store.load()
@@ -288,7 +354,7 @@ export default {
           //
           // 同步锁：一个面板同时点两次会弹两个对话框（第二个藏在第一个后面），
           // 用户会以为卡死了。这里用模块级标志挡住重复请求，直接回 409。
-          if (picking) return sendJson(res, 409, { error: '已经有一个选择窗口开着了，先在那边选完' })
+          if (picking) return send(409, { error: '已经有一个选择窗口开着了，先在那边选完' })
           const body = await readBody(req)
           const kind = body.kind === 'app' || body.kind === 'folder' ? body.kind : 'file'
           picking = true
@@ -302,7 +368,7 @@ export default {
               try { isDir = fs.statSync(r.path).isDirectory() } catch { isDir = false }
               r.type = typeFromPicked(r.path, isDir)
             }
-            return sendJson(res, 200, r)
+            return send(200, r)
           } finally {
             picking = false
           }
@@ -315,7 +381,7 @@ export default {
           // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
           const learned = store.load().settings?.learned?.openers || {}
           const list = candidatesFor({ platform, type, target, learned })
-          return sendJson(res, 200, {
+          return send(200, {
             platform,
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
@@ -333,7 +399,7 @@ export default {
           const target = q.get('target') || ''
           const type = q.get('type') || 'file'
           if (!target || type === 'url' || type === 'text' || type === 'cmd') {
-            return sendJson(res, 200, { exists: null })
+            return send(200, { exists: null })
           }
           let exists = false
           try {
@@ -341,7 +407,7 @@ export default {
           } catch {
             exists = false
           }
-          return sendJson(res, 200, { exists })
+          return send(200, { exists })
         }
 
         if (method === 'POST' && route === 'probe') {
@@ -363,7 +429,7 @@ export default {
               exists[id] = false
             }
           }
-          return sendJson(res, 200, { exists })
+          return send(200, { exists })
         }
 
         if (method === 'POST' && route === 'item') {
@@ -380,12 +446,12 @@ export default {
               next.settings = { ...next.settings, openPanel: null }
             }
             store.save(next)
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           if (body.id) {
             const i = list.findIndex((it) => it.id === body.id)
-            if (i === -1) return sendJson(res, 404, { error: '条目不存在' })
+            if (i === -1) return send(404, { error: '条目不存在' })
             // 编辑也要查重：把 B 的目标改成和 A 一样，同样会长出两条一样的。
             // 排除自己 —— 只改个标题不该被自己拦下来。
             //
@@ -396,7 +462,7 @@ export default {
             if (!body.force) {
               const dup = findDuplicate(list, { ...list[i], ...body }, { ignoreId: body.id })
               if (dup) {
-                return sendJson(res, 409, {
+                return send(409, {
                   error: `「${dup.title}」已经在库里了`,
                   duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
                 })
@@ -408,7 +474,7 @@ export default {
             )
             list[i] = merged
             store.save({ ...cur, items: list })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           /**
@@ -426,7 +492,7 @@ export default {
           if (!body.force) {
             const dup = findDuplicate(list, body)
             if (dup) {
-              return sendJson(res, 409, {
+              return send(409, {
                 error: `「${dup.title}」已经在库里了`,
                 duplicate: { id: dup.id, title: dup.title, target: dup.target, type: dup.type, nodeId: dup.nodeId ?? ROOT },
               })
@@ -439,7 +505,7 @@ export default {
           )
           list.push(created)
           store.save({ ...cur, items: list })
-          return sendJson(res, 200, { ...state(), createdId: created.id })
+          return send(200, { ...state(), createdId: created.id })
         }
 
         /**
@@ -458,7 +524,7 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : []
-          if (!ids.length) return sendJson(res, 400, { error: '没有勾选任何条目' })
+          if (!ids.length) return send(400, { error: '没有勾选任何条目' })
 
           const want = new Set(ids)
           const had = new Set(cur.items.map((it) => it.id))
@@ -471,7 +537,7 @@ export default {
               : cur.settings
             store.save({ ...cur, settings, items: keep })
           }
-          return sendJson(res, 200, {
+          return send(200, {
             ...state(),
             deleted: removed,
             missing: ids.filter((id) => !had.has(id)),
@@ -489,7 +555,7 @@ export default {
                 cur.nodes.some((n) => ids.has(n.parentId) && n.parentId !== body.id) ||
                 cur.items.some((it) => ids.has(it.nodeId))
               if (hasChild) {
-                return sendJson(res, 409, { error: '这个分组里还有内容', needCascade: true })
+                return send(409, { error: '这个分组里还有内容', needCascade: true })
               }
             }
             // cascade 时必须删掉整棵子树：只删顶层会把子分组变成孤儿，
@@ -517,11 +583,11 @@ export default {
               nodes: keepNodes,
               items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
             })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           if (body.id && !body.name) {
-            return sendJson(res, 400, { error: '分组名不能为空' })
+            return send(400, { error: '分组名不能为空' })
           }
 
           if (body.id) {
@@ -534,12 +600,12 @@ export default {
               return next
             })
             store.save({ ...cur, nodes })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           const node = makeNode(body, cur.nodes, { now: new Date().toISOString() })
           store.save({ ...cur, nodes: [...cur.nodes, node] })
-          return sendJson(res, 200, { ...state(), createdId: node.id })
+          return send(200, { ...state(), createdId: node.id })
         }
 
         if (method === 'POST' && route === 'node/move') {
@@ -553,13 +619,13 @@ export default {
           const cur = store.load()
           const parentId = body.parentId === undefined || body.parentId === null ? ROOT : String(body.parentId)
           if (!cur.nodes.some((n) => n.id === body.id)) {
-            return sendJson(res, 404, { error: '没有这个分组：' + body.id })
+            return send(404, { error: '没有这个分组：' + body.id })
           }
           const nodes = moveNode(cur.nodes, body.id, parentId)
           const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
           if (index == null) {
             store.save({ ...cur, nodes })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
           // 先把移动后的兄弟按现有 order 排好（moveNode 会把它挂到新层末尾），
           // 再把它抽出来插到 index 处，最后把整层 order 收敛成 0..n-1。
@@ -572,7 +638,7 @@ export default {
           const rank = new Map(ordered.map((n, i) => [n.id, i]))
           const next = nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes: next })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'item/move') {
@@ -582,7 +648,7 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const target = cur.items.find((it) => it.id === body.id)
-          if (!target) return sendJson(res, 404, { error: '没有这个条目：' + body.id })
+          if (!target) return send(404, { error: '没有这个条目：' + body.id })
 
           const nodeId = body.nodeId === undefined
             ? (target.nodeId ?? ROOT)
@@ -594,7 +660,7 @@ export default {
               it.id === body.id ? { ...it, nodeId, order, updatedAt: new Date().toISOString() } : it
             ))
             store.save({ ...cur, items })
-            return sendJson(res, 200, state())
+            return send(200, state())
           }
 
           // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
@@ -616,7 +682,7 @@ export default {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'item/reorder') {
@@ -630,12 +696,12 @@ export default {
           const cur = store.load()
           const nodeId = body.nodeId == null ? ROOT : String(body.nodeId)
           const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
-          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+          if (!ids.length) return send(400, { error: 'ids 不能为空' })
 
           const inGroup = new Set(cur.items.filter((it) => (it.nodeId ?? ROOT) === nodeId).map((it) => it.id))
           const unknown = ids.filter((id) => !inGroup.has(id))
           if (unknown.length) {
-            return sendJson(res, 400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
+            return send(400, { error: '这些条目不在目标分组里：' + unknown.join(', ') })
           }
 
           // 整层收敛：ids 可能只列了一部分（比如前端只提交了筛选后可见的那些，
@@ -657,7 +723,7 @@ export default {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'node/reorder') {
@@ -667,12 +733,12 @@ export default {
           const cur = store.load()
           const parentId = body.parentId == null ? ROOT : String(body.parentId)
           const ids = Array.isArray(body.ids) ? body.ids.map(String) : []
-          if (!ids.length) return sendJson(res, 400, { error: 'ids 不能为空' })
+          if (!ids.length) return send(400, { error: 'ids 不能为空' })
 
           const inGroup = new Set(cur.nodes.filter((n) => (n.parentId ?? ROOT) === parentId).map((n) => n.id))
           const unknown = ids.filter((id) => !inGroup.has(id))
           if (unknown.length) {
-            return sendJson(res, 400, { error: '这些分组不在目标层：' + unknown.join(', ') })
+            return send(400, { error: '这些分组不在目标层：' + unknown.join(', ') })
           }
 
           // 同 item/reorder：整层收敛，没列出的按现有顺序补在后面，
@@ -686,7 +752,7 @@ export default {
           const rank = new Map(full.map((id, i) => [id, i]))
           const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'learn') {
@@ -706,7 +772,7 @@ export default {
 
           if (body.kind === 'opener') {
             const cmd = String(body.cmd || '').trim()
-            if (!cmd) return sendJson(res, 400, { error: 'cmd 不能为空' })
+            if (!cmd) return send(400, { error: 'cmd 不能为空' })
             const type = String(body.type || 'file')
             const key = cmd.toLowerCase()
             const bucket = Array.isArray(learned.openers[type]) ? [...learned.openers[type]] : []
@@ -727,7 +793,7 @@ export default {
             learned.openers[type] = bucket
           } else if (body.kind === 'icon') {
             const icon = String(body.icon || '').trim()
-            if (!icon) return sendJson(res, 400, { error: 'icon 不能为空' })
+            if (!icon) return send(400, { error: 'icon 不能为空' })
             const hit = learned.icons.find((o) => o.icon === icon)
             if (hit) {
               hit.count = (Number(hit.count) || 1) + 1
@@ -736,21 +802,25 @@ export default {
               learned.icons.push({ icon, count: 1, lastAt: now })
             }
           } else {
-            return sendJson(res, 400, { error: 'kind 只能是 opener 或 icon' })
+            return send(400, { error: 'kind 只能是 opener 或 icon' })
           }
 
           settings.learned = learned
           store.save({ ...cur, settings })
-          return sendJson(res, 200, state())
+          return send(200, state())
         }
 
         if (method === 'POST' && route === 'settings') {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode', 'lang']) {
             if (body[k] === undefined) continue
-            if (k === 'clipMode') {
+            if (k === 'lang') {
+              // 'auto' 是「跟着 DSH 走」，不是缺一个值。这里不能把 auto 当垃圾
+              // 夹成 'zh'，否则用户选了「跟随」重启一次就变成钉死中文了。
+              settings.lang = ['auto', 'zh', 'en'].includes(body.lang) ? body.lang : 'auto'
+            } else if (k === 'clipMode') {
               // 和 sort 一个道理：枚举就地夹住。这个值决定每条复制时剪贴板里放什么，
               // 写进去一个 'BOTH' 或者 1，客户端就会在每次复制时走到「认不出」那一支。
               settings.clipMode = ['rich', 'both', 'shot'].includes(body.clipMode) ? body.clipMode : 'rich'
@@ -780,7 +850,25 @@ export default {
             } else settings[k] = body[k]
           }
           store.save({ ...cur, settings })
-          return sendJson(res, 200, state())
+          return send(200, state())
+        }
+
+        if (method === 'POST' && route === 'preset/restore') {
+          // 把「默认分组」补回来 —— 只补缺的那几个，已经有的一个字段都不改。
+          //
+          // 为什么必须幂等：用户点一次「还原默认分组」看到多了三个，再点一次
+          // 还是这三个，才敢信这个按钮。要是每点一次都重建，他改过的图标、
+          // 拖好的顺序、改过的名字全被冲掉，这个按钮就成了删不掉的灾难。
+          // 判重的细节（同 id / 同父同名）在 presets.js 里，是纯函数。
+          const body = await readBody(req)
+          const cur = store.load()
+          const lang = body && (body.lang === 'en' || body.lang === 'zh') ? body.lang : 'zh'
+          const merged = mergePresetGroups(cur.nodes, lang, new Date().toISOString())
+          if (!merged.added.length) {
+            return send(200, { ...state(), added: [], skipped: merged.skipped })
+          }
+          store.save({ ...cur, nodes: merged.nodes })
+          return send(200, { ...state(), added: merged.added, skipped: merged.skipped })
         }
 
         if (method === 'POST' && route === 'export/select') {
@@ -794,7 +882,7 @@ export default {
             itemIds: Array.isArray(body.itemIds) ? body.itemIds.map(String) : null,
           })
           void counts
-          return sendJson(res, 200, doc)
+          return send(200, doc)
         }
 
         if (method === 'POST' && route === 'import/preview') {
@@ -806,7 +894,7 @@ export default {
             parentId: body.parentId,
             mergeNodes: body.mergeNodes !== false,
           })
-          return sendJson(res, 200, plan)
+          return send(200, plan)
         }
 
         if (method === 'POST' && route === 'import/apply') {
@@ -821,7 +909,7 @@ export default {
           // 手改过的 json、坏的 id、越界的 openerIndex 都会在这里被理顺。
           const { state: safe, repaired } = normalizeState(out.state)
           store.save(safe)
-          return sendJson(res, 200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+          return send(200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
         }
 
         if (method === 'POST' && route === 'import/bookmarks') {
@@ -836,7 +924,7 @@ export default {
           })
           const cur = store.load()
           const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
-          return sendJson(res, 200, {
+          return send(200, {
             parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
             doc: body.withDoc ? doc : undefined,
             plan,
@@ -851,7 +939,7 @@ export default {
           const { state: next, repaired } = normalizeState(raw)
           const merged = body.mode === 'replace' ? next : mergeState(store.load(), next)
           store.save(merged)
-          return sendJson(res, 200, { ...state(), repaired })
+          return send(200, { ...state(), repaired })
         }
 
         if (method === 'POST' && route === 'open') {
@@ -859,7 +947,7 @@ export default {
           const cur = store.load()
           // 目标只取自保存的记录，绝不接受请求里传来的任意路径
           const item = cur.items.find((it) => it.id === body.id)
-          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+          if (!item) return send(404, { error: '条目不存在' })
 
           const opener =
             Number.isInteger(body.openerIndex) && body.openerIndex >= 0
@@ -869,10 +957,10 @@ export default {
                 : null
 
           const plan = buildOpenPlan({ platform, type: item.type, target: item.target, opener })
-          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+          if (!plan.ok) return send(400, { error: plan.error, plan })
 
           if (body.dryRun) {
-            return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+            return send(200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
           }
 
           const result = await runPlan(plan)
@@ -884,7 +972,7 @@ export default {
             )
             store.save({ ...cur, items })
           }
-          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+          return send(result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
         }
 
         // 「在文件夹中显示」：把资源所在位置在资源管理器里选中/打开。
@@ -893,14 +981,14 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const item = cur.items.find((it) => it.id === body.id)
-          if (!item) return sendJson(res, 404, { error: '条目不存在' })
+          if (!item) return send(404, { error: '条目不存在' })
 
           const plan = buildRevealPlan({ platform, type: item.type, target: item.target })
-          if (!plan.ok) return sendJson(res, 400, { error: plan.error, plan })
+          if (!plan.ok) return send(400, { error: plan.error, plan })
 
-          if (body.dryRun) return sendJson(res, 200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+          if (body.dryRun) return send(200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
           const result = await runPlan(plan)
-          return sendJson(res, result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
+          return send(result.ok ? 200 : 500, { ...result, command: planToCommand(plan) })
         }
 
         if (method === 'POST' && route === 'filter') {
@@ -916,11 +1004,11 @@ export default {
             onlyPinned: Boolean(body.onlyPinned),
             index: buildIndex(s.items),
           })
-          return sendJson(res, 200, { items })
+          return send(200, { items })
         }
 
         if (method === 'GET' && route === 'meta') {
-          return sendJson(res, 200, {
+          return send(200, {
             name,
             version: '0.1.0',
             platform,
@@ -939,7 +1027,7 @@ export default {
           // 后端只把候选和「建议保留」摆出来，删哪些由人在界面上点。
           const cur = store.load()
           const groups = findDuplicateGroups(cur.items)
-          return sendJson(res, 200, {
+          return send(200, {
             groups,
             stats: {
               groups: groups.length,
@@ -955,12 +1043,21 @@ export default {
           // 界面上只用来回答「刚才那次导入成没成」。
           const limit = Number(q.get('limit'))
           const out = audit.read(Number.isFinite(limit) && limit > 0 ? Math.min(limit, 500) : 50)
-          return sendJson(res, 200, { entries: out.entries, stats: out.stats })
+          return send(200, { entries: out.entries, stats: out.stats })
         }
 
-        return sendJson(res, 404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
+        return send(404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
       } catch (e) {
-        return sendJson(res, 500, { error: e?.message || '内部错误' })
+        // 上面那个 `send` 在 try 里，这里在 try 外面，拿不到它 —— 但 500
+        // 同样该是当前语言。所以独立算一次，且**吞掉一切异常**：
+        // 这句话出现的地方，本来就已经有一个错误在飞了。
+        let head = 'Internal error'
+        try {
+          let lang = 'zh'
+          try { lang = toLang(langFromRequest(req, null, store.peek().settings.lang || 'zh')) } catch { lang = 'zh' }
+          head = makeT(lang)('内部错误')
+        } catch { head = 'Internal error' }
+        return sendJson(res, 500, { error: e?.message || head })
       }
     }
 

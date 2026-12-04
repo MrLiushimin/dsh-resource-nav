@@ -1,10 +1,11 @@
 /**
  * 构建：dist/client.src.js → dist/client.js
  *
- * 做三件事，都很便宜（~30ms）：
- *   1) 语法检查（new Function 能编译 = DSH 的加载器能编译）
- *   2) 契约检查（必须出现 __ModuleLoader__.load / slots.register / 相对 API 前缀）
- *   3) 剥掉注释写出去（体积小一点，也避免注释里的括号干扰前缀探测）
+ * 做四件事，都很便宜（~30ms）：
+ *   1) 注入英文字典（src/core/dict.js 的 DICT_EN）——这个 bundle 没有模块系统
+ *   2) 语法检查（new Function 能编译 = DSH 的加载器能编译）
+ *   3) 契约检查（必须出现 __ModuleLoader__.load / slots.register / 相对 API 前缀）
+ *   4) 剥掉注释写出去（体积小一点，也避免注释里的括号干扰前缀探测）
  *
  * 刻意不做：不做打包、不做压缩、不引入 esbuild/rollup。
  * 这个插件的客户端就一个文件，打包器带来的唯一收益是「多一个必须维护的构建链」。
@@ -19,9 +20,46 @@ const root = path.join(here, '..')
 const srcFile = path.join(root, 'dist', 'client.src.js')
 const outFile = path.join(root, 'dist', 'client.js')
 
-const source = fs.readFileSync(srcFile, 'utf8')
-
+const srcText = fs.readFileSync(srcFile, 'utf8')
 const problems = []
+
+/**
+ * 从 src/core/dict.js 里抠出 DICT_EN 那一层字面量。
+ *
+ * 为什么手写解析而不是 import：dict.js 里是给宿主用的 ESM 常量，
+ * 客户端拿不到模块系统；而重新编译一份字典就是「两份真相」，
+ * 一定会有人只改一份。所以这里只认一种形状：'中文' : 'English',
+ */
+function readDictEn() {
+  const dict = fs.readFileSync(path.join(root, 'src', 'core', 'dict.js'), 'utf8')
+  const open = dict.indexOf('export const DICT_EN = {')
+  if (open < 0) throw new Error('src/core/dict.js 里找不到 export const DICT_EN')
+  const close = dict.indexOf('\n}', open)
+  if (close < 0) throw new Error('src/core/dict.js 的 DICT_EN 没有收尾')
+  const body = dict.slice(open, close)
+  const re = /\n\s*'((?:[^'\\]|\\.)*)'\s*:\s*'((?:[^'\\]|\\.)*)'\s*,/g
+  const obj = {}
+  let m
+  while ((m = re.exec(body))) obj[m[1].replace(/\\'/g, "'")] = m[2].replace(/\\'/g, "'")
+  const n = Object.keys(obj).length
+  if (n < 50) throw new Error(`DICT_EN 只解析出 ${n} 条，格式可能变了（要求一行 '原文': 'English',）`)
+  return obj
+}
+
+let dictEn = {}
+try {
+  dictEn = readDictEn()
+} catch (e) {
+  problems.push(e.message)
+}
+
+const dictJson = JSON.stringify(dictEn).replace(/</g, '\\u003c')
+
+if (srcText.indexOf('__DICT_EN__') === -1) {
+  problems.push('client.src.js 里没有 __DICT_EN__ 占位，字典注不进去')
+}
+// 用函数替换：字典里可能出现 $& 这类 replace 的魔法字符
+const source = srcText.replace('__DICT_EN__', () => dictJson)
 
 // 1) 语法
 try {
@@ -65,4 +103,5 @@ fs.mkdirSync(path.dirname(outFile), { recursive: true })
 fs.writeFileSync(outFile, stripped + '\n', 'utf8')
 
 const kb = (Buffer.byteLength(stripped) / 1024).toFixed(1)
-console.log(`✔ dist/client.js  ${kb} KB  （源 ${(Buffer.byteLength(source) / 1024).toFixed(1)} KB）`)
+const n = Object.keys(dictEn).length
+console.log(`✔ dist/client.js  ${kb} KB  （源 ${(Buffer.byteLength(srcText) / 1024).toFixed(1)} KB，英文词条 ${n} 条）`)

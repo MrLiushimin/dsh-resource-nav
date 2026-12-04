@@ -280,6 +280,67 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
   而防抖 250ms 之后面板可能已经重渲过、ref 指向换了新节点。所以滚的时候立刻把数值抄进
   一个普通对象（`pendingScroll`），落盘时读那份快照，不读 DOM。
 
+### 新用户打开就有七个分组，删了也能补回来
+
+空库对老手没什么，对第一次打开的人是**一片空白加一个「＋ 新建分组」**——他不知道要建什么，
+也不知道该建几个。所以新库自带七个一级分组（`src/core/presets.js`）：
+
+| id | 中文 | English | 图标 |
+|---|---|---|---|
+| `nd_preset_project` | 项目 | Projects | 🚀 |
+| `nd_preset_tool` | 工具 | Tools | 🛠 |
+| `nd_preset_bookmark` | 书签栏 | Bookmarks | 🌐 |
+| `nd_preset_folder` | 目录 | Folders | 📁 |
+| `nd_preset_text` | 文本 | Snippets | 📝 |
+| `nd_preset_site` | 常用网站 | Sites | ⭐ |
+| `nd_preset_spare` | 备用 | Spare | 📦 |
+
+四条刻意做法：
+
+- **能删**。它们没有「系统分组」的特权，删掉就是删掉——建一个删不掉的分类，等于在用户家里
+  装一把他打不开的柜子。
+- **删光了不会自己长回来**。只有 `emptyState()`（真的没有存档文件时）会给这七个；
+  `normalizeState` 里**不补**。在 normalize 里补的话，用户清空分组之后每读一次盘就长回来一次。
+- **「还原默认分组」只补缺的，已有的一个字段都不改**。左栏头部的 `↺` 走 `POST preset/restore`：
+  按 id 判重、也按「同一个父分组下的同名」判重（你自己建的「项目」和预设的「项目」是两回事，
+  补一个进去只会让人不知道该点哪个）。已经存在的那一个**名字、图标、顺序、备注全都不动**——
+  把「项目」的图标换成 🍎，点一次还原就变回 🚀，这个按钮就没人敢点第二次。
+  新分组接到根层现有最大 `order` 后面，不会插到 0..6 把用户拖好的顺序挤走。
+- **幂等**。连点两次不该长出第二批：一次补完之后 `added` 为空，后端连盘都不写。
+
+### 界面语言：默认跟着 DSH，也能自己定
+
+设置页（右上 `⚙`）第一段就是语言，三档：**跟随 DSH / 中文 / English**，
+存档字段 `settings.lang`（`'auto' | 'zh' | 'en'`，缺省 `'auto'`）。
+
+| 档 | 什么时候用什么话 |
+|---|---|
+| 跟随 DSH | 读 `ctx.locale.getSnapshot().active`；DSH 换成日文时若没有日文词条，按 `toLang` 归到英文（英文是国际化的公共兜底） |
+| 中文 / English | 存档写了就听存档的，宿主换语言也不动它 |
+
+怎么拿到 DSH 当前语言：**注入 `locale` 服务**（`inject: ['slots', 'locale']`），
+在 `apply(ctx)` 里 `ctx.locale.subscribe(...)` —— 宿主切语言会 bump `revision` 并通知订阅者，
+订阅回调里 `setLangTick(n + 1)` 触发重画。自己解析 `navigator.language` 是错的：那是操作系统的语言，
+跟用户在 DSH 里选的不是一回事。
+
+四个实现上的决定：
+
+- **字典的 key 就是中文原文**（`src/core/dict.js` 的 `DICT_EN`，462 条）。漏翻时显示的是中文，
+  不是 `t.card.empty` 这种键名；改一句中文不用改键；组件里 `T('取消')` 一眼看得出要显示什么。
+- **字典是构建时注入客户端的**。客户端产物是 `new Function(source)` 装出来的裸脚本，**没有模块系统**，
+  `import` 不进来。所以 `scripts/build-client.mjs` 读出 `DICT_EN`、序列化后替换源码里的
+  `__DICT_EN__` 占位符，构建日志里会打「英文词条 462 条」。
+- **宿主也翻**，而且同样拿中文原文当 key：`?lang=` > `body.lang` > `accept-language` >
+  存档 `settings.lang` > 中文。所有回包在 `send()` 这一个边界上把 `error` 字段过一遍字典——
+  host 侧一百来条文案手改必有漏，边界一处不漏。**只翻 `error`**：分组名、条目标题是用户数据，
+  拿去查字典会把真名叫「文件」的分组翻成 File，那是改用户的东西。
+- 客户端每个请求都带 `?lang=`（`withLang()`）。中文时不带——中文是宿主缺省，带上只是把 URL 弄长；
+  而英文界面里冒出一句中文报错，用户会以为是别的插件串过来的。
+
+一个踩过的坑：`'auto'` 不能直接过 `toLang` —— 它会被归成 `en`（`toLang` 的规则是「不是中文就是英文」），
+于是一个从没动过语言设置的人，回包里的报错全成了英文。现在 `savedLang !== 'en'` 时一律当中文；
+客户端那边早就把自己的选择放进 `?lang=` 了，走到「auto 且没有 ?lang=」的只有 curl 和测试。
+
 ### 对话框可以换一个，但下拉不能停在上一份
 
 `ItemEditor` 的分组下拉曾经有一个只在真机上出现的怪状态：`props.nodeId` 明明白白是
@@ -725,7 +786,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 446 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 457 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -861,7 +922,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 446）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 457）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：

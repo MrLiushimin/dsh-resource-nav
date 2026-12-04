@@ -28,11 +28,24 @@ import { loadClient, makeFetch, MR, pickMain, pickSidebar } from './helpers/clie
  * hideClipMode：把回包里的 settings.clipMode 剥掉，模拟**还没认这个字段的旧宿主**
  * （用户改完 host 但还没完全退出 DSH 时就是这个状态）。客户端在这种情况下的
  * 缺省档必须和 emptyState 一致 —— 否则「宿主不认字段」会让复制行为悄悄退化成另一档。
+ *
+ * empty：把新库自带的七个默认分组删掉。理由和 host.routes.test.js 里的 fresh()
+ * 一样 —— 用例想验的是「我摆出来的这几种东西长什么样」，那七个原样躺在
+ * 底下就只是噪音（`nodes[0]` 是项目不是开发、`includes('常用')` 同时命中
+ * 「常用网站」）。要验默认分组本身就别传它。
  */
 async function boot(opt) {
   const hideClipMode = !!(opt && opt.hideClipMode)
+  const empty = !!(opt && opt.empty)
+  // 宿主语言。不传就是中文。验「跟随 DSH」那一档时摆成 en。
+  const lang = (opt && opt.lang) || 'zh'
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-ui-'))
   const host = await mountPlugin({ dshHome: home })
+  if (empty) {
+    for (const k of ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare']) {
+      await host.call('node', { method: 'POST', body: { id: 'nd_preset_' + k, delete: true } })
+    }
+  }
 
   // 客户端请求的是 'resource-nav/xxx'，host handler 收到的是去掉前缀后的 'xxx'
   const fetchStub = makeFetch(async ({ url, method, body }) => {
@@ -46,7 +59,7 @@ async function boot(opt) {
     return { status: r.status, body: r.json }
   })
 
-  const client = loadClient({ fetch: fetchStub })
+  const client = loadClient({ fetch: fetchStub, locale: { active: lang, locales: [{ id: 'zh' }, { id: 'en' }] } })
   const Panel = pickMain(client.captured, 'resource-nav')
   // fakeDocument 要一起带出去：键盘测试得靠它触发 document 级 keydown，
   // 以及喂 `.rnv-menu button` 的假节点给上下键导航用。
@@ -89,7 +102,7 @@ test('bundle 里所有请求都是相对路径（集合代理依赖这个）', a
 })
 
 test('面板首次渲染就拿到服务端 state，并渲染出统计行', async () => {
-  const { Panel, fetchStub } = await boot()
+  const { Panel, fetchStub } = await boot({ empty: true })
   const view = render(Panel)
   await settle()
   view.rerender()
@@ -1003,7 +1016,8 @@ test('设置对话框：三档都在，点一档就存进存档', async () => {
   MR.fire(gear[0], 'click')
   await settle()
 
-  const rows = MR.byClass(view.tree, 'rnv-set-row')
+  // 设置页现在有两组单选：语言 3 行 + 剪贴板 3 行，只数总数会数成 6。
+  const rows = MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'clip')
   assert.equal(rows.length, 3, '三档都得摆出来，不能只给一个下拉让人猜')
   // 默认是 rich（第一档）：微信是这类粘贴最常去的地方，而它只要看到 image/png
   // 就只贴那张图、把文字全丢掉。钉钉要图文一起走右键的「复制成整段图」。
@@ -1036,7 +1050,10 @@ test('设置对话框：刚打开还没动过，不许写着「已保存」', as
   MR.fire(gear[0], 'click')
   await settle()
 
-  assert.equal(MR.byClass(view.tree, 'rnv-set-row').length, 3)
+  assert.equal(
+    MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'clip').length,
+    3,
+  )
   assert.equal(savedText(view.tree), '', '什么都没点就说「已保存」，等于骗人')
   view.unmount()
 })
@@ -1076,7 +1093,7 @@ test('宿主回包里没有 clipMode：客户端自己按 rich 走，不悄悄�
   assert.equal(gear.length, 1)
   MR.fire(gear[0], 'click')
   await settle()
-  const rows = MR.byClass(view.tree, 'rnv-set-row')
+  const rows = MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'clip')
   assert.equal(rows.length, 3)
   assert.equal(rows[0].props['data-on'], '1', '读不到 clipMode 时按 rich 走')
   assert.equal(rows[1].props['data-on'], '0', '不能自己岔到「文字 + 长图」那一档')
@@ -1146,15 +1163,19 @@ test('设置对话框：宿主不认这一档时要说出来，并把勾退回�
   const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
   MR.fire(gear[0], 'click')
   await settle()
-  const before = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
+  // 设置页现在有两组单选：语言 3 行 + 剪贴板 3 行。
+  // 只按行号取必然取错（多出来的 3 行在前面），所以用行上的 data-kind 分清。
+  const setRows = (kind) => MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === kind)
+  assert.deepEqual(setRows('lang').map((r) => r.props['data-on']), ['1', '0', '0'], '语言默认是「跟随 DSH」')
+  const before = setRows('clip').map((r) => r.props['data-on'])
   assert.deepEqual(before, ['1', '0', '0'], '一开始默认 rich')
 
-  MR.fire(MR.byClass(view.tree, 'rnv-set-row')[2], 'click')
+  MR.fire(setRows('clip')[2], 'click')
   await settle()
 
   assert.match(savedText(view.tree), /退出 DSH/, '得说清是宿主没认，不是「保存成功」')
-  const after = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
-  assert.deepEqual(after, ['1', '0', '0'], '没生效就别把勾留在一个假装选中的档上')
+  const after = MR.byClass(view.tree, 'rnv-set-row')
+  assert.deepEqual(after.filter((r) => r.props['data-kind'] === 'clip').map((r) => r.props['data-on']), ['1', '0', '0'], '没生效就别把勾留在一个假装选中的档上')
   view.unmount()
 })
 
@@ -1477,6 +1498,68 @@ test('编辑器里点图片能放大看，卡片上的图不抢点击', async ()
   } finally {
     view.unmount()
   }
+})
+
+/* ---------------- 语言：跟随 DSH / 手选中文 ---------------- */
+
+/**
+ * 「跟随 DSH」那一档的全链验法：宿主语言摆成 en、插件设置留在 auto，
+ * 界面的按钮和左栏都该是英文，而且每个请求都要带上 lang=en。
+ *
+ * 请求那半条容易漏 —— 界面翻了、host 的报错还是中文，用户看到的是
+ * 「英文的界面里突然冒出一句中文」，会怀疑是别的插件干的。
+ */
+test('语言：跟随 DSH 切成英文，界面和请求一起翻', async () => {
+  const { Panel, fetchStub } = await boot({ lang: 'en' })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const names = MR.byClass(view.tree, 'rnv-node-name').map((n) => MR.textOf(n).trim())
+  assert.ok(names.indexOf('All items') !== -1, '跟随 DSH 时左栏该是英文，实际：' + JSON.stringify(names.slice(0, 5)))
+  assert.equal(names.indexOf('全部资源'), -1, '还留着中文那行，说明 applyLang 没在渲染前跑')
+
+  const withLang = fetchStub.calls.filter((c) => /[?&]lang=/.test(String(c.url)))
+  assert.equal(withLang.length, fetchStub.calls.length, '每个请求都得带 lang，漏一个就有一条提示语言不对')
+  assert.match(String(withLang[0].url), /lang=en/)
+  view.unmount()
+})
+
+test('语言：手选中文之后不再跟 DSH 走', async () => {
+  const { Panel, host } = await boot({ lang: 'en' })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  assert.ok(
+    MR.byClass(view.tree, 'rnv-node-name').map((n) => MR.textOf(n).trim()).indexOf('All items') !== -1,
+    'auto 档先得跟成英文',
+  )
+
+  const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
+  MR.fire(gear[0], 'click')
+  await settle()
+
+  const langRows = MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'lang')
+  assert.equal(langRows.length, 3, '跟随 DSH / 中文 / English 三档')
+  assert.equal(langRows[0].props['data-on'], '1', '缺省就是跟随')
+
+  MR.fire(langRows[1], 'click')
+  await settle()
+
+  const st = await host.call('state')
+  assert.equal(st.json.settings.lang, 'zh', '点了中文要真存进去')
+
+  // 关掉设置再读左栏：这会儿它必须回到中文，不能还留在英文
+  const mask = MR.byClass(view.tree, 'rnv-mask')[0]
+  if (mask) MR.fire(mask, 'mousedown')
+  await settle()
+  view.rerender()
+  await settle()
+  const names = MR.byClass(view.tree, 'rnv-node-name').map((n) => MR.textOf(n).trim())
+  assert.ok(names.indexOf('全部资源') !== -1, '选了中文界面就得回来，实际：' + JSON.stringify(names.slice(0, 5)))
+  view.unmount()
 })
 
 test('备份：导出会真的去取 export，并把内容交给下载', async () => {
@@ -2445,7 +2528,7 @@ test('折叠状态写进存档，重开面板还是折着的', async () => {
  * 回来都跳回「全部资源」，层级一深就得重新点一遍。
  */
 test('左栏选过的分组写进存档，重开面板仍停在那一组', async () => {
-  const { Panel, host, fetchStub } = await boot()
+  const { Panel, host, fetchStub } = await boot({ empty: true })
   const p = await host.call('node', { method: 'POST', body: { name: '常用' } })
   const pid = p.json.nodes.find((x) => x.name === '常用').id
   await host.call('item', { method: 'POST', body: { type: 'text', title: '在常用里的', target: '嗯', nodeId: pid } })
@@ -3366,7 +3449,7 @@ test('混了多个分组的「全部资源」里，明细也能拖，而且落�
  * 新条目会默默归到那一组，用户看不出来还以为分组是随机的。
  */
 test('新增明细：分组可以直接选，默认落在当前点进来的那一组', async () => {
-  const { Panel, host } = await boot()
+  const { Panel, host } = await boot({ empty: true })
   const g = await host.call('node', { method: 'POST', body: { name: '开发' } })
   const nodeId = g.json.nodes[0].id
   const g2 = await host.call('node', { method: 'POST', body: { name: '资料' } })

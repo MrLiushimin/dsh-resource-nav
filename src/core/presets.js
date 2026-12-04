@@ -1,0 +1,129 @@
+/**
+ * 开箱自带的第一级分组。
+ *
+ * 为什么要有：新装一个资源导航，左栏是一片空白 + 「还没有分组」。用户第一眼
+ * 看见的是「这东西要我自己搭」，而不是「我往里丢东西就行」—— 大多数人在这一步
+ * 就退出了。默认分组的作用是给出一张「这张表该长什么样」的样例。
+ *
+ * 三条硬规矩（都来自用户原话「可以删除,也可以还原默认分组,但是还原默认分组
+ * 不会动已有分组」）：
+ *
+ *   1. 能删。新建库时塞进去，之后和普通分组完全一样，删了就是删了 ——
+ *      不能有「系统分组删不掉」这种特权，那会让人觉得面板不听自己的。
+ *   2. 能还原。但还原 **只补缺的**，一个已有字段都不改。
+ *   3. 不改已有分组。所以判重不能只看 id：用户自己建的「项目」和预设的
+ *      「项目」是两个 id、同一个名字，按 id 判重会并出两个「项目」来。
+ *      按「同一父级 + 同名」判重（和导入时那条规则同一个理由）。
+ *
+ * 名字存成 { zh, en } 而不是直接存字符串：默认分组是唯一一批「由插件起名字」
+ * 的分组，用户在英文界面下看到的应该是 Projects 而不是「项目」。用户自己起的
+ * 名字当然不翻 —— 那是他的字，不是我们的文案。
+ */
+
+/** 预设分组的固定 id 前缀。改这个前缀等于让所有老库的预设分组「变成新的」。 */
+const ID_PREFIX = 'nd_preset_'
+
+/**
+ * 七个一级分组。
+ *
+ * 为什么是这七个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
+ * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文本 / 常用网站 / 备用），
+ * 覆盖了资源导航的六种类型 —— 项目=文件夹、工具=应用、书签栏=网址、
+ * 目录=文件夹、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
+ * 顺序按「一天里点得最多的排在前面」。
+ */
+export const PRESET_GROUPS = [
+  { key: 'project', icon: '🚀', order: 0, name: { zh: '项目', en: 'Projects' } },
+  { key: 'tool', icon: '🛠', order: 1, name: { zh: '工具', en: 'Tools' } },
+  { key: 'bookmark', icon: '🌐', order: 2, name: { zh: '书签栏', en: 'Bookmarks' } },
+  { key: 'folder', icon: '📁', order: 3, name: { zh: '目录', en: 'Folders' } },
+  { key: 'text', icon: '📝', order: 4, name: { zh: '文本', en: 'Snippets' } },
+  { key: 'site', icon: '⭐', order: 5, name: { zh: '常用网站', en: 'Sites' } },
+  { key: 'spare', icon: '📦', order: 6, name: { zh: '备用', en: 'Spare' } },
+]
+
+export function presetNodeId(key) {
+  return ID_PREFIX + key
+}
+
+export function isPresetNodeId(id) {
+  return String(id || '').indexOf(ID_PREFIX) === 0
+}
+
+/** 预设分组名按语言取。lang 只认 'zh' / 'en'，别的当 zh。 */
+export function presetName(item, lang) {
+  const name = item && item.name
+  if (!name || typeof name !== 'object') return ''
+  return lang === 'en' ? name.en || name.zh : name.zh || name.en
+}
+
+/**
+ * 生成预设分组的 node 列表（挂根）。
+ *
+ * `now` 由调用方给：emptyState() 是个纯函数，不自己去摸时钟 ——
+ * 同一个输入必须永远得到同一个输出，否则测试没法断言。
+ */
+export function presetNodes(lang, now = '') {
+  return PRESET_GROUPS.map((g) => ({
+    id: presetNodeId(g.key),
+    name: presetName(g, lang),
+    parentId: null,
+    order: g.order,
+    icon: g.icon,
+    note: '',
+    createdAt: now,
+  }))
+}
+
+/** 同名判定用的键：同一父级 + 去掉首尾空白 + 不分大小写 */
+function nameKey(parentId, name) {
+  return String(parentId == null ? 'ROOT' : parentId) + '\u0000' + String(name || '').trim().toLowerCase()
+}
+
+/**
+ * 把缺的预设分组补进去 —— 「还原默认分组」的全部逻辑。
+ *
+ * 两个判重条件任一命中就跳过：
+ *   · 已经有这个 id 的分组（预设分组本身还在，可能被改过名字/图标）
+ *   · 根上已经有一个同名分组（用户自己建过一个「项目」）
+ *
+ * 只补不改：已存在的分组连 icon / order 都不碰。用户把「项目」的图标换成 🍎，
+ * 还原一次就变回 🚀，那这个按钮没人敢点第二次。
+ *
+ * @returns {{ nodes: Array, added: Array<{id,name}>, skipped: number }}
+ *          nodes 是**合并后的完整列表**，added 是这次真的补进去的。
+ */
+export function mergePresetGroups(nodes, lang, now = '') {
+  const list = Array.isArray(nodes) ? nodes.slice() : []
+  const byId = new Set()
+  const byName = new Set()
+  for (const n of list) {
+    if (!n || typeof n !== 'object') continue
+    byId.add(String(n.id || ''))
+    byName.add(nameKey(n.parentId, n.name))
+  }
+
+  const added = []
+  let skipped = 0
+  for (const node of presetNodes(lang, now)) {
+    if (byId.has(node.id) || byName.has(nameKey(node.parentId, node.name))) {
+      skipped += 1
+      continue
+    }
+    // 同层的 order 可能已经被占：放到末尾，不要硬塞进 0..6 挤走用户拖好的顺序
+    let maxOrder = -1
+    for (const n of list) {
+      if (!n || typeof n !== 'object') continue
+      if (String(n.parentId == null ? 'ROOT' : n.parentId) !== 'ROOT') continue
+      const o = Number.isFinite(n.order) ? n.order : 0
+      if (o > maxOrder) maxOrder = o
+    }
+    const placed = { ...node, order: maxOrder + 1 }
+    list.push(placed)
+    byId.add(placed.id)
+    byName.add(nameKey(placed.parentId, placed.name))
+    added.push({ id: placed.id, name: placed.name })
+  }
+
+  return { nodes: list, added, skipped }
+}

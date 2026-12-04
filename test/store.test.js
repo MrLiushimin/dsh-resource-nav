@@ -21,10 +21,25 @@ import {
 test('emptyState 是稳定结构，schemaVersion 对得上', () => {
   const s = emptyState()
   assert.equal(s.schemaVersion, SCHEMA_VERSION)
-  assert.deepEqual(s.nodes, [])
+  // 新库自带七个一级分组 —— 第一眼看到的不是一张白纸。
+  //
+  // 这里断言的是「它们的 id 就是那七个预设」，不是断言节点全等于某个大对象：
+  // 后者每次给预设加个字段（比如 note）都要来改一遍测试，等于把实现复述一遍。
+  assert.deepEqual(
+    s.nodes.map((n) => n.id),
+    ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k),
+  )
+  assert.deepEqual(s.nodes.map((n) => n.name), ['项目', '工具', '书签栏', '目录', '文本', '常用网站', '备用'])
+  assert.deepEqual(s.nodes.map((n) => n.order), [0, 1, 2, 3, 4, 5, 6])
+  assert.ok(s.nodes.every((n) => n.parentId === null), '预设分组都是一级的')
   assert.deepEqual(s.items, [])
   assert.equal(s.settings.view, 'board')
   assert.equal(s.settings.theme, 'auto')
+  assert.equal(s.settings.lang, 'auto', '语言默认跟随 DSH')
+})
+
+test('emptyState 不摸时钟：两份摆出来必须一模一样', () => {
+  assert.deepEqual(emptyState(), emptyState())
 })
 
 test('normalizeState 对垃圾输入永远返回可用状态，不抛错', () => {

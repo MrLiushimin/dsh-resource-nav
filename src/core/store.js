@@ -9,13 +9,32 @@
 
 import { normalizeNodes, nextOrder, ROOT } from './tree.js'
 import { ITEM_TYPES } from './query.js'
+import { presetNodes } from './presets.js'
 
 export const SCHEMA_VERSION = 1
+
+/**
+ * 空库的「最后修改时间」—— 固定成一个不可能有真实含义的时刻。
+ *
+ * 为什么不写 `new Date().toISOString()`：emptyState 之后到处都在拿它比
+ * 「这份东西有没有变过」，而一个每次调用都不同的值会让
+ * `assert.deepEqual(emptyState(), emptyState())` 这种最基本的纯函数性质失效 ——
+ * 测试里第一件事就是把两份 emptyState 摆平，摆不平的纯函数不算纯函数。
+ */
+export const EPOCH = new Date(0).toISOString()
 
 export function emptyState() {
   return {
     schemaVersion: SCHEMA_VERSION,
-    nodes: [],
+    // 新建的库自带七个一级分组（见 presets.js）。
+    //
+    // 为什么不是空的：空库打开是一张白纸 + 一句「还没有分组」，用户第一眼
+    // 看到的是「这东西要我自己搭」。默认分组给的是「这张表该长什么样」的样例，
+    // 之后和普通分组完全一样 —— 能改名、能删掉。
+    //
+    // 只在 emptyState 里给，normalizeState 里**不补**：用户要是把这七个删光了，
+    // 说明他就想要空的；每次读盘又长回来会让人以为删不掉。
+    nodes: presetNodes('zh', EPOCH),
     items: [],
     settings: {
       view: 'board', // board | list
@@ -80,6 +99,12 @@ export function emptyState() {
       // 钉钉要图文一起时不必改这里 —— 文本条目右键有「🖼 复制成整段图」，
       // 那一下只放 png，钉钉不会弹选择框，直接贴全。
       clipMode: 'rich',
+      // 面板语言：'auto' 跟着 DSH 走，'zh' / 'en' 是自己钉死的。
+      //
+      // 为什么默认是 auto 而不是 zh：这插件装在 DSH 里，用户很可能已经把
+      // DSH 自己切成了 English。资源导航是同一块屏幕上的一个面板，
+      // 它只有一半是英文、会显得像个没做完的东西。
+      lang: 'auto',
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
       collapsed: {},
@@ -402,6 +427,10 @@ export function normalizeState(raw) {
     // 缺省必须和 emptyState 里那一行保持一致，两处写岔了会变成
     // 「新库是 rich、读一次盘就变 both」这种鬼打墙。
     clipMode: ['rich', 'both', 'shot'].includes(s.clipMode) ? s.clipMode : 'rich',
+    // 语言：'auto' 跟随 DSH，'zh' / 'en' 是手选的。别的一律回落 auto ——
+    // 存过 'zh-CN' / '中文' 这类值（手改存档最常见）时照原样带下去，
+    // 客户端就会拿一个认不出来的 lang 去查字典，界面看起来像没翻译完。
+    lang: ['auto', 'zh', 'en'].includes(s.lang) ? s.lang : 'auto',
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
     collapsed: collapsedOf(s.collapsed, nodeIds),

@@ -26,13 +26,158 @@ window.__ModuleLoader__.load({
     // 这个字面量同时被集合的 detectClientPrefixes 用来识别后端前缀，别改格式
     var API = 'resource-nav/'
 
+    /* ---------------- 语言 ---------------- */
+
+    /**
+     * 英文字典由 scripts/build-client.mjs 从 src/core/dict.js 读出来注入到这里。
+     * 为什么是「中文原句当键」而不是 key:value：这个面板的文案天天改，
+     * 拿原文当键的话，改一句的代价只是「这条暂时还是中文」，读得懂；
+     * 漏翻也只会露出中文，不会露出 rnv.card.empty 这种给人看的键名。
+     */
+    /* ---------------- i18n ---------------- */
+    //
+    // 客户端这一层要自己带一份「换谁显示什么」：DSH 的 locale 服务只告诉
+    // 你当前是哪种语言，不会替你翻字。而客户端产物没有模块系统（是
+    // new Function 装出来的裸脚本），所以字典由构建脚本注入成字面量。
+    //
+    // 字典是「中文原文 → English」。key 用原文而不是 t.card.empty 这种
+    // 名字的三个好处：漏翻时显示的是中文而不是键名；改一句中文不改键；
+    // 组件里 T('取消') 一眼看得出显示什么。
+    var DICT_EN = __DICT_EN__
+
+    /* ---------------- 模块内部状态 ---------------- */
+
+    // 插件 ctx。apply(ctx) 是唯一拿得到它的地方，Panel 只能间接读。
+    var PLUGIN_CTX = null
+    // 这一帧用哪种语言。T() 读它。
+    var CUR_LANG = 'zh'
+    // 用户选的（'auto' | 'zh' | 'en'），每次渲染由 Panel 从存档里刷进来。
+    var LANG_PREF = 'auto'
+    // 已经生效的那一种，用来判断要不要通知别人重画。
+    var LANG_NOW = 'zh'
+    // 谁在等语言变化（Panel 挂载时登记，卸载时撤掉）。
+    var LANG_WATCHERS = []
+
+    /** 一次翻译。不是英文、或字典里没有，原样返回中文。 */
+    function T(zh) {
+      return CUR_LANG === 'en' && DICT_EN[zh] ? DICT_EN[zh] : zh
+    }
+
+    /** 'zh-TW' / 'en-US' / 空 → 'zh' | 'en'。只看前缀，够用且不会误判。 */
+    function toLang(raw) {
+      return String(raw || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'
+    }
+
+    /** 宿主（DSH 自己）现在什么语言。拿不到就空串，交给下面继续猜。 */
+    function systemLang() {
+      try {
+        var loc = PLUGIN_CTX && PLUGIN_CTX.locale
+        var active = loc && loc.getSnapshot ? loc.getSnapshot().active : ''
+        if (active) return String(active)
+      } catch (e) {
+        // 宿主没装 locale 服务。不影响面板，往下猜。
+      }
+      return ''
+    }
+
+    /** 按 DSH 的语言猜（旧宿主没有 locale 服务时）。只会回 'zh' | 'en'。 */
+    function navigatorLang() {
+      var nav = typeof navigator === 'undefined' ? null : navigator
+      var list = nav && nav.languages && nav.languages.length ? nav.languages : nav && nav.language ? [nav.language] : []
+      for (var i = 0; i < list.length; i += 1) {
+        var v = String(list[i] || '')
+        if (/^zh/i.test(v)) return 'zh'
+        if (/^en/i.test(v)) return 'en'
+      }
+      return ''
+    }
+
+    /**
+     * 存档里的 lang（'auto' | 'zh' | 'en'）→ 这一帧真的用哪种。
+     *
+     * auto 走 DSH 当前语言；旧宿主没有 locale 服务时按浏览器猜；
+     * 都猜不出来当中文 —— 这个面板第一批文案全是中文，猜成英文会半页没翻。
+     */
+    function resolveLang(raw, system) {
+      if (raw === 'zh' || raw === 'en') return raw
+      if (system) return toLang(system)
+      return navigatorLang() || 'zh'
+    }
+
+    /**
+     * TYPES / CLIP_MODE_ITEMS 是模块级常量，加载时算一次就把中文冻住了。
+     * 所以先把原文记下来，每次切语言再改写 ——
+     * 数组本身还是那一份，labelOf 之类旧代码一行都不用动。
+     */
+    function rememberZh(list) {
+      for (var i = 0; i < list.length; i += 1) {
+        var o = list[i]
+        if (o.label && o.zhLabel === undefined) o.zhLabel = o.label
+        if (o.hint && o.zhHint === undefined) o.zhHint = o.hint
+      }
+    }
+
+    function applyLang(lang) {
+      CUR_LANG = lang === 'en' ? 'en' : 'zh'
+      rememberZh(TYPES)
+      rememberZh(CLIP_MODE_ITEMS)
+      for (var i = 0; i < TYPES.length; i += 1) {
+        if (TYPES[i].zhLabel !== undefined) TYPES[i].label = T(TYPES[i].zhLabel)
+      }
+      for (var j = 0; j < CLIP_MODE_ITEMS.length; j += 1) {
+        if (CLIP_MODE_ITEMS[j].zhLabel !== undefined) CLIP_MODE_ITEMS[j].label = T(CLIP_MODE_ITEMS[j].zhLabel)
+        if (CLIP_MODE_ITEMS[j].zhHint !== undefined) CLIP_MODE_ITEMS[j].hint = T(CLIP_MODE_ITEMS[j].zhHint)
+      }
+    }
+
+    /**
+     * 把「用户选的」和「宿主现在的」合起来算一遍，变了就叫醒订阅方。
+     *
+     * 为什么用一份模块级的表、而不挂在 React state 上：DSH 换语言发生在
+     * 插件外面（宿主设置），apply() 里能订阅到，但那里拿不到 Panel 的 setState。
+     */
+    function syncLang(pref) {
+      LANG_PREF = pref === 'zh' || pref === 'en' ? pref : 'auto'
+      var next = resolveLang(LANG_PREF, systemLang())
+      if (next === LANG_NOW) {
+        applyLang(next)
+        return next
+      }
+      LANG_NOW = next
+      applyLang(next)
+      var list = LANG_WATCHERS.slice()
+      for (var i = 0; i < list.length; i += 1) {
+        try { list[i](next) } catch (e) { /* 一个订阅方炸了不该拖累别的 */ }
+      }
+      return next
+    }
+
+    /**
+     * 「语言可能变了」—— 只通知，不算、不写。
+     *
+     * 谁订阅：Panel（换语言要重画）。DSH 那边切语言时 apply() 里调它。
+     */
+    function notifyLang() {
+      var list = LANG_WATCHERS.slice()
+      for (var i = 0; i < list.length; i += 1) {
+        try { list[i]() } catch (e) { /* 一个订阅方炸了不该拖累别的 */ }
+      }
+    }
+
+    function watchLang(fn) {
+      LANG_WATCHERS.push(fn)
+      return function () {
+        var k = LANG_WATCHERS.indexOf(fn)
+        if (k >= 0) LANG_WATCHERS.splice(k, 1)
+      }
+    }
     var TYPES = [
-      { v: 'url', label: '网址', glyph: '🌐' },
-      { v: 'file', label: '文件', glyph: '📄' },
-      { v: 'folder', label: '文件夹', glyph: '📁' },
-      { v: 'app', label: '应用', glyph: '🚀' },
-      { v: 'text', label: '文本', glyph: '✎' },
-      { v: 'cmd', label: '命令', glyph: '⌘' },
+      { v: 'url', label: T('网址'), glyph: '🌐' },
+      { v: 'file', label: T('文件'), glyph: '📄' },
+      { v: 'folder', label: T('文件夹'), glyph: '📁' },
+      { v: 'app', label: T('应用'), glyph: '🚀' },
+      { v: 'text', label: T('文本'), glyph: '✎' },
+      { v: 'cmd', label: T('命令'), glyph: '⌘' },
     ]
     var TYPE_MAP = {}
     TYPES.forEach(function (t) { TYPE_MAP[t.v] = t })
@@ -67,17 +212,36 @@ window.__ModuleLoader__.load({
     // 编辑器只拿得到 props.state，所以从那份 state 里现查 —— 不额外存一份
     // 名字快照，省得分组改名之后提示还显示旧名。
     function nodeNameOf(state, nodeId) {
-      if (nodeId === null || nodeId === undefined || nodeId === 'ROOT') return '最外层'
+      if (nodeId === null || nodeId === undefined || nodeId === 'ROOT') return T('最外层')
       var nodes = (state && state.nodes) || []
       for (var i = 0; i < nodes.length; i += 1) {
         if (nodes[i].id === nodeId) return nodes[i].name
       }
       // 目标是「已经删掉的分组」：分组删掉时条目会被挪走，正常走不到这里，
       // 但手改过的 json 可能留下悬空 nodeId，如实说一句比显示空白好。
-      return '（已删除的分组）'
+      return T('（已删除的分组）')
     }
 
     /* ---------------- HTTP ---------------- */
+
+    /**
+     * 给请求带上「请用哪种语言回答我」。
+     *
+     * 为什么要带：host 侧的报错（「分组不存在：xxx」「找不到程序 …」）
+     * 是拼好之后发的，它没法回头改。而界面上的错误提示是原样显示的，
+     * 于是英文界面里会冒出一句中文 —— 用户会以为那是别的地方坏了。
+     * 带上之后 host 按这个翻，客户端一个字都不用动。
+     *
+     * 为什么不只用 accept-language：浏览器那个头是系统语言，跟用户在
+     * 插件里手选的「中文」没有关系。用户选中文、系统英文时，错误提示
+     * 应该跟界面一致（中文），而不是跟系统一致。
+     */
+    function withLang(url) {
+      // 中文是宿主的缺省，不必带（带了 URL 会变，用户复制出来的接口链接也更长）。
+      if (LANG_NOW === 'zh') return url
+      var sep = url.indexOf('?') >= 0 ? '&' : '?'
+      return url + sep + 'lang=' + LANG_NOW
+    }
 
     function req(path, opt) {
       opt = opt || {}
@@ -88,12 +252,12 @@ window.__ModuleLoader__.load({
       // 表现是「改了设置再点一次没反应、刷新页面才生效」。服务端那边也带
       // no-store，但客户端显式声明才能挡住中间层与 BFCache 的差异。
       if (init.cache === undefined) init.cache = 'no-store'
-      return fetch(API + path, init).then(function (r) {
+      return fetch(withLang(API + path), init).then(function (r) {
         return r.text().then(function (text) {
           var json = null
           try { json = text ? JSON.parse(text) : null } catch (e) { json = null }
           if (!r.ok) {
-            var err = new Error((json && json.error) || ('请求失败 ' + r.status))
+            var err = new Error((json && json.error) || (T('请求失败 ') + r.status))
             err.status = r.status
             err.data = json
             throw err
@@ -107,7 +271,7 @@ window.__ModuleLoader__.load({
     // 这几处拿的是「候选清单 / 全量导出」，同样是当前状态；漏掉它们时
     // 浏览器会对 GET 走启发式缓存，表现为「刚装的程序在候选里看不到」。
     function rawFetch(path) {
-      return fetch(API + path, { cache: 'no-store' })
+      return fetch(withLang(API + path), { cache: 'no-store' })
     }
 
     /* ---------------- 样式 ---------------- */
@@ -404,7 +568,7 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: { position: 'relative' } },
-        h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, '⇅ 备份'),
+        h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, T('⇅ 备份')),
         open
           ? h(
               'div',
@@ -413,15 +577,15 @@ window.__ModuleLoader__.load({
                 style: { left: 'auto', right: 0, top: 'calc(100% + 4px)', position: 'absolute' },
                 onMouseDown: function (e) { e.stopPropagation() },
               },
-              h('button', { onClick: function () { setOpen(false); props.onExport() } }, '⬇ 导出成 JSON 文件（全量备份）'),
-              h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, '🎯 挑着导出…（只导一部分）'),
+              h('button', { onClick: function () { setOpen(false); props.onExport() } }, T('⬇ 导出成 JSON 文件（全量备份）')),
+              h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, T('🎯 挑着导出…（只导一部分）')),
               h('hr'),
-              h('button', { onClick: function () { setOpen(false); props.onImport() } }, '⬆ 导入…（逐条决定冲突）'),
-              h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, '🔖 导入浏览器书签…'),
+              h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入…（逐条决定冲突）')),
+              h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, T('🔖 导入浏览器书签…')),
               h('hr'),
-              h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, '🔍 查重复…（同一个东西进了好几份）'),
+              h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, T('🔍 查重复…（同一个东西进了好几份）')),
               h('hr'),
-              h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, '⇄ 用备份替换全部'),
+              h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, T('⇄ 用备份替换全部')),
             )
           : null,
         open ? h('div', { style: { position: 'fixed', inset: 0, zIndex: 54 }, onMouseDown: function () { setOpen(false) } }) : null,
@@ -437,39 +601,55 @@ window.__ModuleLoader__.load({
     var CLIP_MODE_ITEMS = [
       {
         v: 'rich',
-        label: '文字 + 富文本',
-        hint: '微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。',
+        label: T('文字 + 富文本'),
+        hint: T('微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。'),
       },
       {
         v: 'both',
-        label: '文字 + 整段长图',
-        hint: '钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。',
+        label: T('文字 + 整段长图'),
+        hint: T('钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。'),
       },
       {
         v: 'shot',
-        label: '只给整段长图',
-        hint: '不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。',
+        label: T('只给整段长图'),
+        hint: T('不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。'),
       },
     ]
 
+    // 语言三档。和剪贴板一样「点了立刻存」，不收表单。
+    var LANG_ITEMS = [
+      { v: 'auto', label: T('跟随 DSH'), hint: T('DSH 是中文就是中文；它切英文，这个面板也跟着切。') },
+      { v: 'zh', label: T('中文'), hint: T('不管 DSH 用哪种语言，这个面板都是中文。') },
+      { v: 'en', label: 'English', hint: T('面板里的按钮、提示、类型名都用英文；你自己起的分组名不会被翻。') },
+    ]
+
+    /**
+     * 设置：剪贴板三档 + 语言三档。
+     *
+     * 两条都是「点了立刻存」，不是表单提交 —— 关掉对话框的时候，
+     * 已经生效的东西不该还有一次确认的机会。
+     */
     function SettingsDialog(props) {
       var st = props.state
       var cur = (st && st.settings && st.settings.clipMode) || 'rich'
       var pickSt = useState(cur)
       var pick = pickSt[0]
       var setPick = pickSt[1]
+      var langCur = (st && st.settings && st.settings.lang) || 'auto'
+      var langSt = useState(langCur)
+      var lang = langSt[0]
+      var setLangPick = langSt[1]
       var busySt = useState(false)
       var busy = busySt[0]
       var setBusy = busySt[1]
       // 刚打开时什么都没动过，脚底下写「已保存」是在说谎 —— 用户会以为上次
-      // 那个勾就是刚存下的。所以只有在真的点过一档、并且宿主确认收下了之后
-      // 才说「已保存」；宿主不认这一档就直说，别让人以为切好了。
+      // 那个勾就是刚存下的。所以只有真点过一档、宿主也确认收下了才说。
       var savedSt = useState('') // '' | 'saved' | 'stale'
       var saved = savedSt[0]
       var setSaved = savedSt[1]
 
-      // 点了就存，不做「保存」按钮：只有一个设置项，多一步确认反而要猜
-      // 「我到底存了没有」。存完留着对话框，方便连着试另外两档。
+      // 点了就存，不做「保存」按钮：多一步确认反而要猜「我到底存了没有」。
+      // 存完留着对话框，方便连着试另一档。
       function choose(v) {
         if (busy || v === pick) return
         var was = pick
@@ -481,51 +661,81 @@ window.__ModuleLoader__.load({
           if (ok) {
             setSaved('saved')
           } else {
-            // 宿主没认：先把勾退回原位，不然界面上显示的是一个没生效的档，
-            // 用户关掉对话框再打开又会看到旧值 —— 像插件在抽风。
+            // 宿主没认：把勾退回原位。否则界面上显示一个没生效的档，
+            // 关掉再打开又是旧值 —— 看着像插件在抽风。
             setPick(was)
             setSaved('stale')
           }
         })
       }
 
+      function chooseLang(v) {
+        if (busy || v === lang) return
+        var was = lang
+        setLangPick(v)
+        setBusy(true)
+        setSaved('')
+        props.onSaveLang(v, function (ok) {
+          setBusy(false)
+          if (ok) {
+            setSaved('saved')
+          } else {
+            setLangPick(was)
+            setSaved('stale')
+          }
+        })
+      }
+
+      function rows(list, onPick, model, kind) {
+        return list.map(function (it) {
+          var on = model === it.v
+          return h('div', {
+            key: it.v,
+            'data-kind': kind,
+            className: 'rnv-set-row',
+            'data-on': on ? '1' : '0',
+            role: 'radio',
+            'aria-checked': on ? 'true' : 'false',
+            tabIndex: 0,
+            onClick: function () { onPick(it.v) },
+            onKeyDown: function (e) {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(it.v) }
+            },
+          },
+            h('div', { className: 'rnv-set-t' }, (on ? '● ' : '○ ') + it.label),
+            h('div', { className: 'rnv-set-d' }, it.hint),
+          )
+        })
+      }
+
       return h(
         Dialog,
-        { label: '设置', onCancel: props.onCancel, onSubmit: null },
-        h('h3', { className: 'rnv-dialog-title' }, '⚙ 设置'),
-        h('div', { className: 'rnv-set-h' }, '复制带图的文本时，剪贴板里放什么'),
+        { label: T('设置'), onCancel: props.onCancel, onSubmit: null },
+        h('h3', { className: 'rnv-dialog-title' }, T('⚙ 设置')),
+
+        h('div', { className: 'rnv-set-h' }, T('语言')),
         h('div', { className: 'rnv-set-note' },
-          '钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ' +
-          '两边没法同时满足，只能选一档。选完点一下卡片就能试。'),
-        h('div', { className: 'rnv-set-list' },
-          CLIP_MODE_ITEMS.map(function (it) {
-            return h('div', {
-              key: it.v,
-              className: 'rnv-set-row',
-              'data-on': pick === it.v ? '1' : '0',
-              role: 'radio',
-              'aria-checked': pick === it.v ? 'true' : 'false',
-              tabIndex: 0,
-              onClick: function () { choose(it.v) },
-              onKeyDown: function (e) {
-                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(it.v) }
-              },
-            },
-              h('div', { className: 'rnv-set-t' }, (pick === it.v ? '● ' : '○ ') + it.label),
-              h('div', { className: 'rnv-set-d' }, it.hint),
-            )
-          }),
-        ),
+          T('默认跟随 DSH。它在宿主设置里是哪种语言，这里就是哪种。')),
+        h('div', { className: 'rnv-set-list', 'data-kind': 'lang' }, rows(LANG_ITEMS, chooseLang, lang, 'lang')),
+
+        h('div', { className: 'rnv-set-gap' }),
+        h('div', { className: 'rnv-set-h' }, T('复制带图的文本时，剪贴板里放什么')),
+        h('div', { className: 'rnv-set-note' },
+          T('钉钉会把富文本里的图剥掉，微信又会因为剪贴板里有图片而把文字全丢掉 —— ') +
+          T('两边没法同时满足，只能选一档。选完点一下卡片就能试。')),
+        h('div', { className: 'rnv-set-list', 'data-kind': 'clip' }, rows(CLIP_MODE_ITEMS, choose, pick, 'clip')),
+
         h('div', { className: 'rnv-dialog-foot' },
           h('span', { className: 'rnv-expcount rnv-set-save', 'data-stale': saved === 'stale' ? '1' : '0' },
-            busy ? '保存中…'
-              : saved === 'saved' ? '已保存'
-                : saved === 'stale' ? '宿主还没认这一档：退出 DSH 再打开'
+            busy ? T('保存中…')
+              : saved === 'saved' ? T('已保存')
+                : saved === 'stale' ? T('宿主还没认这一档：退出 DSH 再打开')
                   : ''),
-          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: props.onCancel }, '好了'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: props.onCancel }, T('好了')),
         ),
       )
     }
+
 
     /* ---------------- 文件选择 / 下载 ---------------- */
 
@@ -550,7 +760,7 @@ window.__ModuleLoader__.load({
             if (onError) onError(e)
           }
         }
-        reader.onerror = function () { if (onError) onError(new Error('读不了这个文件')) }
+        reader.onerror = function () { if (onError) onError(new Error(T('读不了这个文件'))) }
         reader.readAsText(file)
       }
       input.click()
@@ -592,7 +802,7 @@ window.__ModuleLoader__.load({
             if (onError) onError(e)
           }
         }
-        reader.onerror = function () { if (onError) onError(new Error('这张图读不了')) }
+        reader.onerror = function () { if (onError) onError(new Error(T('这张图读不了'))) }
         reader.readAsDataURL(file)
       }
       input.click()
@@ -702,7 +912,7 @@ window.__ModuleLoader__.load({
         flushText()
         if (usedImages >= maxImages) {
           // 卡片上只放第一张：多张缩略图会把一张卡片撑到占满整块看板
-          out.push(h('div', { key: 'rm' + out.length, className: 'rnv-rt-more' }, '…还有更多图，点开看'))
+          out.push(h('div', { key: 'rm' + out.length, className: 'rnv-rt-more' }, T('…还有更多图，点开看')))
           continue
         }
         usedImages += 1
@@ -713,12 +923,12 @@ window.__ModuleLoader__.load({
           className: 'rnv-rt-img',
           src: assetUrl(p.name),
           alt: p.alt || '',
-          title: compact ? (p.alt || p.name) : '点一下看大图',
+          title: compact ? (p.alt || p.name) : T('点一下看大图'),
           zoom: !compact,
         }))
       }
       flushText()
-      if (!out.length) return h('div', { className: 'rnv-rt-line' }, '（空）')
+      if (!out.length) return h('div', { className: 'rnv-rt-line' }, T('（空）'))
       return h('div', { className: compact ? 'rnv-rt rnv-rt-compact' : 'rnv-rt' }, out)
     }
 
@@ -746,7 +956,7 @@ window.__ModuleLoader__.load({
         className: props.className || 'rnv-rt-img',
         src: src,
         alt: alt,
-        title: props.title || (zoomable ? '点一下看大图' : alt || ''),
+        title: props.title || (zoomable ? T('点一下看大图') : alt || ''),
         'data-zoomable': zoomable ? '1' : '0',
         onClick: zoomable
           ? function (e) {
@@ -768,7 +978,7 @@ window.__ModuleLoader__.load({
             className: 'rnv-zoom',
             role: 'button',
             tabIndex: '0',
-            title: '点一下 / 按 Esc 关掉',
+            title: T('点一下 / 按 Esc 关掉'),
             onClick: function (e) {
               if (e && e.stopPropagation) e.stopPropagation()
               setOpen(false)
@@ -781,7 +991,7 @@ window.__ModuleLoader__.load({
             },
           },
           h('img', { className: 'rnv-zoom-pic', src: src, alt: alt }),
-          h('span', { className: 'rnv-zoom-tip' }, '点一下关掉'))
+          h('span', { className: 'rnv-zoom-tip' }, T('点一下关掉')))
           : null,
       )
     }
@@ -827,7 +1037,7 @@ window.__ModuleLoader__.load({
       var out = ''
       for (var i = 0; i < parts.length; i += 1) {
         if (parts[i].kind === 'text') { out += parts[i].text; continue }
-        out += parts[i].alt ? '[' + parts[i].alt + ']' : '[图片]'
+        out += parts[i].alt ? '[' + parts[i].alt + ']' : T('[图片]')
       }
       return out.replace(/\n{3,}/g, '\n\n').trim()
     }
@@ -835,10 +1045,10 @@ window.__ModuleLoader__.load({
     /**
      * 纯文字版（给剪贴板的 `text/plain` 那一格）。
      *
-     * 和 stripRich 的区别：stripRich 会留下 `[粘贴的图]` 这种占位符 ——
+     * 和 stripRich 的区别：stripRich 会留下 T('[粘贴的图]') 这种占位符 ——
      * 那是「环境根本不支持复制图片」时的兜底，得让用户知道这里有张图。
      * 但一份带真图片的剪贴板里，plain 只是给「读不了 html/png 的接收方」用的，
-     * 这时留占位符反而糟：钉钉就把那行 `[粘贴的图]正文` 原样贴出来（实测）。
+     * 这时留占位符反而糟：钉钉就把那行 T('[粘贴的图]正文') 原样贴出来（实测）。
      * 所以这里把图片整个去掉，只留干净的正文。
      */
     function plainTextOf(text) {
@@ -898,7 +1108,7 @@ window.__ModuleLoader__.load({
      *
      * 为什么还要这一份：实测各 IM 对 `text/html` 里的 `data:` 图处理不一样 ——
      * 微信认，钉钉会把 `data:` 地址剥掉、只留 `<img>` 的 alt，于是贴出来是
-     * `[粘贴的图]正文` 这一行字。钉钉这类客户端在剪贴板里**有真图片**时
+     * T('[粘贴的图]正文') 这一行字。钉钉这类客户端在剪贴板里**有真图片**时
      * 才会把图贴进去，所以把第一张图的字节也放一份 `image/png`。
      *
      * 只放第一张：`image/png` 是单值槽位，多张只能覆盖成最后一张，
@@ -1179,16 +1389,16 @@ window.__ModuleLoader__.load({
                 onClick: function () { props.onPick('ROOT') },
               },
               h('span', { className: 'rnv-gtbox', 'data-on': checked === 'ROOT' ? '1' : '0' }, checked === 'ROOT' ? '✓' : ''),
-              h('span', { className: 'rnv-gtname' }, '（最外层，不放进任何分组）'),
+              h('span', { className: 'rnv-gtname' }, T('（最外层，不放进任何分组）')),
             )
           : null,
-        rows.length ? rows : h('div', { className: 'rnv-gtempty' }, '还没有分组'),
+        rows.length ? rows : h('div', { className: 'rnv-gtempty' }, T('还没有分组')),
         ungroupedCount
           ? h(
               'div',
               { className: 'rnv-gtrow rnv-gtrootrow', 'data-on': checked === 'ROOT' ? '1' : '0', onClick: function () { if (mode !== 'single') props.onPick && props.onPick('ROOT') } },
               h('span', { className: 'rnv-gtbox', 'data-on': checked === 'ROOT' ? '1' : '0' }, checked === 'ROOT' ? '✓' : ''),
-              h('span', { className: 'rnv-gtname' }, '未分组'),
+              h('span', { className: 'rnv-gtname' }, T('未分组')),
               h('span', { className: 'rnv-gtcount' }, String(ungroupedCount)),
             )
           : null,
@@ -1265,9 +1475,9 @@ window.__ModuleLoader__.load({
         })
           .then(function (doc) {
             downloadText('resource-nav-' + Date.now() + '.json', JSON.stringify(doc, null, 2))
-            props.onDone('已挑着导出：' + (doc.nodes || []).length + ' 个分组 / ' + (doc.items || []).length + ' 条资源')
+            props.onDone(T('已挑着导出：') + (doc.nodes || []).length + T(' 个分组 / ') + (doc.items || []).length + T(' 条资源'))
           })
-          .catch(function (e) { props.onDone('导出失败：' + e.message) })
+          .catch(function (e) { props.onDone(T('导出失败：') + e.message) })
           .then(function () { setBusy(false) })
       }
 
@@ -1276,8 +1486,8 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         { onCancel: props.onCancel, onSubmit: function () { if (!nothing && !busy) doExport() } },
-        h('h3', null, '挑着导出'),
-        h('p', { className: 'rnv-hintline' }, '勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。'),
+        h('h3', null, T('挑着导出')),
+        h('p', { className: 'rnv-hintline' }, T('勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。')),
         h(GroupTreePicker, {
           nodes: nodes,
           items: items,
@@ -1300,7 +1510,7 @@ window.__ModuleLoader__.load({
           h(
             'button',
             { className: 'rnv-btn', onClick: function () { setShowItems(!showItems) } },
-            (showItems ? '▾' : '▸') + ' 单独挑资源（' + itemKeys.length + ' 条已选）',
+            (showItems ? '▾' : '▸') + T(' 单独挑资源（') + itemKeys.length + T(' 条已选）'),
           ),
           showItems
             ? h(
@@ -1330,21 +1540,21 @@ window.__ModuleLoader__.load({
                         h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
                       )
                     })
-                  : h('div', { className: 'rnv-gtempty' }, '库里还没有资源'),
+                  : h('div', { className: 'rnv-gtempty' }, T('库里还没有资源')),
               )
             : null,
         ),
         h(
           'div',
           { className: 'rnv-expfoot' },
-          h('span', { className: 'rnv-expcount' }, '将导出 ' + nodeKeys.length + ' 个分组 / ' + (itemKeys.length) + ' 条手挑的资源'),
+          h('span', { className: 'rnv-expcount' }, T('将导出 ') + nodeKeys.length + T(' 个分组 / ') + (itemKeys.length) + T(' 条手挑的资源')),
         ),
         h(
           'div',
           { className: 'rnv-dialog-foot' },
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
           h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: nothing || busy, onClick: doExport },
-            busy ? '导出中…' : (nothing ? '先勾点东西' : '导出选中')),
+            busy ? T('导出中…') : (nothing ? T('先勾点东西') : T('导出选中'))),
         ),
       )
     }
@@ -1408,7 +1618,7 @@ window.__ModuleLoader__.load({
           cur = found ? found.parentId : null
           guard += 1
         }
-        return parts.length ? parts.join(' / ') : '最外层'
+        return parts.length ? parts.join(' / ') : T('最外层')
       }
 
       function load() {
@@ -1421,7 +1631,7 @@ window.__ModuleLoader__.load({
             setPicked({})
             setLoading(false)
           })
-          .catch(function (e) { setErr('查不了重复：' + e.message); setLoading(false) })
+          .catch(function (e) { setErr(T('查不了重复：') + e.message); setLoading(false) })
       }
 
       useEffect(function () { load() }, [])
@@ -1449,23 +1659,23 @@ window.__ModuleLoader__.load({
             // 删完重新查一遍：可能这一组里还剩 2 条重复，要接着看
             load()
           })
-          .catch(function (e) { setBusy(false); setErr('删失败：' + e.message) })
+          .catch(function (e) { setBusy(false); setErr(T('删失败：') + e.message) })
       }
 
       var body
       if (loading) {
-        body = h('p', { className: 'rnv-hintline' }, '正在查…')
+        body = h('p', { className: 'rnv-hintline' }, T('正在查…'))
       } else if (err) {
         body = h('p', { className: 'rnv-hintline' }, err)
       } else if (!groups.length) {
         body = h('p', { className: 'rnv-hintline' },
-          '没有重复。库里 ' + ((stats && stats.items) || 0) + ' 条资源，每一条都是独一份的。')
+          T('没有重复。库里 ') + ((stats && stats.items) || 0) + T(' 条资源，每一条都是独一份的。'))
       } else {
         body = [
           h('p', { className: 'rnv-dup-sum' },
-            '找到 ' + ((stats && stats.groups) || groups.length) + ' 组重复，多出来 ' +
-            ((stats && stats.extra) || 0) + ' 条。哪一份该留取决于它挂在哪个目录下 —— ' +
-            '勾上你想删掉的，再点下面的删除。'),
+            T('找到 ') + ((stats && stats.groups) || groups.length) + T(' 组重复，多出来 ') +
+            ((stats && stats.extra) || 0) + T(' 条。哪一份该留取决于它挂在哪个目录下 —— ') +
+            T('勾上你想删掉的，再点下面的删除。')),
           h('div', { className: 'rnv-dup-list' },
             groups.map(function (g) {
               return h(
@@ -1474,7 +1684,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'rnv-dupgroup-h' },
                   h('span', { className: 'rnv-duptype' }, glyphOf(g.type)),
                   h('span', { className: 'rnv-duptarget', title: g.target }, g.target),
-                  h('span', { className: 'rnv-dupcnt' }, g.items.length + ' 份'),
+                  h('span', { className: 'rnv-dupcnt' }, g.items.length + T(' 份')),
                 ),
                 g.items.map(function (it) {
                   var on = Boolean(picked[it.id])
@@ -1494,7 +1704,7 @@ window.__ModuleLoader__.load({
                     }),
                     h('span', { className: 'rnv-dupitem-t' }, it.title || it.target),
                     h('span', { className: 'rnv-dupitem-w' }, nodePath(it.nodeId)),
-                    keep ? h('span', { className: 'rnv-dupkeep' }, '建议留这份') : null,
+                    keep ? h('span', { className: 'rnv-dupkeep' }, T('建议留这份')) : null,
                   )
                 }),
               )
@@ -1506,22 +1716,22 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         {
-          label: '查重复',
+          label: T('查重复'),
           onCancel: props.onCancel,
           onSubmit: pickedIds.length ? doDelete : null,
         },
-        h('h3', { className: 'rnv-dialog-title' }, '🔍 查重复'),
+        h('h3', { className: 'rnv-dialog-title' }, T('🔍 查重复')),
         body,
         h('div', { className: 'rnv-dialog-foot' },
           h('span', { className: 'rnv-expcount' },
-            pickedIds.length ? '勾了 ' + pickedIds.length + ' 条，点删除会真的删掉' : '还没勾任何一条'),
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '关闭'),
+            pickedIds.length ? T('勾了 ') + pickedIds.length + T(' 条，点删除会真的删掉') : T('还没勾任何一条')),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('关闭')),
           h('button', {
             className: 'rnv-btn',
             'data-danger': '1',
             disabled: !pickedIds.length || busy,
             onClick: doDelete,
-          }, busy ? '删除中…' : (pickedIds.length ? '删除勾选的 ' + pickedIds.length + ' 条' : '先勾几条')),
+          }, busy ? T('删除中…') : (pickedIds.length ? T('删除勾选的 ') + pickedIds.length + T(' 条') : T('先勾几条'))),
         ),
       )
     }
@@ -1539,7 +1749,7 @@ window.__ModuleLoader__.load({
     function RichTextViewer(props) {
       var item = props.item
       var names = namesInRich(item.target)
-      var copySt = useState('复制全文')
+      var copySt = useState(T('复制全文'))
       var copyLabel = copySt[0]
       var setCopyLabel = copySt[1]
 
@@ -1548,24 +1758,24 @@ window.__ModuleLoader__.load({
         // 而这里是面板外的顶层组件，够不到那个闭包 —— 由外面一路传进来。
         // 走的是 copyRich：带图的正文复制出去是真图片，不是那行 asset: 语法。
         props.onCopy(item)
-        setCopyLabel('已复制 ✓')
-        setTimeout(function () { setCopyLabel('复制全文') }, 1400)
+        setCopyLabel(T('已复制 ✓'))
+        setTimeout(function () { setCopyLabel(T('复制全文')) }, 1400)
       }
 
       return h(
         Dialog,
-        { label: '查看文本', onCancel: props.onCancel, onSubmit: doCopy },
-        h('h3', { className: 'rnv-dialog-title' }, item.icon ? item.icon + ' ' : '✎ ', item.title || '未命名'),
+        { label: T('查看文本'), onCancel: props.onCancel, onSubmit: doCopy },
+        h('h3', { className: 'rnv-dialog-title' }, item.icon ? item.icon + ' ' : '✎ ', item.title || T('未命名')),
         h('div', { className: 'rnv-viewer-body' },
           h(RichText, { text: item.target }),
         ),
         names.length
-          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图 · 点图片看大图')
+          ? h('div', { className: 'rnv-viewer-hint' }, T('这段正文里有 ') + names.length + T(' 张图 · 点图片看大图'))
           : null,
         h('div', { className: 'rnv-dialog-foot' },
-          h('span', { className: 'rnv-expcount' }, item.target.length + ' 个字符'),
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '关闭'),
-          h('button', { className: 'rnv-btn', onClick: function () { props.onEdit(item) } }, '编辑'),
+          h('span', { className: 'rnv-expcount' }, item.target.length + T(' 个字符')),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('关闭')),
+          h('button', { className: 'rnv-btn', onClick: function () { props.onEdit(item) } }, T('编辑')),
           h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: doCopy }, copyLabel),
         ),
       )
@@ -1638,13 +1848,13 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         { onCancel: props.onCancel, onSubmit: function () { if (!busy) apply() } },
-        h('h3', null, '导入这份备份'),
+        h('h3', null, T('导入这份备份')),
         h(
           'div',
           { className: 'rnv-imp-sum' },
-          h('span', null, '📁 ' + plan.counts.nodes + ' 个分组' + (plan.counts.mergedNodes ? '（' + plan.counts.mergedNodes + ' 个同名会并进现有的）' : '')),
-          h('span', null, '📦 ' + plan.counts.items + ' 条资源'),
-          h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + ' 条重名' : '✓ 没有重名'),
+          h('span', null, '📁 ' + plan.counts.nodes + T(' 个分组') + (plan.counts.mergedNodes ? '（' + plan.counts.mergedNodes + T(' 个同名会并进现有的）') : '')),
+          h('span', null, '📦 ' + plan.counts.items + T(' 条资源')),
+          h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + T(' 条重名') : T('✓ 没有重名')),
         ),
         // 从书签导入时，得让人看到「这个 html 里到底读出了什么」。
         // 只在 flash 里晃一下不够 —— 那个几秒就没了，用户回头想核对就没得看。
@@ -1652,9 +1862,9 @@ window.__ModuleLoader__.load({
           ? h(
               'p',
               { className: 'rnv-hintline' },
-              '从书签文件读出 ' + props.bookmarkSummary.bookmarks + ' 条书签、' + props.bookmarkSummary.folders + ' 个目录' +
+              T('从书签文件读出 ') + props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录') +
                 (props.bookmarkSummary.skipped
-                  ? '；另有 ' + props.bookmarkSummary.skipped + ' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过'
+                  ? T('；另有 ') + props.bookmarkSummary.skipped + T(' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过')
                   : ''),
             )
           : null,
@@ -1664,21 +1874,21 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'rnv-imp-nodes' },
-              h('div', { className: 'rnv-imp-chead' }, h('span', null, '会新建 / 合并这些分组')),
+              h('div', { className: 'rnv-imp-chead' }, h('span', null, T('会新建 / 合并这些分组'))),
               (plan.nodes || []).slice(0, 60).map(function (n) {
                 return h('div', { key: 'nd' + n.docId, className: 'rnv-impok' },
-                  (n.merged ? '⊂ 并进「' : '＋ ') + n.name + (n.merged ? '」' : ''),
+                  (n.merged ? T('⊂ 并进「') : '＋ ') + n.name + (n.merged ? '」' : ''),
                 )
               }),
               (plan.nodes || []).length > 60
-                ? h('div', { className: 'rnv-hintline' }, '…还有 ' + ((plan.nodes || []).length - 60) + ' 个')
+                ? h('div', { className: 'rnv-hintline' }, T('…还有 ') + ((plan.nodes || []).length - 60) + T(' 个'))
                 : null,
             )
           : null,
         h(
           'div',
           { className: 'rnv-imp-opts' },
-          h(Field, { label: '导入到哪个分组（可选）' },
+          h(Field, { label: T('导入到哪个分组（可选）') },
             h(
               GroupTreePicker,
               {
@@ -1705,7 +1915,7 @@ window.__ModuleLoader__.load({
               checked: mergeNodes,
               onChange: function (e) { setMergeNodes(Boolean(e.target.checked)) },
             }),
-            ' 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）',
+            T(' 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）'),
           ),
         ),
         conflicts.length
@@ -1715,38 +1925,38 @@ window.__ModuleLoader__.load({
               h(
                 'div',
                 { className: 'rnv-imp-chead' },
-                h('span', null, '这 ' + conflicts.length + ' 条库里已经有了'),
+                h('span', null, T('这 ') + conflicts.length + T(' 条库里已经有了')),
                 h('span', { className: 'rnv-imp-bulk' },
-                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('skip') } }, '全跳过'),
-                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('overwrite') } }, '全覆盖'),
-                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('rename') } }, '全改名'),
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('skip') } }, T('全跳过')),
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('overwrite') } }, T('全覆盖')),
+                  h('button', { className: 'rnv-clear', onClick: function () { decideAll('rename') } }, T('全改名')),
                 ),
               ),
               conflicts.map(function (c) {
                 var how = decisions[c.docId] || 'skip'
-                var where = c.conflict.withNodeId == null ? '最外层' : (nodeName[String(c.conflict.withNodeId)] || '（别处）')
+                var where = c.conflict.withNodeId == null ? T('最外层') : (nodeName[String(c.conflict.withNodeId)] || T('（别处）'))
                 return h(
                   'div',
                   { key: 'cf' + c.docId, className: 'rnv-impc', 'data-how': how },
                   h('div', { className: 'rnv-impc-t' }, c.title),
                   h('div', { className: 'rnv-impc-w' },
                     c.conflict.kind === 'dup-inside'
-                      ? '这份文件里本身就重复了一次'
-                      : '库里已有「' + c.conflict.withTitle + '」，在「' + where + '」里',
+                      ? T('这份文件里本身就重复了一次')
+                      : T('库里已有「') + c.conflict.withTitle + T('」，在「') + where + T('」里'),
                   ),
                   h(
                     'div',
                     { className: 'rnv-impc-act' },
-                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'skip' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'skip') } }(c.docId) }, '跳过'),
-                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'overwrite' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'overwrite') } }(c.docId) }, '覆盖'),
-                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'rename' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'rename') } }(c.docId) }, '改名新增'),
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'skip' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'skip') } }(c.docId) }, T('跳过')),
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'overwrite' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'overwrite') } }(c.docId) }, T('覆盖')),
+                    h('button', { className: 'rnv-cbtn', 'data-on': how === 'rename' ? '1' : '0', onClick: function (id) { return function () { decide(id, 'rename') } }(c.docId) }, T('改名新增')),
                   ),
                 )
               }),
             )
           : null,
         !conflicts.length && clean.length
-          ? h('p', { className: 'rnv-hintline' }, '这 ' + clean.length + ' 条库里有没，会直接加进来。')
+          ? h('p', { className: 'rnv-hintline' }, T('这 ') + clean.length + T(' 条库里有没，会直接加进来。'))
           : null,
         showOk
           ? h('div', { className: 'rnv-impshow' },
@@ -1757,20 +1967,20 @@ window.__ModuleLoader__.load({
           : null,
         clean.length
           ? h('button', { className: 'rnv-clear', onClick: function () { setShowOk(!showOk) } },
-              (showOk ? '▾' : '▸') + ' 看看这 ' + clean.length + ' 条会新增什么')
+              (showOk ? '▾' : '▸') + T(' 看看这 ') + clean.length + T(' 条会新增什么'))
           : null,
         h(
           'div',
           { className: 'rnv-imp-foot' },
           h('span', { className: 'rnv-expcount' },
-            '跳过 ' + countOf('skip') + ' · 覆盖 ' + countOf('overwrite') + ' · 改名 ' + countOf('rename') +
-            ' · 新增 ' + clean.length),
+            T('跳过 ') + countOf('skip') + T(' · 覆盖 ') + countOf('overwrite') + T(' · 改名 ') + countOf('rename') +
+            T(' · 新增 ') + clean.length),
         ),
         h(
           'div',
           { className: 'rnv-dialog-foot' },
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
-          h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: busy, onClick: apply }, busy ? '导入中…' : '开始导入'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: busy, onClick: apply }, busy ? T('导入中…') : T('开始导入')),
         ),
       )
     }
@@ -1829,7 +2039,7 @@ window.__ModuleLoader__.load({
             ref: boxRef,
             role: 'dialog',
             'aria-modal': 'true',
-            'aria-label': props.label || '对话框',
+            'aria-label': props.label || T('对话框'),
           },
           props.children,
         ),
@@ -1861,12 +2071,12 @@ window.__ModuleLoader__.load({
      *
      * 三条插入路径都收在这一个组件里（贴图 / 拖图 / 点按钮选图），
      * 因为它们最后都要走同一件事：把图存到后端、在正文里插一句
-     * `![说明](asset:xxx.png)`。分散写三遍必然会走歪 —— 比如只有粘贴
+     * T('![说明](asset:xxx.png)')。分散写三遍必然会走歪 —— 比如只有粘贴
      * 那条支持多图、只有拖拽那条会问说明。
      *
      * **为什么是「分块」而不是一个大 textarea**：
      * 上一版把正文当纯文本编辑，图片在框里显示成
-     * `![粘贴的图](asset:76cd52f858661da6.png)` 那一行 —— 用户的原话是
+     * T('![粘贴的图](asset:76cd52f858661da6.png)') 那一行 —— 用户的原话是
      * 「图片需要展示在文本框，而不是展示这种」。所以正文按块切开：
      * 文字块是真的 textarea，图片块直接渲染成 <img>（带一句说明和删除按钮）。
      * 存进存档的仍然是那段 Markdown 语法，只是编辑时人看到的是图。
@@ -1961,7 +2171,7 @@ window.__ModuleLoader__.load({
         req('asset', { method: 'POST', body: { dataUrl: dataUrl } })
           .then(function (r) {
             setBusy(false)
-            if (!r || !r.name) { setErr((r && r.error) || '这张图没存进去'); return }
+            if (!r || !r.name) { setErr((r && r.error) || T('这张图没存进去')); return }
             var alt = String(label || '').replace(/\.[^.]+$/, '').replace(/[\[\]\n]/g, ' ').trim()
             var bs = richBlocks(props.value)
             var f = focusRef.current || {}
@@ -2020,8 +2230,8 @@ window.__ModuleLoader__.load({
             if (file) {
               handled = true
               var reader = new FileReader()
-              reader.onload = function () { addImage(String(reader.result || ''), '粘贴的图') }
-              reader.onerror = function () { setErr('这张图读不了') }
+              reader.onload = function () { addImage(String(reader.result || ''), T('粘贴的图')) }
+              reader.onerror = function () { setErr(T('这张图读不了')) }
               reader.readAsDataURL(file)
             }
           }
@@ -2045,7 +2255,7 @@ window.__ModuleLoader__.load({
               addImage(String(fm.result || ''), f.name)
             }
           }(reader)
-          reader.onerror = function () { setErr('这张图读不了') }
+          reader.onerror = function () { setErr(T('这张图读不了')) }
           reader.readAsDataURL(f)
         }
       }
@@ -2057,21 +2267,21 @@ window.__ModuleLoader__.load({
               className: 'rnv-rblk-pic',
               src: assetUrl(b.name),
               alt: b.alt || '',
-              title: '点一下看大图',
+              title: T('点一下看大图'),
             }),
             h('div', { className: 'rnv-rblk-bar' },
               h('input', {
                 className: 'rnv-rblk-cap',
                 value: b.alt || '',
-                placeholder: '这句图的说明（可留空）',
+                placeholder: T('这句图的说明（可留空）'),
                 onChange: function (e) { editAlt(i, e.target.value) },
                 onKeyDown: function (e) { e.stopPropagation() },
               }),
               h('button', {
                 className: 'rnv-btn', type: 'button',
-                title: '从正文里去掉这张图',
+                title: T('从正文里去掉这张图'),
                 onClick: function () { removeImage(i) },
-              }, '🗑 去掉'),
+              }, T('🗑 去掉')),
             ),
           )
         }
@@ -2093,7 +2303,7 @@ window.__ModuleLoader__.load({
           // 不写 rows：高度由上面的 ref 量出来，固定 rows 会让空行白白占地
           'data-drag': dragging ? '1' : '0',
           value: b.text || '',
-          placeholder: i === 0 ? '随便一段要随手复制的话，可以换行、插图、加表情' : '',
+          placeholder: i === 0 ? T('随便一段要随手复制的话，可以换行、插图、加表情') : '',
           onChange: function (e) {
             var bs = blocks.slice()
             bs[i] = { kind: 'text', text: e.target.value }
@@ -2121,24 +2331,24 @@ window.__ModuleLoader__.load({
         h('div', { className: 'rnv-rich-tools' },
           h('button', {
             className: 'rnv-btn', type: 'button', disabled: busy,
-            title: '选一张本地图片插进来（插在光标处）',
+            title: T('选一张本地图片插进来（插在光标处）'),
             onClick: function () {
               pickImage(function (dataUrl, file) { addImage(dataUrl, file && file.name) }, function (e2) { setErr(e2.message) })
             },
-          }, busy ? '存图中…' : '📷 插图'),
+          }, busy ? T('存图中…') : T('📷 插图')),
           h('button', {
             className: 'rnv-btn', type: 'button',
-            title: '插一个表情',
+            title: T('插一个表情'),
             onClick: function () { setEmoOpen(!emoOpen) },
-          }, emoOpen ? '😀 收起' : '😀 表情'),
-          h('span', { className: 'rnv-rich-hint' }, '图可以直接拖进来、或 Ctrl+V 粘贴'),
+          }, emoOpen ? T('😀 收起') : T('😀 表情')),
+          h('span', { className: 'rnv-rich-hint' }, T('图可以直接拖进来、或 Ctrl+V 粘贴')),
         ),
         emoOpen
           ? h('div', { className: 'rnv-emopanel' }, EMOJI_PRESETS.map(function (em) {
               return h('button', {
                 key: em, className: 'rnv-iconbtn', type: 'button',
                 onClick: function () { insertEmoji(em) },
-                title: '插入 ' + em,
+                title: T('插入 ') + em,
               }, em)
             }))
           : null,
@@ -2197,12 +2407,12 @@ window.__ModuleLoader__.load({
           h('input', {
             className: 'rnv-icon-input',
             value: props.value || '',
-            placeholder: '图标',
+            placeholder: T('图标'),
             maxLength: 8,
             onChange: function (e) { props.onPick(e.target.value) },
           }),
-          h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, open ? '收起' : '选图标'),
-          props.value ? h('button', { className: 'rnv-btn', onClick: function () { props.onPick('') }, title: '清掉图标' }, '清除') : null,
+          h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, open ? T('收起') : T('选图标')),
+          props.value ? h('button', { className: 'rnv-btn', onClick: function () { props.onPick('') }, title: T('清掉图标') }, T('清除')) : null,
         ),
         open
           ? h(
@@ -2210,7 +2420,7 @@ window.__ModuleLoader__.load({
               { className: 'rnv-iconpanel' },
               recent.length
                 ? h('div', null,
-                    h('div', { className: 'rnv-iconpanel-h' }, '最近用过'),
+                    h('div', { className: 'rnv-iconpanel-h' }, T('最近用过')),
                     h('div', { className: 'rnv-iconrow' }, recent.map(function (ic) {
                       return h('button', {
                         key: 'r' + ic,
@@ -2220,7 +2430,7 @@ window.__ModuleLoader__.load({
                       }, ic)
                     })))
                 : null,
-              h('div', { className: 'rnv-iconpanel-h' }, '常用（也可以直接在左边框里打任意字符）'),
+              h('div', { className: 'rnv-iconpanel-h' }, T('常用（也可以直接在左边框里打任意字符）')),
               h('div', { className: 'rnv-iconrow' }, ICON_PRESETS.map(function (ic) {
                 return h('button', {
                   key: ic,
@@ -2282,12 +2492,12 @@ window.__ModuleLoader__.load({
       function confirmOpener(cand, next) {
         if (typeof props.onAskOpener !== 'function') { if (next) next(); return }
         props.onAskOpener({
-          title: '以后都用「' + cand.label + '」打开这类资源？',
-          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
-            '程序：' + String(cand.cmd || '(没有路径)') +
-            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
-            '\n选错了可以右键「改回系统默认程序」。',
-          okText: '就用它',
+          title: T('以后都用「') + cand.label + T('」打开这类资源？'),
+          text: T('这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n') +
+            T('程序：') + String(cand.cmd || T('(没有路径)')) +
+            ((cand.args || []).length ? T('\n参数：') + (cand.args || []).join(' ') : '') +
+            T('\n选错了可以右键「改回系统默认程序」。'),
+          okText: T('就用它'),
           danger: true,
           onOk: function () { if (next) next() },
         })
@@ -2308,7 +2518,7 @@ window.__ModuleLoader__.load({
       // 不用 optgroup（嵌套层级用不了），也不做一个树形弹窗（这里只是选一个值）。
       function groupOptions() {
         var nodes = (props.state && props.state.nodes) || []
-        var rows = [{ key: 'ROOT', label: '（最外层）', depth: 0 }]
+        var rows = [{ key: 'ROOT', label: T('（最外层）'), depth: 0 }]
         var kids = {}
         for (var i = 0; i < nodes.length; i += 1) {
           var p = nodes[i].parentId == null ? 'ROOT' : String(nodes[i].parentId)
@@ -2358,7 +2568,7 @@ window.__ModuleLoader__.load({
             setBrowseBusy(false)
             if (!r) return
             if (r.status === 'cancelled') return
-            if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
+            if (r.status !== 'picked' || !r.path) { setErr(r.error || T('没选到')); return }
             setErr('')
             // 类型由 host 判（它 stat 过真实路径），这里直接用。
             // 之前是「点挑文件就保留原类型」，于是「网址类型下挑本地文件 → 还是网址」，
@@ -2386,7 +2596,7 @@ window.__ModuleLoader__.load({
           .then(function (r) {
             setBrowseBusy(false)
             if (!r || r.status === 'cancelled') return
-            if (r.status !== 'picked' || !r.path) { setErr(r.error || '没选到'); return }
+            if (r.status !== 'picked' || !r.path) { setErr(r.error || T('没选到')); return }
             var label = r.path.split(/[\\/]/).pop().replace(/\.exe$/i, '')
             var cand = { label: label, cmd: r.path, args: [] }
             // 挑完先问一句再算数：这一下点下去之后，每次「打开」都会用它。
@@ -2416,7 +2626,7 @@ window.__ModuleLoader__.load({
 
       // force=true 是「我知道，还是再存一条」—— 撞车面板上那个按钮走这里。
       function save(force) {
-        if (!form.target.trim() && form.type !== 'text') { setErr('目标不能为空'); return }
+        if (!form.target.trim() && form.type !== 'text') { setErr(T('目标不能为空')); return }
         var body = {
           type: form.type,
           title: form.title.trim() || form.target.trim(),
@@ -2458,10 +2668,10 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         { onCancel: props.onCancel, onSubmit: save },
-        h('h4', null, isNew ? '新增资源' : '编辑资源'),
+        h('h4', null, isNew ? T('新增资源') : T('编辑资源')),
         h(
           Field,
-          { label: '类型' },
+          { label: T('类型') },
           h(
             'select',
             { value: form.type, onChange: function (e) { upd('type', e.target.value) } },
@@ -2470,7 +2680,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           Field,
-          { label: form.type === 'url' ? '网址' : form.type === 'text' ? '文本内容' : form.type === 'cmd' ? '命令' : '路径' },
+          { label: form.type === 'url' ? T('网址') : form.type === 'text' ? T('文本内容') : form.type === 'cmd' ? T('命令') : T('路径') },
           form.type === 'text'
             ? h(RichEditor, {
                 value: form.target,
@@ -2484,13 +2694,13 @@ window.__ModuleLoader__.load({
                 onChange: function (e) { upd('target', e.target.value) },
               }),
         ),
-        h(Field, { label: '显示名称（留空就用上面的目标）' }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
+        h(Field, { label: T('显示名称（留空就用上面的目标）') }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
         // 分组只读显示，不给选。
         //
         // 归组：可以直接选，也可以保存后在列表里拖着卡片换组 —— 两条路都留着。
         // 上一版这里只是只读显示（理由：拖拽更直观），但用户的实际反馈是
         // 「只想改个归组还得先把卡片拖过去」，条目一多就找不到那张卡了。
-        h(Field, { label: '放进哪个分组（也可以在列表里拖）' },
+        h(Field, { label: T('放进哪个分组（也可以在列表里拖）') },
           h('div', { className: 'rnv-groupnow' },
             h('select', {
               className: 'rnv-groupsel',
@@ -2500,10 +2710,10 @@ window.__ModuleLoader__.load({
               // 用全角空格缩进：select 的 option 里没法用 CSS padding 表达层级
               return h('option', { key: o.key, value: o.key }, (o.depth ? '　'.repeat(o.depth) : '') + o.label)
             })),
-            groupKey === 'ROOT' ? null : h('span', { className: 'rnv-groupnow-hint' }, '也可以在列表里拖动卡片换组'),
+            groupKey === 'ROOT' ? null : h('span', { className: 'rnv-groupnow-hint' }, T('也可以在列表里拖动卡片换组')),
           ),
         ),
-        h(Field, { label: '图标' }, h(IconPicker, {
+        h(Field, { label: T('图标') }, h(IconPicker, {
           value: icon,
           recent: recentIcons.map(function (x) { return x.icon }),
           onPick: function (v) { setIcon(v) },
@@ -2512,7 +2722,7 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'rnv-applist' },
-              h('div', { className: 'rnv-applist-h' }, '点一个就用它（共 ' + appList.list.length + ' 个已安装应用）'),
+              h('div', { className: 'rnv-applist-h' }, T('点一个就用它（共 ') + appList.list.length + T(' 个已安装应用）')),
               appList.list.map(function (c, i) {
                 return h('button', { key: c.cmd + i, className: 'rnv-chip', onClick: function () { pickApp(c) }, title: c.cmd }, c.label)
               }),
@@ -2520,45 +2730,45 @@ window.__ModuleLoader__.load({
           : null,
         // 标签：能直接打（逗号分隔），也能从「库里已经用过的」里点一下加进来。
         // 和图标/打开程序同一套思路 —— 用户自己的东西应该能点，不该背拼写。
-        h(Field, { label: '标签（逗号分隔，也可以点下面已用过的）' },
-          h('input', { value: form.tags, placeholder: '开发, 参考', onChange: function (e) { upd('tags', e.target.value) } }),
+        h(Field, { label: T('标签（逗号分隔，也可以点下面已用过的）') },
+          h('input', { value: form.tags, placeholder: T('开发, 参考'), onChange: function (e) { upd('tags', e.target.value) } }),
           (function () {
             var used = ((props.state && props.state.tags) || []).map(function (t) { return t.tag })
             var mine = String(form.tags || '').split(',').map(function (x) { return x.trim() }).filter(Boolean)
             var rest = used.filter(function (t) { return mine.indexOf(t) < 0 })
             if (!rest.length) return null
             return h('div', { className: 'rnv-tagpick' },
-              h('span', { className: 'rnv-tagpick-h' }, '库里用过的：'),
+              h('span', { className: 'rnv-tagpick-h' }, T('库里用过的：')),
               rest.slice(0, 20).map(function (t) {
                 return h('button', {
                   key: t, className: 'rnv-chip', 'data-kind': 'tag',
-                  title: '点一下加进这条资源的标签',
+                  title: T('点一下加进这条资源的标签'),
                   onClick: function () { upd('tags', mine.concat([t]).join(', ')) },
                 }, '#' + t)
               }),
             )
           })(),
         ),
-        h(Field, { label: '备注' }, h('textarea', { value: form.note, onChange: function (e) { upd('note', e.target.value) } })),
+        h(Field, { label: T('备注') }, h('textarea', { value: form.note, onChange: function (e) { upd('note', e.target.value) } })),
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('label', { style: { fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 } },
             h('input', { type: 'checkbox', checked: form.pinned, onChange: function (e) { upd('pinned', e.target.checked) } }),
-            '置顶'),
-          h('button', { className: 'rnv-btn', onClick: loadCands }, candList.loading ? '查找中…' : '可选打开程序'),
-          h('button', { className: 'rnv-btn', onClick: loadApps }, appList.loading ? '读取中…' : '从已安装应用里选'),
+            T('置顶')),
+          h('button', { className: 'rnv-btn', onClick: loadCands }, candList.loading ? T('查找中…') : T('可选打开程序')),
+          h('button', { className: 'rnv-btn', onClick: loadApps }, appList.loading ? T('读取中…') : T('从已安装应用里选')),
           // 「自己找」：枚举清单一定不全。挑完会顺手记进 learned，
           // 下次同一类型的候选里就能直接点到。
           browseBusy
-            ? h('span', { style: { fontSize: 11, opacity: 0.6 } }, '等对话框…')
+            ? h('span', { style: { fontSize: 11, opacity: 0.6 } }, T('等对话框…'))
             : h(
                 'span',
                 { style: { display: 'inline-flex', gap: 4 } },
-                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: '打开系统文件对话框挑一个文件，类型自动变成「文件」' }, '📂 挑文件'),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: '打开系统对话框挑一个文件夹，类型自动变成「文件夹」' }, '📁 挑文件夹'),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, title: '挑一个程序/exe 当作这条明细（类型自动变成「应用」）' }, '🚀 挑应用'),
-                h('button', { className: 'rnv-btn', onClick: browseOpener, title: '挑一个程序来「打开」这条明细（不是把明细本身设成应用）' }, '🔧 挑打开程序'),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: T('打开系统文件对话框挑一个文件，类型自动变成「文件」') }, T('📂 挑文件')),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: T('打开系统对话框挑一个文件夹，类型自动变成「文件夹」') }, T('📁 挑文件夹')),
+                h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, title: T('挑一个程序/exe 当作这条明细（类型自动变成「应用」）') }, T('🚀 挑应用')),
+                h('button', { className: 'rnv-btn', onClick: browseOpener, title: T('挑一个程序来「打开」这条明细（不是把明细本身设成应用）') }, T('🔧 挑打开程序')),
               ),
         ),
         candList.list.length
@@ -2573,7 +2783,7 @@ window.__ModuleLoader__.load({
                     key: c.cmd + i,
                     className: 'rnv-chip',
                     'data-on': on ? '1' : '0',
-                    title: on ? '点一下取消指定' : '以后都用它打开（会先确认）',
+                    title: on ? T('点一下取消指定') : T('以后都用它打开（会先确认）'),
                     // 取消指定不需要确认（把权限收回来）；指定才需要。
                     onClick: function () {
                       if (on) { setOpener(null); return }
@@ -2585,22 +2795,22 @@ window.__ModuleLoader__.load({
               }),
             )
           : null,
-        opener ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary,#999)' } }, '将用 ' + opener.label + ' 打开') : null,
+        opener ? h('div', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary,#999)' } }, T('将用 ') + opener.label + T(' 打开')) : null,
         // 撞车提示：库里已经有一条「同类型 + 同目标」的。
         // 给两个出口而不是替用户决定，理由见 save() 里的注释。
         dup
           ? h(
               'div',
               { className: 'rnv-dup' },
-              h('div', { className: 'rnv-dup-h' }, '库里已经有一条一样的了'),
-              h('div', { className: 'rnv-dup-body' }, (dup.title || '(没有标题)') + (dup.where ? '　在「' + dup.where + '」' : '')),
+              h('div', { className: 'rnv-dup-h' }, T('库里已经有一条一样的了')),
+              h('div', { className: 'rnv-dup-body' }, (dup.title || T('(没有标题)')) + (dup.where ? T('　在「') + dup.where + '」' : '')),
               h(
                 'div',
                 { className: 'rnv-dup-actions' },
                 dup.id
-                  ? h('button', { className: 'rnv-btn', onClick: function () { props.onShowDup(dup.id) } }, '去看看那条')
+                  ? h('button', { className: 'rnv-btn', onClick: function () { props.onShowDup(dup.id) } }, T('去看看那条'))
                   : null,
-                h('button', { className: 'rnv-btn', onClick: function () { save(true) } }, '还是再存一条'),
+                h('button', { className: 'rnv-btn', onClick: function () { save(true) } }, T('还是再存一条')),
               ),
             )
           : null,
@@ -2608,10 +2818,10 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'rnv-dialog-foot' },
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
           // 注意不能直接写 onClick: save —— 事件对象会当成 force 传进去，
           // 那第一次保存就永远跳过了查重。
-          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { save(false) } }, '保存'),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { save(false) } }, T('保存')),
         ),
       )
     }
@@ -2626,7 +2836,7 @@ window.__ModuleLoader__.load({
       var setErr = err[1]
       var recentIcons = (props.state && props.state.settings && props.state.settings.learned && props.state.settings.learned.icons) || []
       function save() {
-        if (!form.name.trim()) { setErr('分组名不能为空'); return }
+        if (!form.name.trim()) { setErr(T('分组名不能为空')); return }
         var body = { name: form.name, icon: form.icon, note: form.note }
         if (props.node) body.id = props.node.id
         else body.parentId = props.parentId
@@ -2641,9 +2851,9 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         { onCancel: props.onCancel, onSubmit: save },
-        h('h4', null, props.node ? '重命名分组' : '新建分组'),
-        h(Field, { label: '分组名' }, h('input', { autoFocus: true, value: form.name, onChange: function (e) { setForm(Object.assign({}, form, { name: e.target.value })) } })),
-        h(Field, { label: '图标' }, h(IconPicker, {
+        h('h4', null, props.node ? T('重命名分组') : T('新建分组')),
+        h(Field, { label: T('分组名') }, h('input', { autoFocus: true, value: form.name, onChange: function (e) { setForm(Object.assign({}, form, { name: e.target.value })) } })),
+        h(Field, { label: T('图标') }, h(IconPicker, {
           value: form.icon,
           recent: recentIcons.map(function (x) { return x.icon }),
           onPick: function (v) { setForm(Object.assign({}, form, { icon: v })) },
@@ -2652,8 +2862,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'rnv-dialog-foot' },
-          h('button', { className: 'rnv-btn', onClick: props.onCancel }, '取消'),
-          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: save }, '保存'),
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
+          h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: save }, T('保存')),
         ),
       )
     }
@@ -2662,9 +2872,28 @@ window.__ModuleLoader__.load({
 
     function Panel() {
       useStyles()
+
+      // 语言在第一帧就要算对：这一帧所有 T() 都包好了。
+      // 放到最后算的后果是「卡片标题英文、按钮中文」，一个人都看不下去。
+      var langTickRes = useState(0)
+      var langTick = langTickRes[0]
+      var setLangTick = langTickRes[1]
+
       var st = useState(null) // 服务端 state
       var setState = st[1]
       var s = st[0]
+
+      // 存档是语言的唯一来源。s 还没回来时沿用上一次的偏好 ——
+      // 否则「先按中文画一帧、数据到了再切英文」，眼睛会看到闪一下。
+      if (s && s.settings && typeof s.settings.lang === 'string') LANG_PREF = s.settings.lang
+
+      // 这一帧用哪种语言。纯计算：只改模块级的 CUR_LANG，
+      // 不通知别人（通知会引起重画循环，那条路走 watchLang）。
+      var wantLang = resolveLang(LANG_PREF, systemLang())
+      if (wantLang !== LANG_NOW) {
+        LANG_NOW = wantLang
+        applyLang(wantLang)
+      }
       var err0 = useState('')
       var setErr = err0[1]
       var toastSt = useState('')
@@ -2900,10 +3129,10 @@ window.__ModuleLoader__.load({
       function openItem(item, openerIndex) {
         req('open', { method: 'POST', body: { id: item.id, openerIndex: openerIndex } })
           .then(function (r) {
-            flash('已打开：' + (item.title || item.target))
+            flash(T('已打开：') + (item.title || item.target))
             reload()
           })
-          .catch(function (e) { flash('打开失败：' + e.message) })
+          .catch(function (e) { flash(T('打开失败：') + e.message) })
       }
 
       function clickItem(item, shiftKey) {
@@ -2928,7 +3157,7 @@ window.__ModuleLoader__.load({
           //
           // 复制带图的正文时会走富文本（图是真的图片，不是那行 asset: 语法），
           // 见 copyRich。
-          copyRich(item, '已复制文本')
+          copyRich(item, T('已复制文本'))
           return
         }
         // 左键 = 用当前选定的程序打开（没选过就是系统默认）。
@@ -2987,28 +3216,28 @@ window.__ModuleLoader__.load({
         try {
           p = navigator && navigator.clipboard && navigator.clipboard.writeText(text)
         } catch (e) {
-          flash('复制失败，请手动选中')
+          flash(T('复制失败，请手动选中'))
           return
         }
         if (!p || typeof p.then !== 'function') {
-          flash('这个环境不支持自动复制，请手动选中')
+          flash(T('这个环境不支持自动复制，请手动选中'))
           return
         }
-        p.then(function () { flash(okMsg) }, function () { flash('复制失败，请手动选中') })
+        p.then(function () { flash(okMsg) }, function () { flash(T('复制失败，请手动选中')) })
       }
 
       /** 把一张图取回来，塞成 data URL（复制富文本时要内联） */
       function assetAsDataUrl(name) {
         return rawFetch('asset/' + name)
           .then(function (r) {
-            if (!r.ok) throw new Error('这张图取不回来（HTTP ' + r.status + '）')
+            if (!r.ok) throw new Error(T('这张图取不回来（HTTP ') + r.status + '）')
             return r.blob()
           })
           .then(function (blob) {
             return new Promise(function (resolve, reject) {
               var reader = new FileReader()
               reader.onload = function () { resolve(String(reader.result || '')) }
-              reader.onerror = function () { reject(new Error('这张图读不出来')) }
+              reader.onerror = function () { reject(new Error(T('这张图读不出来'))) }
               reader.readAsDataURL(blob)
             })
           })
@@ -3051,7 +3280,7 @@ window.__ModuleLoader__.load({
        * 复制文本条目：正文纯文字照旧 writeText，**带图就走 text/html**。
        *
        * 为什么不能一律 writeText：那样粘出去是一行
-       * `![粘贴的图](asset:xxxx.png)`，用户要的是图本身。
+       * T('![粘贴的图](asset:xxxx.png)')，用户要的是图本身。
        * ClipboardItem 在部分环境不存在（非安全上下文 / 老内核）或被策略拒绝，
        * 那就退回到「只复制文字、图片写成占位」—— 宁可少图，也不能弹个失败。
        *
@@ -3071,11 +3300,11 @@ window.__ModuleLoader__.load({
         if (!names.length) { copyText(text, okMsg); return }
 
         function fallback(msg) {
-          copyText(stripRich(text), msg || '这个环境不支持复制图片，已复制文字')
+          copyText(stripRich(text), msg || T('这个环境不支持复制图片，已复制文字'))
         }
 
         if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
-          fallback('这个环境不支持复制图片，已复制文字')
+          fallback(T('这个环境不支持复制图片，已复制文字'))
           return
         }
 
@@ -3115,7 +3344,7 @@ window.__ModuleLoader__.load({
                 // 合成不出来（没有 canvas）就退回第一张原图 —— 至少不是纯文字。
                 if (!shotBlob) {
                   return firstImageBlob(names, map).then(function (pngBlob) {
-                    if (!pngBlob) { fallback('这张图发不出去，已复制文字'); return null }
+                    if (!pngBlob) { fallback(T('这张图发不出去，已复制文字')); return null }
                     writeRich('', '', true, pngBlob,
                       function () { flash(okMsg) },
                       function () { fallback() })
@@ -3154,25 +3383,25 @@ window.__ModuleLoader__.load({
        */
       function copyImageOnly(item) {
         var names = namesInRich(String(item.target || ''))
-        if (!names.length) { flash('这条没有图片'); return }
+        if (!names.length) { flash(T('这条没有图片')); return }
         if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
-          flash('这个环境不支持复制图片')
+          flash(T('这个环境不支持复制图片'))
           return
         }
         assetAsDataUrl(names[0])
           .then(function (url) {
-            if (!url) { flash('这张图取不回来'); return }
+            if (!url) { flash(T('这张图取不回来')); return }
             // 只放一张图，html 与 png 两格都是它 —— 纯图没有「选文字还是选图」这回事
             return firstImageBlob(names, (function () { var m = {}; m[names[0]] = url; return m })())
               .then(function (pngBlob) {
                 writeRich(
                   '<div><img src="' + url + '" alt=""></div>',
                   '', true, pngBlob,
-                  function () { flash('已复制图片') },
-                  function () { flash('复制图片失败') })
+                  function () { flash(T('已复制图片')) },
+                  function () { flash(T('复制图片失败')) })
               })
           })
-          .then(null, function () { flash('复制图片失败') })
+          .then(null, function () { flash(T('复制图片失败')) })
       }
 
       /**
@@ -3190,7 +3419,7 @@ window.__ModuleLoader__.load({
         var text = String(item.target || '')
         var names = namesInRich(text)
         if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
-          flash('这个环境不支持复制图片')
+          flash(T('这个环境不支持复制图片'))
           return
         }
         var plain = plainTextOf(text)
@@ -3203,25 +3432,25 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             // 没有图就没什么好合成的（纯文字条目压根不该走到这里，菜单里不显示）
-            if (!names.length) { copyText(text, '已复制文本'); return null }
+            if (!names.length) { copyText(text, T('已复制文本')); return null }
             return composeShot(text, map).then(function (shotUrl) {
               var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
               if (!shotBlob) {
                 // 合成不出来（没有 canvas）：退回第一张原图，至少图能出去
                 return firstImageBlob(names, map).then(function (pngBlob) {
-                  if (!pngBlob) { copyText(plain, '合成不了长图，已复制文字'); return null }
+                  if (!pngBlob) { copyText(plain, T('合成不了长图，已复制文字')); return null }
                   writeRich('', '', true, pngBlob,
-                    function () { flash('已复制整段图（工具不够，只有第一张）') },
-                    function () { copyText(plain, '复制图片失败，已复制文字') })
+                    function () { flash(T('已复制整段图（工具不够，只有第一张）')) },
+                    function () { copyText(plain, T('复制图片失败，已复制文字')) })
                 })
               }
               writeRich('', '', true, shotBlob,
-                function () { flash('已复制整段图，钉钉直接贴就好') },
-                function () { copyText(plain, '复制图片失败，已复制文字') })
+                function () { flash(T('已复制整段图，钉钉直接贴就好')) },
+                function () { copyText(plain, T('复制图片失败，已复制文字')) })
               return null
             })
           })
-          .then(null, function () { copyText(plainTextOf(text), '复制图片失败，已复制文字') })
+          .then(null, function () { copyText(plainTextOf(text), T('复制图片失败，已复制文字')) })
       }
 
       // 备份 / 恢复。后端早就有 GET export 和 POST import，但界面上一直没有入口 ——
@@ -3234,9 +3463,9 @@ window.__ModuleLoader__.load({
           .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text() })
           .then(function (text) {
             downloadText('resource-nav-' + Date.now() + '.json', text)
-            flash('已导出全量备份')
+            flash(T('已导出全量备份'))
           })
-          .catch(function (e) { flash('导出失败：' + e.message) })
+          .catch(function (e) { flash(T('导出失败：') + e.message) })
       }
 
       // 挑着导出：弹一个带分组树的对话框。
@@ -3257,18 +3486,18 @@ window.__ModuleLoader__.load({
             try {
               parsed = JSON.parse(text)
             } catch (e) {
-              flash('这个文件不是有效 JSON')
+              flash(T('这个文件不是有效 JSON'))
               return
             }
             req('import/preview', { method: 'POST', body: { doc: parsed } })
               .then(function (plan) {
                 if (!plan.counts.items && !plan.counts.nodes) {
-                  flash('这份备份里没有能导入的分组或资源')
+                  flash(T('这份备份里没有能导入的分组或资源'))
                   return
                 }
                 setImportFlow({ doc: parsed, plan: plan })
               })
-              .catch(function (e) { flash('读不了这份备份：' + e.message) })
+              .catch(function (e) { flash(T('读不了这份备份：') + e.message) })
           },
           function (e) { flash(e.message) },
         )
@@ -3283,8 +3512,8 @@ window.__ModuleLoader__.load({
               .then(function (r) {
                 if (!r.plan.counts.items) {
                   flash(r.parsed.skipped
-                    ? '这个文件里有 ' + r.parsed.skipped + ' 条书签，但都不是能打开的网址'
-                    : '没从这个文件里读出书签')
+                    ? T('这个文件里有 ') + r.parsed.skipped + T(' 条书签，但都不是能打开的网址')
+                    : T('没从这个文件里读出书签'))
                   return
                 }
                 setImportFlow({
@@ -3293,10 +3522,10 @@ window.__ModuleLoader__.load({
                   bookmarkSummary: r.parsed,
                 })
                 if (r.parsed.skipped) {
-                  flash('读出 ' + r.parsed.bookmarks + ' 条书签，' + r.parsed.skipped + ' 条打不开的已跳过')
+                  flash(T('读出 ') + r.parsed.bookmarks + T(' 条书签，') + r.parsed.skipped + T(' 条打不开的已跳过'))
                 }
               })
-              .catch(function (e) { flash('解析书签失败：' + e.message) })
+              .catch(function (e) { flash(T('解析书签失败：') + e.message) })
           },
           function (e) { flash(e.message) },
         )
@@ -3316,12 +3545,12 @@ window.__ModuleLoader__.load({
           setImportFlow(null)
           var a = j.applied || {}
           var bits = []
-          if (a.items) bits.push('新增 ' + a.items)
-          if (a.renamed) bits.push('改名新增 ' + a.renamed)
-          if (a.overwritten) bits.push('覆盖 ' + a.overwritten)
-          if (a.skipped) bits.push('跳过 ' + a.skipped)
-          if (a.nodes) bits.push('分组 ' + a.nodes)
-          flash('导入完成：' + (bits.join(' · ') || '什么都没变'))
+          if (a.items) bits.push(T('新增 ') + a.items)
+          if (a.renamed) bits.push(T('改名新增 ') + a.renamed)
+          if (a.overwritten) bits.push(T('覆盖 ') + a.overwritten)
+          if (a.skipped) bits.push(T('跳过 ') + a.skipped)
+          if (a.nodes) bits.push(T('分组 ') + a.nodes)
+          flash(T('导入完成：') + (bits.join(' · ') || T('什么都没变')))
         })
       }
 
@@ -3332,16 +3561,16 @@ window.__ModuleLoader__.load({
             var parsed = null
             try {
               parsed = JSON.parse(text)
-            } catch (e) { flash('这个文件不是有效 JSON'); return }
+            } catch (e) { flash(T('这个文件不是有效 JSON')); return }
             askConfirm({
-              title: '用这份备份替换整个资源库？',
-              text: '当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。',
-              okText: '替换全部',
+              title: T('用这份备份替换整个资源库？'),
+              text: T('当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。'),
+              okText: T('替换全部'),
               danger: true,
               onOk: function () {
                 req('import', { method: 'POST', body: { state: parsed, mode: 'replace' } })
-                  .then(function (j) { applyState(j); flash('已替换成备份里的内容') })
-                  .catch(function (e) { flash('替换失败：' + e.message) })
+                  .then(function (j) { applyState(j); flash(T('已替换成备份里的内容')) })
+                  .catch(function (e) { flash(T('替换失败：') + e.message) })
               },
             })
           },
@@ -3351,8 +3580,8 @@ window.__ModuleLoader__.load({
 
       function revealItem(item) {
         req('reveal', { method: 'POST', body: { id: item.id } })
-          .then(function () { flash('已在文件夹中显示'); setMenu(null) })
-          .catch(function (e) { flash('打开文件夹失败：' + e.message) })
+          .then(function () { flash(T('已在文件夹中显示')); setMenu(null) })
+          .catch(function (e) { flash(T('打开文件夹失败：') + e.message) })
       }
 
       // 选中某个候选程序：把它记成这个条目的「指定打开方式」并立刻打开。
@@ -3369,19 +3598,19 @@ window.__ModuleLoader__.load({
           return { label: c.label, cmd: c.cmd, args: c.args || [] }
         })
         askConfirm({
-          title: '以后都用「' + cand.label + '」打开这类资源？',
-          text: '这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n' +
-            '程序：' + String(cand.cmd || '(没有路径)') +
-            ((cand.args || []).length ? '\n参数：' + (cand.args || []).join(' ') : '') +
-            '\n选错了可以右键「改回系统默认程序」。',
-          okText: '就用它',
+          title: T('以后都用「') + cand.label + T('」打开这类资源？'),
+          text: T('这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n') +
+            T('程序：') + String(cand.cmd || T('(没有路径)')) +
+            ((cand.args || []).length ? T('\n参数：') + (cand.args || []).join(' ') : '') +
+            T('\n选错了可以右键「改回系统默认程序」。'),
+          okText: T('就用它'),
           danger: true,
           onOk: function () {
             req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
               .then(function (next) {
                 applyState(next)
                 setMenu(null)
-                flash('以后用 ' + cand.label + ' 打开')
+                flash(T('以后用 ') + cand.label + T(' 打开'))
                 openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
               })
               .catch(function (e) { flash(e.message) })
@@ -3392,7 +3621,7 @@ window.__ModuleLoader__.load({
       // 恢复成系统默认程序打开
       function useSystemDefault(item) {
         req('item', { method: 'POST', body: { id: item.id, openers: [], openerIndex: 0 } })
-          .then(function (next) { applyState(next); setMenu(null); flash('改回系统默认程序') })
+          .then(function (next) { applyState(next); setMenu(null); flash(T('改回系统默认程序')) })
           .catch(function (e) { flash(e.message) })
       }
 
@@ -3582,7 +3811,7 @@ window.__ModuleLoader__.load({
           title: spec.title,
           text: spec.text,
           danger: spec.danger !== false,
-          okText: spec.okText || '删除',
+          okText: spec.okText || T('删除'),
           onOk: spec.onOk,
         })
       }
@@ -3605,12 +3834,12 @@ window.__ModuleLoader__.load({
 
       function removeItem(item) {
         askConfirm({
-          title: '删除这条资源？',
-          text: '「' + (item.title || item.target) + '」会从资源库里移除。' +
-            '只是删掉这条记录，磁盘上的文件、网页本身都不受影响。',
+          title: T('删除这条资源？'),
+          text: '「' + (item.title || item.target) + T('」会从资源库里移除。') +
+            T('只是删掉这条记录，磁盘上的文件、网页本身都不受影响。'),
           onOk: function () {
             req('item', { method: 'POST', body: { id: item.id, delete: true } })
-              .then(function (next) { applyState(next); flash('已删除') })
+              .then(function (next) { applyState(next); flash(T('已删除')) })
               .catch(function (e) { flash(e.message) })
           },
         })
@@ -3619,14 +3848,14 @@ window.__ModuleLoader__.load({
       function removeNode(node) {
         var c = countInNode(node.id)
         var detail = c.items || c.sub
-          ? '连同 ' + (c.sub ? c.sub + ' 个子分组' : '') + (c.sub && c.items ? '、' : '') + (c.items ? c.items + ' 条资源' : '') + ' 一起删除。'
-          : '这个分组是空的。'
+          ? T('连同 ') + (c.sub ? c.sub + T(' 个子分组') : '') + (c.sub && c.items ? '、' : '') + (c.items ? c.items + T(' 条资源') : '') + T(' 一起删除。')
+          : T('这个分组是空的。')
         askConfirm({
-          title: '删除分组「' + node.name + '」？',
-          text: detail + '删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。',
+          title: T('删除分组「') + node.name + '」？',
+          text: detail + T('删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。'),
           onOk: function () {
             req('node', { method: 'POST', body: { id: node.id, delete: true, cascade: true } })
-              .then(function (next) { applyState(next); flash('已删除分组') })
+              .then(function (next) { applyState(next); flash(T('已删除分组')) })
               .catch(function (e) { flash(e.message) })
           },
         })
@@ -3712,9 +3941,9 @@ window.__ModuleLoader__.load({
         var ids = selIdList()
         if (!ids.length) return
         askConfirm({
-          title: '删除勾选的 ' + ids.length + ' 条资源？',
-          text: '一共 ' + ids.length + ' 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。',
-          okText: '删除这 ' + ids.length + ' 条',
+          title: T('删除勾选的 ') + ids.length + T(' 条资源？'),
+          text: T('一共 ') + ids.length + T(' 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。'),
+          okText: T('删除这 ') + ids.length + T(' 条'),
           onOk: function () {
             req('item/batch', { method: 'POST', body: { ids: ids } })
               .then(function (next) {
@@ -3724,7 +3953,7 @@ window.__ModuleLoader__.load({
                 exitSelMode()
                 // 「没删到的那几条」必须说出来：不说的话用户会以为删干净了，
                 // 下次刷新又看见它们，只会怀疑这个插件在骗他。
-                flash('已删除 ' + n + ' 条' + (miss ? '（另有 ' + miss + ' 条本来就不在了）' : ''))
+                flash(T('已删除 ') + n + T(' 条') + (miss ? T('（另有 ') + miss + T(' 条本来就不在了）') : ''))
               })
               .catch(function (e) { flash(e.message) })
           },
@@ -3734,7 +3963,7 @@ window.__ModuleLoader__.load({
       // 排序偏好：和 setView 一样走 settings 接口，落进存档。
       function setSort(v) {
         req('settings', { method: 'POST', body: { sort: v } })
-          .then(function (j) { applyState(j); flash(v === 'recent' ? '已按最近打开排' : '已按手动顺序排') })
+          .then(function (j) { applyState(j); flash(v === 'recent' ? T('已按最近打开排') : T('已按手动顺序排')) })
           .catch(function () {})
       }
 
@@ -3750,19 +3979,76 @@ window.__ModuleLoader__.load({
             var got = j && j.settings ? j.settings.clipMode : undefined
             var ok = got === v
             if (ok) {
-              flash(v === 'rich' ? '复制：文字 + 富文本'
-                : v === 'both' ? '复制：文字 + 整段长图'
-                  : '复制：只给整段长图')
+              flash(v === 'rich' ? T('复制：文字 + 富文本')
+                : v === 'both' ? T('复制：文字 + 整段长图')
+                  : T('复制：只给整段长图'))
             } else {
-              flash('宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了')
+              flash(T('宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了'))
             }
             if (done) done(ok)
           })
           .catch(function (e) {
-            flash('没能保存：' + e.message)
+            flash(T('没能保存：') + e.message)
             if (done) done(false)
           })
       }
+
+      // 语言：auto / zh / en。auto 那档的含义是「DSH 说了算」——
+      // 不是看起来最稳的默认值，是唯一能让「宿主切了我也跟着切」成立的档。
+      function setLangMode(v, done) {
+        req('settings', { method: 'POST', body: { lang: v } })
+          .then(function (j) {
+            applyState(j)
+            // 宿主会把自己的答案原样回给我们。跑的还是旧 host.js 的话
+            // 回包里没有这一格 —— 那这一档等于没存上，必须说出来，
+            // 否则用户以为切好了，重启一看还是老的。
+            var got = j && j.settings ? j.settings.lang : undefined
+            var ok = got === v
+            if (ok) {
+              syncLang(v)
+              setLangTick(langTick + 1)
+              flash(v === 'auto' ? T('语言：跟随 DSH') : v === 'zh' ? T('语言：中文') : 'Language: English')
+            } else {
+              flash(T('宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了'))
+            }
+            if (done) done(ok)
+          })
+          .catch(function (e) {
+            flash(T('没能保存：') + e.message)
+            if (done) done(false)
+          })
+      }
+
+      // 默认分组：新裤自带七个（见 src/core/presets.js），删了就删了，不会自己长回来。
+      // 想找回来点这个「↺」。它只补缺的那几个：
+      //   已经存在的（哪怕改过名字/图标/拖过位置）一个字段都不碰；
+      //   用户自己建了同名分组的，也当已经有了跳过。
+      // 这两条不是客气话 —— 不幂等的话，用户点一次看到多出七个、再点一次又变七个，
+      // 就再也不敢点它了。
+      function restorePresets() {
+        req('preset/restore', { method: 'POST', body: { lang: LANG_NOW } })
+          .then(function (j) {
+            applyState(j)
+            var added = Array.isArray(j && j.added) ? j.added : []
+            var skipped = Number(j && j.skipped) || 0
+            if (added.length) {
+              flash(T('补回了 ') + added.length + T(' 个默认分组') + (skipped ? T('（另有 ') + skipped + T(' 个你本来就有）') : ''))
+            } else if (skipped) {
+              flash(T('默认分组都在呢（') + skipped + T(' 个）'))
+            } else {
+              flash(T('补回了 ') + 0 + T(' 个默认分组'))
+            }
+          })
+          .catch(function (e) { flash(e.message) })
+      }
+
+      // 存档里的语言偏好，或者 DSH 那边换了语言 —— 两条来源都会到这里。
+      // 只看「算出来的结论变了没有」，不算的话每次 setState 都会重画。
+      useEffect(function () {
+        return watchLang(function () {
+          setLangTick(function (n) { return n + 1 })
+        })
+      }, [])
 
       // ---- 拖拽排序 ----
       // 用 HTML5 原生 drag 事件，不引第三方库（这个 bundle 刻意零依赖）。
@@ -3778,13 +4064,13 @@ window.__ModuleLoader__.load({
       function reorderItems(nodeId, ids) {
         req('item/reorder', { method: 'POST', body: { nodeId: nodeId, ids: ids } })
           .then(applyState)
-          .catch(function (e) { flash('排序失败：' + e.message) })
+          .catch(function (e) { flash(T('排序失败：') + e.message) })
       }
 
       function reorderNodes(parentId, ids) {
         req('node/reorder', { method: 'POST', body: { parentId: parentId, ids: ids } })
           .then(applyState)
-          .catch(function (e) { flash('排序失败：' + e.message) })
+          .catch(function (e) { flash(T('排序失败：') + e.message) })
       }
 
       // 把 id 挪到 targetId 那一格，返回新数组（不原地改）。
@@ -3818,8 +4104,8 @@ window.__ModuleLoader__.load({
 
       function moveNodeInto(id, parentId) {
         req('node/move', { method: 'POST', body: { id: id, parentId: parentId } })
-          .then(function (next) { applyState(next); expand(parentId); flash('已移进这个分组') })
-          .catch(function (e) { flash('移动失败：' + e.message) })
+          .then(function (next) { applyState(next); expand(parentId); flash(T('已移进这个分组')) })
+          .catch(function (e) { flash(T('移动失败：') + e.message) })
       }
 
       // 把分组移到 parentId 那一层的第 index 位。
@@ -3829,21 +4115,21 @@ window.__ModuleLoader__.load({
       // 就拖不回一级目录了」。后端 node/move 现在接受 index，一次请求就落好位。
       function moveNodeTo(id, parentId, index) {
         req('node/move', { method: 'POST', body: { id: id, parentId: parentId, index: index } })
-          .then(function (next) { applyState(next); if (parentId) expand(parentId); flash('已移动') })
-          .catch(function (e) { flash('移动失败：' + e.message) })
+          .then(function (next) { applyState(next); if (parentId) expand(parentId); flash(T('已移动')) })
+          .catch(function (e) { flash(T('移动失败：') + e.message) })
       }
 
       function moveItemInto(id, nodeId) {
         req('item/move', { method: 'POST', body: { id: id, nodeId: nodeId } })
-          .then(function (next) { applyState(next); expand(nodeId); flash('已移进这个分组') })
-          .catch(function (e) { flash('移动失败：' + e.message) })
+          .then(function (next) { applyState(next); expand(nodeId); flash(T('已移进这个分组')) })
+          .catch(function (e) { flash(T('移动失败：') + e.message) })
       }
 
       // 同理：条目跨组落到某条的上/下边缘 = 移进那个分组并排在那条旁边。
       function moveItemTo(id, nodeId, index) {
         req('item/move', { method: 'POST', body: { id: id, nodeId: nodeId, index: index } })
-          .then(function (next) { applyState(next); if (nodeId) expand(nodeId); flash('已移动') })
-          .catch(function (e) { flash('移动失败：' + e.message) })
+          .then(function (next) { applyState(next); if (nodeId) expand(nodeId); flash(T('已移动')) })
+          .catch(function (e) { flash(T('移动失败：') + e.message) })
       }
 
       // 落点在行的哪一段：上下各 25% 是「排到前/后」，中间 50% 是「放进去」。
@@ -3957,7 +4243,7 @@ window.__ModuleLoader__.load({
         // 不是用户摆的。硬按位置重排会让屏幕和落盘立刻打架（拖完又跳回去）。
         // 跨组移动仍然照做（上面已返回），这里只是拒绝同组换位并说明原因。
         if (sortMode === 'recent') {
-          flash('「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」')
+          flash(T('「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」'))
           return
         }
 
@@ -4096,9 +4382,9 @@ window.__ModuleLoader__.load({
       }, [menu, editor, nodeEd, confirmBox, exportPick, importFlow])
 
       if (err0[0]) {
-        return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, '加载失败：' + err0[0]))
+        return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, T('加载失败：') + err0[0]))
       }
-      if (!s) return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, '读取资源库…'))
+      if (!s) return h('div', { className: 'rnv-root' }, h('div', { className: 'rnv-empty' }, T('读取资源库…')))
 
       // 树：按 parentId 建索引后递归展开
       var kids = {}
@@ -4214,7 +4500,7 @@ window.__ModuleLoader__.load({
                 // 这里再挂 onClick 只会让用户点了没反应，像坏了。索性不给点，
                 // 并把光标改成 default —— 点不动要看得出来。
                 'data-static': nodeQNorm ? '1' : '0',
-                title: nodeQNorm ? '搜索时层级自动铺开，清掉关键字就恢复原来的折叠' : undefined,
+                title: nodeQNorm ? T('搜索时层级自动铺开，清掉关键字就恢复原来的折叠') : undefined,
                 style: !hasKids ? { opacity: 0 } : nodeQNorm ? { cursor: 'default', opacity: 0.35 } : undefined,
                 onClick: nodeQNorm
                   ? undefined
@@ -4231,12 +4517,12 @@ window.__ModuleLoader__.load({
                 var label = tot > ownCount ? ownCount + '/' + tot : String(tot)
                 return h('span', {
                   className: 'rnv-node-count',
-                  title: tot > ownCount ? '本层 ' + ownCount + ' 条，含子分组共 ' + tot + ' 条' : '共 ' + tot + ' 条',
+                  title: tot > ownCount ? T('本层 ') + ownCount + T(' 条，含子分组共 ') + tot + T(' 条') : T('共 ') + tot + T(' 条'),
                 }, label)
               })(),
               h('button', {
                 className: 'rnv-node-more',
-                title: '更多',
+                title: T('更多'),
                 onClick: function (node) {
                   return function (e) {
                     e.stopPropagation()
@@ -4245,7 +4531,7 @@ window.__ModuleLoader__.load({
                   }
                 }(n),
               }, '⋯'),
-              h('button', { className: 'rnv-node-del', title: '删除分组', onClick: function (node) { return function (e) { e.stopPropagation(); removeNode(node) } }(n) }, '×'),
+              h('button', { className: 'rnv-node-del', title: T('删除分组'), onClick: function (node) { return function (e) { e.stopPropagation(); removeNode(node) } }(n) }, '×'),
             ),
           )
           if (hasKids && !isCollapsed) rows = rows.concat(treeRows(n.id, depth + 1))
@@ -4286,51 +4572,51 @@ window.__ModuleLoader__.load({
 
         if (m.kind === 'node') {
           var node = m.node
-          kidsOut.push(h('div', { className: 'rnv-menu-h' }, '分组'))
-          kidsOut.push(menuBtn('＋ 新建子分组', function () { setNodeEd({ parentId: node.id }); setMenu(null) }))
-          kidsOut.push(menuBtn('＋ 在这里添加资源', function () { setEditor({ nodeId: node.id }); setMenu(null) }))
+          kidsOut.push(h('div', { className: 'rnv-menu-h' }, T('分组')))
+          kidsOut.push(menuBtn(T('＋ 新建子分组'), function () { setNodeEd({ parentId: node.id }); setMenu(null) }))
+          kidsOut.push(menuBtn(T('＋ 在这里添加资源'), function () { setEditor({ nodeId: node.id }); setMenu(null) }))
           kidsOut.push(h('hr'))
-          kidsOut.push(menuBtn('✎ 重命名 / 改图标', function () { setNodeEd({ node: node }); setMenu(null) }))
-          kidsOut.push(menuBtn('📂 只看这一组', function () { setSelNode(node.id); setMenu(null) }))
+          kidsOut.push(menuBtn(T('✎ 重命名 / 改图标'), function () { setNodeEd({ node: node }); setMenu(null) }))
+          kidsOut.push(menuBtn(T('📂 只看这一组'), function () { setSelNode(node.id); setMenu(null) }))
           kidsOut.push(h('hr'))
-          kidsOut.push(menuBtn('✕ 删除分组', function () { removeNode(node); setMenu(null) }, { danger: true }))
+          kidsOut.push(menuBtn(T('✕ 删除分组'), function () { removeNode(node); setMenu(null) }, { danger: true }))
           return h('div', { ref: menuRef, className: 'rnv-menu', style: style, onMouseDown: function (e) { e.stopPropagation() } }, box.apply(null, kidsOut))
         }
 
         var item = m.item
         var noCands = item.type === 'cmd' || item.type === 'text'
-        kidsOut.push(h('div', { className: 'rnv-menu-h' }, labelOf(item.type) + (item.pinned ? ' · 已置顶' : '')))
+        kidsOut.push(h('div', { className: 'rnv-menu-h' }, labelOf(item.type) + (item.pinned ? T(' · 已置顶') : '')))
         if (item.type === 'text') {
           // 文本条目没有「打开」这回事，第一项给「查看全文」。
           // 复制仍然单列——查看器里也有复制按钮，但菜单里少一项的话，
           // 只想复制的人会以为这功能没了。
-          kidsOut.push(menuBtn('👁 查看全文', function () { setViewer(item); setMenu(null) }))
-          kidsOut.push(menuBtn('⧉ 复制全文', function () { copyRich(item, '已复制全文'); setMenu(null) }))
+          kidsOut.push(menuBtn(T('👁 查看全文'), function () { setViewer(item); setMenu(null) }))
+          kidsOut.push(menuBtn(T('⧉ 复制全文'), function () { copyRich(item, T('已复制全文')); setMenu(null) }))
           // 混合内容默认不再往剪贴板里塞 image/png（塞了钉钉会让人选、微信会只贴图），
           // 所以「就要这张图」和「整段当图贴」各给一个出口，别让它只能靠编辑框里手动另存。
           if (richHasImage(String(item.target || ''))) {
-            kidsOut.push(menuBtn('🖼 只复制图片', function () { copyImageOnly(item); setMenu(null) }))
+            kidsOut.push(menuBtn(T('🖼 只复制图片'), function () { copyImageOnly(item); setMenu(null) }))
             // 默认档 rich 只给 html，钉钉会剥掉图、只剩文字。这一项把整条压成一张
             // 长图、剪贴板里**只放 png**：钉钉不弹选择框，直接贴全。
-            kidsOut.push(menuBtn('📋 复制成整段图（钉钉用）', function () { copyAsShot(item); setMenu(null) }))
+            kidsOut.push(menuBtn(T('📋 复制成整段图（钉钉用）'), function () { copyAsShot(item); setMenu(null) }))
           }
         } else {
-          kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
+          kidsOut.push(menuBtn(T('↗ 打开'), function () { openItem(item, item.openerIndex); setMenu(null) }))
         }
         if (!noCands) {
           if (item.openers && item.openers.length) {
-            kidsOut.push(menuBtn('↗ 用 ' + ((item.openers[item.openerIndex || 0] || {}).label || '选定程序') + ' 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
+            kidsOut.push(menuBtn(T('↗ 用 ') + ((item.openers[item.openerIndex || 0] || {}).label || T('选定程序')) + T(' 打开'), function () { openItem(item, item.openerIndex); setMenu(null) }))
           }
           // 候选程序收进子菜单：之前 40 个候选直接铺在菜单里，菜单比屏幕还长，
           // 「编辑」「删除」得滚半天才找得到。
-          kidsOut.push(menuBtn((m.showCands ? '▾ ' : '▸ ') + (m.loading ? '查找可用程序…' : '用其它程序打开'), function () {
+          kidsOut.push(menuBtn((m.showCands ? '▾ ' : '▸ ') + (m.loading ? T('查找可用程序…') : T('用其它程序打开')), function () {
             setMenu(function (mm) { return mm ? Object.assign({}, mm, { showCands: !mm.showCands }) : mm })
           }))
           if (m.showCands) {
             if (m.loading) {
-              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, '正在问系统有哪些程序…'))
+              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('正在问系统有哪些程序…')))
             } else if (!(m.cands || []).length) {
-              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, '这个类型没找到可选的程序'))
+              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('这个类型没找到可选的程序')))
             } else {
               var candBox = (m.cands || []).map(function (c, i) {
                 var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
@@ -4339,30 +4625,30 @@ window.__ModuleLoader__.load({
               kidsOut.push(h('div', { className: 'rnv-menu-cands' }, candBox))
             }
             if (item.openers && item.openers.length) {
-              kidsOut.push(menuBtn('↺ 改回系统默认程序', function () { useSystemDefault(item) }, { sub: true }))
+              kidsOut.push(menuBtn(T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }, { sub: true }))
             }
           }
         }
         kidsOut.push(h('hr'))
-        kidsOut.push(menuBtn('📌 ' + (item.pinned ? '取消置顶' : '置顶'), function () {
+        kidsOut.push(menuBtn('📌 ' + (item.pinned ? T('取消置顶') : T('置顶')), function () {
           req('item', { method: 'POST', body: { id: item.id, pinned: !item.pinned } }).then(applyState).catch(function () {})
           setMenu(null)
         }))
-        kidsOut.push(menuBtn('✎ 编辑', function () { setEditor({ item: item, nodeId: item.nodeId }); setMenu(null) }))
+        kidsOut.push(menuBtn(T('✎ 编辑'), function () { setEditor({ item: item, nodeId: item.nodeId }); setMenu(null) }))
         if (item.type !== 'text') {
           // 文本条目的 target 就是正文本身，「复制路径」对它是句废话（上面已有复制全文）
-          kidsOut.push(menuBtn('⧉ 复制路径', function () { copyText(item.target, '已复制'); setMenu(null) }))
+          kidsOut.push(menuBtn(T('⧉ 复制路径'), function () { copyText(item.target, T('已复制')); setMenu(null) }))
         }
         if (!noCands) {
-          kidsOut.push(menuBtn('⌨ 复制打开命令', function () {
+          kidsOut.push(menuBtn(T('⌨ 复制打开命令'), function () {
             req('open', { method: 'POST', body: { id: item.id, openerIndex: item.openerIndex, dryRun: true } })
-              .then(function (j) { copyText((j && j.command) || '', '已复制命令'); setMenu(null) })
+              .then(function (j) { copyText((j && j.command) || '', T('已复制命令')); setMenu(null) })
               .catch(function (e) { flash(e.message) })
           }))
-          kidsOut.push(menuBtn('📂 在文件夹中显示', function () { revealItem(item) }))
+          kidsOut.push(menuBtn(T('📂 在文件夹中显示'), function () { revealItem(item) }))
         }
         kidsOut.push(h('hr'))
-        kidsOut.push(menuBtn('✕ 删除', function () { removeItem(item); setMenu(null) }, { danger: true }))
+        kidsOut.push(menuBtn(T('✕ 删除'), function () { removeItem(item); setMenu(null) }, { danger: true }))
         return h('div', { ref: menuRef, className: 'rnv-menu', style: style, onMouseDown: function (e) { e.stopPropagation() } }, box.apply(null, kidsOut))
       }
 
@@ -4373,7 +4659,7 @@ window.__ModuleLoader__.load({
             h('h4', null, confirmBox.title),
             h('p', null, confirmBox.text),
             h('div', { className: 'rnv-confirm-foot' },
-              h('button', { className: 'rnv-btn', onClick: function () { setConfirmBox(null) } }, '取消'),
+              h('button', { className: 'rnv-btn', onClick: function () { setConfirmBox(null) } }, T('取消')),
               h('button', {
                 className: 'rnv-btn',
                 'data-danger': confirmBox.danger ? '1' : '0',
@@ -4385,7 +4671,7 @@ window.__ModuleLoader__.load({
                   setConfirmBox(null)
                   if (typeof fn === 'function') fn()
                 },
-              }, confirmBox.okText || '确定'),
+              }, confirmBox.okText || T('确定')),
             ),
           ),
         )
@@ -4400,10 +4686,13 @@ window.__ModuleLoader__.load({
           'div',
           { className: 'rnv-side' },
           h('div', { className: 'rnv-side-head' },
-            h('span', null, '资源库'),
+            h('span', null, T('资源库')),
             h('span', { style: { display: 'flex', gap: 4 } },
-              h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, title: allCollapsed ? '全部展开' : '全部折叠', onClick: function () { toggleAll() } }, allCollapsed ? '⊞' : '⊟'),
-              h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, title: '新建分组（建在当前选中的分组里面）', onClick: function () { setNodeEd({ parentId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋'),
+              h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, title: allCollapsed ? T('全部展开') : T('全部折叠'), onClick: function () { toggleAll() } }, allCollapsed ? '⊞' : '⊟'),
+              h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, title: T('新建分组（建在当前选中的分组里面）'), onClick: function () { setNodeEd({ parentId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋'),
+              // 「还原默认分组」和「新建分组」摆在一起，因为它们干的是同一件事：
+              // 往左栏里加分组。放进设置页的话，用户会以为那是另一套东西。
+              h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, title: T('还原默认分组（只补缺的，已有的一个都不动）'), 'data-testid': 'restore-presets', onClick: function () { restorePresets() } }, '↺'),
             ),
           ),
           // 分组搜索：层级一深，找那个分组比翻列表还慢。这里只过滤左栏，
@@ -4414,11 +4703,11 @@ window.__ModuleLoader__.load({
                 { className: 'rnv-side-search' },
                 h('input', {
                   className: 'rnv-input',
-                  placeholder: '找分组…',
+                  placeholder: T('找分组…'),
                   value: nodeQ,
                   onChange: function (e) { setNodeQ(e.target.value) },
                 }),
-                nodeQ ? h('button', { className: 'rnv-clear', onClick: function () { setNodeQ('') } }, '清除') : null,
+                nodeQ ? h('button', { className: 'rnv-clear', onClick: function () { setNodeQ('') } }, T('清除')) : null,
               )
             : null,
           h(
@@ -4428,7 +4717,7 @@ window.__ModuleLoader__.load({
             // 「未分组」是真正的去处（nodeId = null），条目拖上去就是「取消分组」。
             h('div', { className: 'rnv-node', 'data-active': selNode === '*' ? '1' : '0', onClick: function () { setSelNode('*') } },
               h('span', { className: 'rnv-caret' }, ''),
-              h('span', { className: 'rnv-node-name' }, '全部资源'),
+              h('span', { className: 'rnv-node-name' }, T('全部资源')),
               h('span', { style: { fontSize: 10, opacity: 0.5 } }, String(s.items.length)),
             ),
             h('div', Object.assign({
@@ -4454,7 +4743,7 @@ window.__ModuleLoader__.load({
       },
     }),
               h('span', { className: 'rnv-caret' }, ''),
-              h('span', { className: 'rnv-node-name' }, '未分组'),
+              h('span', { className: 'rnv-node-name' }, T('未分组')),
               h('span', { style: { fontSize: 10, opacity: 0.5 } }, String(s.items.filter(function (x) { return !x.nodeId }).length)),
             ),
             treeRows('root', 0),
@@ -4482,15 +4771,15 @@ window.__ModuleLoader__.load({
                 suppressClickUntil.current = Date.now() + 400
                 // 1e9 = 「放到最外层末尾」。后端会夹到该层实际长度，不用先数。
                 moveNodeTo(moving, null, 1e9)
-                flash('已移回最外层')
+                flash(T('已移回最外层'))
               },
-            }, drag && drag.kind === 'node' ? '放到这里 = 移回最外层' : ''),
+            }, drag && drag.kind === 'node' ? T('放到这里 = 移回最外层') : ''),
             nodeQNorm ? h('div', { className: 'rnv-hint' }, (function () {
               var hitCount = Object.keys(nodeHit || {}).length
-              return hitCount ? ('找到 ' + hitCount + ' 个分组（直接上级都铺出来了）') : '没有名字像这样的分组'
+              return hitCount ? (T('找到 ') + hitCount + T(' 个分组（直接上级都铺出来了）')) : T('没有名字像这样的分组')
             })()) : null,
-            totalNodeCount ? h('div', { className: 'rnv-hint' }, '拖中间 = 放进去 · 拖边缘 = 换位置') : null,
-            !totalNodeCount ? h('div', { style: { padding: '8px 8px', fontSize: 11, opacity: 0.6, lineHeight: 1.7 } }, '还没有分组。点上面的 ＋ 建一个，比如「项目」「参考网站」「常用工具」。') : null,
+            totalNodeCount ? h('div', { className: 'rnv-hint' }, T('拖中间 = 放进去 · 拖边缘 = 换位置')) : null,
+            !totalNodeCount ? h('div', { style: { padding: '8px 8px', fontSize: 11, opacity: 0.6, lineHeight: 1.7 } }, T('还没有分组。点上面的 ＋ 建一个，比如「项目」「参考网站」「常用工具」。')) : null,
           ),
         ),
         // 右栏
@@ -4500,18 +4789,18 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'rnv-bar' },
-            h('input', { className: 'rnv-input', placeholder: '搜索标题 / 路径 / 标签…', value: q, onChange: function (e) { setQ(e.target.value) } }),
-            h('button', { className: 'rnv-btn', title: '切换视图', onClick: function () { setView(view === 'board' ? 'list' : 'board') } }, view === 'board' ? '▤ 列表' : '▦ 看板'),
+            h('input', { className: 'rnv-input', placeholder: T('搜索标题 / 路径 / 标签…'), value: q, onChange: function (e) { setQ(e.target.value) } }),
+            h('button', { className: 'rnv-btn', title: T('切换视图'), onClick: function () { setView(view === 'board' ? 'list' : 'board') } }, view === 'board' ? T('▤ 列表') : T('▦ 看板')),
             // 排序切换：「手动顺序」是拖出来的顺序，「最近打开」按打开次数 + 时间。
             // 两态按钮而不是下拉 —— 只有两种排序，下拉要多点一下，不值。
             h('button', {
               className: 'rnv-btn',
               'data-primary': sortMode === 'recent' ? '1' : '0',
               title: sortMode === 'recent'
-                ? '现在按最近打开排（点一下回到手动拖的顺序）'
-                : '现在按你自己拖的顺序排（点一下换成最近打开的）',
+                ? T('现在按最近打开排（点一下回到手动拖的顺序）')
+                : T('现在按你自己拖的顺序排（点一下换成最近打开的）'),
               onClick: function () { setSort(sortMode === 'recent' ? 'order' : 'recent') },
-            }, sortMode === 'recent' ? '🕘 最近打开' : '⇅ 手动顺序'),
+            }, sortMode === 'recent' ? T('🕘 最近打开') : T('⇅ 手动顺序')),
             h(DataMenu, {
               onExport: exportAll,
               onExportPick: openExportPick,
@@ -4520,14 +4809,14 @@ window.__ModuleLoader__.load({
               onDuplicates: function () { setDupOpen(true) },
               onReplace: replaceAll,
             }),
-            h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, '＋ 添加'),
+            h('button', { className: 'rnv-btn', 'data-primary': '1', onClick: function () { setEditor({ nodeId: selNode === '*' || selNode === null ? null : selNode }) } }, T('＋ 添加')),
             // 设置入口。齿轮放在「多选」之前、视图/排序/备份之后：
             // 它是最低频的那个，但也不能收进「备份」下拉 —— 那里全是
             // 「我的数据在谁手上」的动作，混一个剪贴板设置进去语义就散了。
             h('button', {
               className: 'rnv-btn',
-              title: '设置（复制到钉钉 / 微信时放什么）',
-              'aria-label': '设置',
+              title: T('设置（复制到钉钉 / 微信时放什么）'),
+              'aria-label': T('设置'),
               onClick: function () { setSettingsOpen(true) },
             }, '⚙'),
             // 多选入口。放在最后（挨着「＋ 添加」）而不是最前：它是低频动作，
@@ -4535,9 +4824,9 @@ window.__ModuleLoader__.load({
             h('button', {
               className: 'rnv-btn',
               'data-on': selMode ? '1' : '0',
-              title: selMode ? '退出多选（Esc 也能退）' : '多选：勾几条一起删',
+              title: selMode ? T('退出多选（Esc 也能退）') : T('多选：勾几条一起删'),
               onClick: function () { if (selMode) exitSelMode(); else setSelMode(true) },
-            }, selMode ? '✓ 多选中' : '☑ 多选'),
+            }, selMode ? T('✓ 多选中') : T('☑ 多选')),
           ),
           // 多选工具栏：只在多选模式下出现，替掉统计行那一窄条的位置。
           // 不放进 .rnv-bar 是因为那一行已经有 6 个控件，再加「全选 / 删掉 N 条」
@@ -4546,15 +4835,15 @@ window.__ModuleLoader__.load({
             ? h(
                 'div',
                 { className: 'rnv-selbar' },
-                h('span', { className: 'rnv-selcount' }, '已勾选 ' + selIdList().length + ' 条'),
-                h('button', { className: 'rnv-btn', onClick: toggleSelAll }, '全选当前 ' + visible.length + ' 条'),
-                h('button', { className: 'rnv-btn', onClick: function () { setSelIds({}); setSelAnchor(null) } }, '全不选'),
+                h('span', { className: 'rnv-selcount' }, T('已勾选 ') + selIdList().length + T(' 条')),
+                h('button', { className: 'rnv-btn', onClick: toggleSelAll }, T('全选当前 ') + visible.length + T(' 条')),
+                h('button', { className: 'rnv-btn', onClick: function () { setSelIds({}); setSelAnchor(null) } }, T('全不选')),
                 h('button', {
                   className: 'rnv-btn', 'data-danger': '1', 'data-primary': selIdList().length ? '1' : '0',
                   disabled: !selIdList().length,
                   onClick: removeSelected,
-                }, selIdList().length ? '🗑 删除勾选的 ' + selIdList().length + ' 条' : '🗑 删除勾选的'),
-                h('span', { className: 'rnv-selhint' }, '点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出'),
+                }, selIdList().length ? T('🗑 删除勾选的 ') + selIdList().length + T(' 条') : T('🗑 删除勾选的')),
+                h('span', { className: 'rnv-selhint' }, T('点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出')),
               )
             : null,
           h(
@@ -4565,7 +4854,7 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'rnv-filter-row', 'data-filter': 'type' },
-              h('span', { className: 'rnv-filter-h' }, '类型'),
+              h('span', { className: 'rnv-filter-h' }, T('类型')),
               TYPES.map(function (t) {
                 var on = selTypes.indexOf(t.v) >= 0
                 return h('button', {
@@ -4575,12 +4864,12 @@ window.__ModuleLoader__.load({
                   },
                 }, t.glyph + ' ' + t.label)
               }),
-              selTypes.length ? h('button', { className: 'rnv-clear', onClick: function () { setSelTypes([]) } }, '清除') : null,
+              selTypes.length ? h('button', { className: 'rnv-clear', onClick: function () { setSelTypes([]) } }, T('清除')) : null,
             ),
             h(
               'div',
               { className: 'rnv-filter-row', 'data-filter': 'tag' },
-              h('span', { className: 'rnv-filter-h' }, '标签'),
+              h('span', { className: 'rnv-filter-h' }, T('标签')),
               (s.tags || []).length
                 ? (s.tags || []).slice(0, 16).map(function (t) {
                     var on = selTags.indexOf(t.tag) >= 0
@@ -4589,18 +4878,18 @@ window.__ModuleLoader__.load({
                       onClick: function () { setSelTags(on ? selTags.filter(function (x) { return x !== t.tag }) : selTags.concat([t.tag])) },
                     }, '#' + t.tag + ' ' + t.count)
                   })
-                : h('span', { style: { fontSize: 11, opacity: 0.5 } }, '还没有标签 —— 编辑资源时可以给它加，像「开发」「参考」「工作区」'),
-              selTags.length ? h('button', { className: 'rnv-clear', onClick: function () { setSelTags([]) } }, '清除') : null,
+                : h('span', { style: { fontSize: 11, opacity: 0.5 } }, T('还没有标签 —— 编辑资源时可以给它加，像「开发」「参考」「工作区」')),
+              selTags.length ? h('button', { className: 'rnv-clear', onClick: function () { setSelTags([]) } }, T('清除')) : null,
             ),
             selTags.length || selTypes.length || q
-              ? h('div', { style: { display: 'flex' } }, h('button', { className: 'rnv-clear', onClick: function () { setSelTags([]); setSelTypes([]); setQ('') } }, '清除全部筛选'))
+              ? h('div', { style: { display: 'flex' } }, h('button', { className: 'rnv-clear', onClick: function () { setSelTags([]); setSelTypes([]); setQ('') } }, T('清除全部筛选')))
               : null,
           ),
           h('div', { className: 'rnv-stat' },
-            s.stats.nodes + ' 个分组 · ' + s.stats.items + ' 条资源 · ' + s.stats.tags + ' 个标签' +
-            (visible.length !== s.stats.items ? ' · 当前显示 ' + visible.length + ' 条' : '') +
-            (visible.length > 1 ? ' · 拖着卡片换位置，拖到别的分组上就移进去' : '') +
-            ' · 数据文件 ' + ((meta && meta.dataFile) || 'state.json')),
+            s.stats.nodes + T(' 个分组 · ') + s.stats.items + T(' 条资源 · ') + s.stats.tags + T(' 个标签') +
+            (visible.length !== s.stats.items ? T(' · 当前显示 ') + visible.length + T(' 条') : '') +
+            (visible.length > 1 ? T(' · 拖着卡片换位置，拖到别的分组上就移进去') : '') +
+            T(' · 数据文件 ') + ((meta && meta.dataFile) || 'state.json')),
           h(
             'div',
             {
@@ -4612,10 +4901,10 @@ window.__ModuleLoader__.load({
               ? h(
                   'div',
                   { className: 'rnv-empty' },
-                  s.items.length ? '没有匹配的资源。试试清掉筛选条件。' : h('div', null,
-                    h('div', null, '资源库还是空的。'),
-                    h('div', { style: { marginTop: 8 } }, '点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——'),
-                    h('div', null, '以后在这个面板里一眼看全、点一下就打开。'),
+                  s.items.length ? T('没有匹配的资源。试试清掉筛选条件。') : h('div', null,
+                    h('div', null, T('资源库还是空的。')),
+                    h('div', { style: { marginTop: 8 } }, T('点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——')),
+                    h('div', null, T('以后在这个面板里一眼看全、点一下就打开。')),
                   ),
                 )
               : view === 'board'
@@ -4640,7 +4929,7 @@ window.__ModuleLoader__.load({
                         h('span', null, (item.icon || glyphOf(item.type))),
                         h('span', { className: 'rnv-card-title' }, item.title),
                         item.pinned ? h('span', { style: { fontSize: 10, opacity: 0.6 } }, '📌') : null,
-                        missing ? h('span', { className: 'rnv-badge' }, '找不到') : null,
+                        missing ? h('span', { className: 'rnv-badge' }, T('找不到')) : null,
                       ),
                       // 文本条目显示正文本身（多行 + 缩略图），不是那一行灰字。
                       // 其余类型照旧显示 target —— 对它们来说 target 就是「它在哪」。
@@ -4648,7 +4937,7 @@ window.__ModuleLoader__.load({
                         ? h(RichText, { text: item.target, compact: true })
                         : h('div', { className: 'rnv-card-target' }, item.target),
                       item.openers && item.openers.length
-                        ? h('div', { className: 'rnv-openwith' }, '用 ' + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + ' 打开')
+                        ? h('div', { className: 'rnv-openwith' }, T('用 ') + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + T(' 打开'))
                         : null,
                       item.tags && item.tags.length
                         ? h('div', { className: 'rnv-card-tags' }, item.tags.slice(0, 4).map(function (t) { return h('span', { key: t, className: 'rnv-card-tag' }, '#' + t) }))
@@ -4677,12 +4966,12 @@ window.__ModuleLoader__.load({
                         ? h('span', { className: 'rnv-row-target rnv-row-text' }, String(item.target || '').replace(/\s+/g, ' ').slice(0, 120))
                         : h('span', { className: 'rnv-row-target' }, item.target),
                       item.openers && item.openers.length
-                        ? h('span', { className: 'rnv-openwith' }, '用 ' + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + ' 打开')
+                        ? h('span', { className: 'rnv-openwith' }, T('用 ') + ((item.openers[item.openerIndex || 0] || item.openers[0] || {}).label || '?') + T(' 打开'))
                         : null,
-                      missing ? h('span', { className: 'rnv-badge' }, '找不到') : null,
+                      missing ? h('span', { className: 'rnv-badge' }, T('找不到')) : null,
                       item.pinned ? h('span', { style: { fontSize: 10, opacity: 0.6 } }, '📌') : null,
-                      h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); setEditor({ item: it, nodeId: it.nodeId }) } }(item) }, '改'),
-                      h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); removeItem(it) } }(item) }, '删'),
+                      h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); setEditor({ item: it, nodeId: it.nodeId }) } }(item) }, T('改')),
+                      h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); removeItem(it) } }(item) }, T('删')),
                     )
                   })),
           ),
@@ -4708,7 +4997,7 @@ window.__ModuleLoader__.load({
               nodeId: editor.nodeId,
               state: s,
               onCancel: function () { setEditor(null) },
-              onSaved: function (next) { applyState(next); setEditor(null); flash('已保存') },
+              onSaved: function (next) { applyState(next); setEditor(null); flash(T('已保存')) },
               // 编辑器里的「选打开程序」把确认交回来弹：Panel 的 confirmBox
               // 渲染在编辑器之后，遮罩天然压在对话框上面（编辑器自己再套一层
               // .rnv-mask 会落进 .rnv-dialog 的滚动容器，位置和层叠都得另写）。
@@ -4723,7 +5012,7 @@ window.__ModuleLoader__.load({
                 setSelTypes([])
                 if (target) {
                   setSelNode(target.nodeId === null || target.nodeId === undefined ? null : target.nodeId)
-                  flash('已经在库里：' + (target.title || target.target))
+                  flash(T('已经在库里：') + (target.title || target.target))
                 }
               },
             })
@@ -4734,7 +5023,7 @@ window.__ModuleLoader__.load({
               parentId: nodeEd.parentId,
               state: s,
               onCancel: function () { setNodeEd(null) },
-              onSaved: function (next) { applyState(next); setNodeEd(null); flash('已保存') },
+              onSaved: function (next) { applyState(next); setNodeEd(null); flash(T('已保存')) },
             })
           : null,
         h(Toast, { text: toast }),
@@ -4760,14 +5049,14 @@ window.__ModuleLoader__.load({
           ? h(DuplicatesDialog, {
               state: s,
               onCancel: function () { setDupOpen(false) },
-              onApplied: function (next) { applyState(next); flash('已删掉 ' + (next.deleted || 0) + ' 条重复') },
+              onApplied: function (next) { applyState(next); flash(T('已删掉 ') + (next.deleted || 0) + T(' 条重复')) },
             })
           : null,
         viewer
           ? h(RichTextViewer, {
               item: viewer,
               onCancel: function () { setViewer(null) },
-              onCopy: function (it) { copyRich(it, '已复制全文') },
+              onCopy: function (it) { copyRich(it, T('已复制全文')) },
               onEdit: function (it) { setViewer(null); setEditor({ item: it, nodeId: it.nodeId }) },
             })
           : null,
@@ -4776,6 +5065,7 @@ window.__ModuleLoader__.load({
               state: s,
               onCancel: function () { setSettingsOpen(false) },
               onSave: setClipMode,
+              onSaveLang: setLangMode,
             })
           : null,
       )
@@ -4784,12 +5074,27 @@ window.__ModuleLoader__.load({
     /* ---------------- 侧栏图标 ---------------- */
 
     function SidebarIcon() {
-      return h('span', { style: { fontSize: 15, lineHeight: 1, display: 'inline-block' }, title: '资源导航' }, '🧭')
+      return h('span', { style: { fontSize: 15, lineHeight: 1, display: 'inline-block' }, title: T('资源导航') }, '🧭')
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'locale'],
       apply: function (ctx) {
+        // Panel 是闭包里写的，拿不到 ctx。语言要跟着 DSH 走，就得留一份 ctx。
+        PLUGIN_CTX = ctx
+        // 侧栏那个入口名（注册时给的 label 函数）也要跟着语言走，
+        // 所以第一帧之前就先算一次，不能等 Panel 渲染。
+        applyLang(resolveLang(LANG_PREF, systemLang()))
+        // 用户在宿主设置里换语言时，这里能收到通知；面板据此重算、重画。
+        // 拿不到 locale 服务（旧宿主）就跳过，Panel 里还有 navigator 兜底。
+        try {
+          ctx.effect(function () {
+            var off = ctx.locale.subscribe(function () { notifyLang() })
+            return function () { if (typeof off === 'function') off() }
+          }, 'dsh-resource-nav: follow DSH language')
+        } catch (e) {
+          PLUGIN_CTX = ctx
+        }
         // main 是 keyed slot：注册用 key；sidebar.panellist 是 list slot：注册用 id。
         // 两者混用会导致「注册成功但看不见」。
         ctx.slots.inject('main', function () {
@@ -4801,7 +5106,7 @@ window.__ModuleLoader__.load({
             if (dispose) dispose()
             dispose = ctx.slots.inject('sidebar.panellist', function () {
               return ctx.slots.register(
-                { name: 'sidebar.panellist', id: PANEL_ID, order: 46, label: function () { return '资源导航' } },
+                { name: 'sidebar.panellist', id: PANEL_ID, order: 46, label: function () { return T('资源导航') } },
                 SidebarIcon,
               )
             })
