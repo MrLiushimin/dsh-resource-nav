@@ -145,10 +145,40 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 （把回包里的 `clipMode` 剥掉，模拟还没退 DSH 的旧宿主）之后才抓得住。
 这条值得记：**缺省值要靠「读不到」的场景来测，靠「读到了某个值」永远测不到。**
 
-`shot`/`both` 里那张长图是 `composeShot()` 用 canvas 现画的：正文按 `measureText`
-**真实字宽折行**（中英混排宽度差一倍，按字数估会一半撑破一半留白），图按 `min(760, 原宽)`
-等比缩、高度超 1100 再缩。有一个坑：**`cv.width/height` 一赋值就会重置 2d 上下文**，
-字体丢光，所以 resize 之后必须重设 `ctx.font`。
+`shot`/`both` 里那张长图是 `composeShot(text, map)` 用 canvas 现画的，三个细节
+都是「看着能跑、实际很糙」修出来的（见下面「长图的三个坑」）。
+
+#### 长图的三个坑
+
+**一、图必须跟着正文走。** 旧签名是 `composeShot(plain, names)`——一个纯文字串、
+一个图名数组。两个列表在调用它的那一刻就已经把顺序丢了，画的时候只能
+「先铺完所有文字，再贴所有图」，于是不管你在正文里把截图放在第几段下面，
+粘出来都是「一大坨字，底下跟几张图」。现在收原文，函数内用 `richParts(text)`
+自己切**有序片段**，文字块和图片按原顺序交替画。
+验它的是假 canvas 的 `ops`（记录 `fillText` / `drawImage` 的先后），不是产物字节——
+先铺字再贴图、和图文交替，字节数很可能一样，光看大小验不出顺序。
+
+**二、2 倍物理像素。** 画布按 760 宽建、坐标也按 760 画，等于在高分屏上把一张
+760 像素的图拉成 1520 显示，字边缘全是糊的。现在 `cv.width = 760 * SCALE`、
+坐标靠 `ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0)` 一次搞定。
+有个坑：**`cv.width/height` 一赋值就会重置 2d 上下文**，字体和基线全丢光，
+所以 resize 之后必须重设 `ctx.font` 与 `ctx.textBaseline`。
+
+**三、长截图不能被二次缩小。** 曾经硬顶 `IMG_MAXH = 1100`：一张 1000×4000 的
+长截图先按宽度压到 712（0.71×），再因为高度超 1100 又被压到 196 宽（再 0.27×），
+两次叠起来只剩 5%，糊到看不清。现在只按宽度缩一次（`min(712, 原宽)`），
+高度上限提到 3200，只用来防「一张图撑出几十屏」那种极端。
+
+#### 点图看大图
+
+卡片上的图和编辑器里的图都走同一个 `ZoomableImage`，但 `zoom` 开关相反：
+
+- **编辑器里能点开**（`zoom` 默认开）——你在编辑长文档，需要放大确认某张截图的细节；
+- **卡片上不能点**（`RichText` 传 `compact: true` → `zoom: false`）——卡片上点一下是
+  「复制这一条」，让图把这个点击抢走，用户会以为整张卡片坏了。
+
+打开后是一层 `position:fixed; z-index:200` 的全屏黑底（菜单是 60、提示条 80、
+对话框遮罩 50，所以必须到 200），点任意位置或按 Esc 关掉。
 
 画不出来时（老浏览器 / canvas 被策略禁用 / 超大图让 `toDataURL` 抛 SecurityError）
 **退回第一张原图**，而不是把「复制」变成失败——宁可少几张图，也不能点了没反应。
@@ -695,7 +725,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 443 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 446 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -831,7 +861,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 443）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 446）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：

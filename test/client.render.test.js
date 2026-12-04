@@ -1262,6 +1262,223 @@ test('编辑器里点「📷 插图」：图片走 asset 接口存进去，再�
   }
 })
 
+/**
+ * 长图的绘制顺序。
+ *
+ * 旧实现收的是 `plain`（纯文字）和 `names`（图名）两个互不相干的列表，
+ * 画的时候先铺完所有文字再贴所有图 —— 于是无论正文怎么排，粘出来都是
+ * 「一大坨字，底下跟几张图」。顺序信息在调用方就被拆散了。
+ *
+ * 这里靠假 canvas 的 `ops` 记录 fillText / drawImage 的先后，验的是顺序本身，
+ * 不是「画出来好不好看」（那个由 scripts/shot-check.mjs 在真 Edge 里验）。
+ */
+test('长图里文字和图按正文顺序排，不是把字全堆到最上面', async () => {
+  const { Panel, host, doc } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: {
+      type: 'text',
+      title: '图文混排',
+      target: '第一段在最上面\n![中间那张](asset:' + up.json.name + ')\n图之后还有一段，它必须排在图下面',
+    },
+  })
+  await host.call('settings', { method: 'POST', body: { clipMode: 'shot' } })
+
+  const canvases = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'canvas') canvases.push(el)
+    return el
+  }
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('shot 档不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 120))
+
+    assert.equal(written.length, 1, '得往剪贴板里写一次')
+    assert.equal(canvases.length, 1, '要真的去合成一张长图')
+    const ops = canvases[0].ops
+    assert.ok(ops.length >= 3, '两段文字加一张图，至少三次绘制')
+
+    const imgAt = ops.findIndex((o) => o.what === 'img')
+    assert.ok(imgAt > 0, '图前面得有文字（第一段）')
+    assert.ok(imgAt < ops.length - 1, '图后面也得有文字 —— 全堆在最上面就是这里红')
+
+    const before = ops.slice(0, imgAt).filter((o) => o.what === 'text').map((o) => o.text).join('')
+    const after = ops.slice(imgAt + 1).filter((o) => o.what === 'text').map((o) => o.text).join('')
+    assert.match(before, /第一段/, '第一段要在图前面')
+    assert.match(after, /图之后/, '第二段要在图后面')
+    assert.equal(before.includes('图之后'), false, '第二段不能被挪到图前面去')
+  } finally {
+    doc.createElement = realCreate
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+/**
+ * 长图的清晰度。
+ *
+ * 这两个数是「糊」的全部来由，而且都很难靠肉眼复现、极容易被后来的改动
+ * 悄悄改回去：
+ *   1. SCALE —— 画布按 760 宽建、坐标按 760 画，等于在高分屏上把一张
+ *      760 像素的图拉成 1520 显示，字边缘全是糊的。必须建 2 倍物理像素。
+ *   2. IMG_MAXH —— 曾经硬顶 1100。一张 1000x4000 的长截图先被压到 712 宽、
+ *      再因为高度超 1100 又缩一次到 196 宽，二次缩小之后彻底看不清。
+ *      现在只按宽度缩一次，高度上限只防「一张图撑出几十屏」。
+ */
+test('长图按 2 倍物理像素画，长截图不会被二次缩小', async () => {
+  const { Panel, host, doc } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '长截图', target: '一张很长的截图\n![长图](asset:' + up.json.name + ')' },
+  })
+  await host.call('settings', { method: 'POST', body: { clipMode: 'shot' } })
+
+  const canvases = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'canvas') canvases.push(el)
+    return el
+  }
+
+  // 一张 1000x4000 的长截图：宽了要缩到 712，但高度不该再压一次
+  const realImage = globalThis.Image
+  class TallImage {
+    constructor() { this.width = 1000; this.height = 4000; this.onload = null; this.onerror = null; this._src = '' }
+    get src() { return this._src }
+    set src(v) { this._src = v; setImmediate(() => { if (this.onload) this.onload() }) }
+  }
+  globalThis.Image = TallImage
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => {},
+    write: async (arr) => { written.push(arr[0]) },
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 120))
+
+    assert.equal(canvases.length, 1, '要真的去合成一张长图')
+    const cv = canvases[0]
+    assert.equal(cv.width, 1520, '宽度要是 760 的 2 倍物理像素（否则高分屏上是糊的）')
+
+    const draw = cv.ops.filter((o) => o.what === 'img')[0]
+    assert.ok(draw, '图要被画上去')
+    assert.equal(draw.w, 712, '宽度缩到版心宽 712 —— 长截图不该因为「太高」被再缩一次')
+    assert.ok(draw.h > 1100, '高度上限只防超长图，4000 高的截图不该被压到 1100（' + draw.h + '）')
+  } finally {
+    globalThis.Image = realImage
+    doc.createElement = realCreate
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+/**
+ * 点图看大图。
+ *
+ * 编辑器里的图以前只是一个 <img>，点了没反应；卡片上的图又不能点开 ——
+ * 卡片上点一下是「复制这一条」，让图把这个点击抢走，用户会以为卡片坏了。
+ * 所以两处必须走同一条开关：`zoom`。
+ */
+test('编辑器里点图片能放大看，卡片上的图不抢点击', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '带图的条目', target: '开头一句\n![截图](asset:' + up.json.name + ')' },
+  })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  try {
+    // 卡片上的图：不许抢点击（那里点一下是复制这一条）
+    const cardPic = MR.byClass(view.tree, 'rnv-rt-img')[0]
+    assert.ok(cardPic, '卡片上要画成图')
+    assert.equal(String(cardPic.props['data-zoomable']), '0', '卡片上的图不能点开')
+
+    // 进编辑器
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu', { clientX: 40, clientY: 40 })
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '✎ 编辑').filter((n) => n.type === 'button')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    const editor = MR.byClass(view.tree, 'rnv-rich')[0]
+    assert.ok(editor, '要打开富文本编辑器')
+    const pic = MR.byClass(editor, 'rnv-rblk-pic')[0]
+    assert.ok(pic, '编辑器里要画成图')
+    assert.equal(String(pic.props['data-zoomable']), '1', '编辑器里的图得能点开')
+
+    MR.fire(pic, 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    const zoom = MR.byClass(view.tree, 'rnv-zoom')
+    assert.equal(zoom.length, 1, '点图要出大图层')
+    const big = MR.byClass(view.tree, 'rnv-zoom-pic')[0]
+    assert.ok(big, '大图层里要有那张图')
+    assert.equal(big.props.src, pic.props.src, '放大的得是同一张图')
+
+    // 点一下任意位置关掉
+    MR.fire(zoom[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    assert.equal(MR.byClass(view.tree, 'rnv-zoom').length, 0, '再点一下要关掉')
+  } finally {
+    view.unmount()
+  }
+})
+
 test('备份：导出会真的去取 export，并把内容交给下载', async () => {
   const { Panel, host, fetchStub, doc } = await boot()
   await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com', title: 'A' } })

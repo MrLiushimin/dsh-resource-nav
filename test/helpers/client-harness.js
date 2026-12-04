@@ -141,6 +141,9 @@ function makeFakeCanvas() {
     children: [],
     width: 300,
     height: 150,
+    // 画了什么、按什么顺序画的 —— 用例靠它验「图没有全被挪到文字后面」。
+    // 光看产物字节验不出顺序：先铺字再贴图、和图文交替，字节数可能一样。
+    ops: [],
   }
   const ctx = {
     font: '10px sans-serif',
@@ -153,8 +156,12 @@ function makeFakeCanvas() {
       return { width: w }
     },
     fillRect() {},
-    fillText() {},
-    drawImage() {},
+    fillText(text, x, y) { canvas.ops.push({ what: 'text', text: String(text), y }) },
+    drawImage(im, x, y, w, h) { canvas.ops.push({ what: 'img', y, w, h }) },
+    // 有它 composeShot 才会走 2 倍物理像素那条路（高分屏放大）。
+    // 假的这里不真变换，但**这条分支要被走到** —— 否则「画布尺寸翻倍、
+    // 坐标没跟着翻倍」这类错在测试里永远看不见。
+    setTransform() {},
   }
   canvas.getContext = () => ctx
   canvas.toDataURL = () => {

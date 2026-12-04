@@ -139,6 +139,13 @@ window.__ModuleLoader__.load({
       '.rnv-rt-more{font-size:10px;opacity:.55;padding:1px 0}',
 
       '.rnv-viewer-img{display:block;max-width:100%;max-height:66vh;margin:0 auto;border-radius:8px;cursor:zoom-out}',
+
+      '.rnv-zimg{display:block}',
+      '.rnv-zimg>img[data-zoomable="1"]{cursor:zoom-in}',
+
+      '.rnv-zoom{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;padding:18px;cursor:zoom-out}',
+      '.rnv-zoom-pic{max-width:96vw;max-height:88vh;object-fit:contain;border-radius:6px;background:#fff;box-shadow:0 18px 60px rgba(0,0,0,.5)}',
+      '.rnv-zoom-tip{color:rgba(255,255,255,.7);font-size:12px}',
       '.rnv-viewer-body{max-height:70vh;overflow:auto}',
 
       '.rnv-rich{display:flex;flex-direction:column;gap:6px}',
@@ -603,21 +610,71 @@ window.__ModuleLoader__.load({
           continue
         }
         usedImages += 1
-        out.push(h('img', {
+
+        out.push(h(ZoomableImage, {
           key: 'ri' + out.length,
           className: 'rnv-rt-img',
           src: assetUrl(p.name),
           alt: p.alt || '',
-          title: p.alt || p.name,
-
-          onError: function (e) {
-            if (e && e.target) e.target.setAttribute('data-broken', '1')
-          },
+          title: compact ? (p.alt || p.name) : '点一下看大图',
+          zoom: !compact,
         }))
       }
       flushText()
       if (!out.length) return h('div', { className: 'rnv-rt-line' }, '（空）')
       return h('div', { className: compact ? 'rnv-rt rnv-rt-compact' : 'rnv-rt' }, out)
+    }
+
+    
+    function ZoomableImage(props) {
+      var zoomable = props.zoom !== false
+      var st = useState(false)
+      var open = st[0]
+      var setOpen = st[1]
+      var src = props.src
+      var alt = props.alt || ''
+      var pic = h('img', {
+        className: props.className || 'rnv-rt-img',
+        src: src,
+        alt: alt,
+        title: props.title || (zoomable ? '点一下看大图' : alt || ''),
+        'data-zoomable': zoomable ? '1' : '0',
+        onClick: zoomable
+          ? function (e) {
+            if (e && e.stopPropagation) e.stopPropagation()
+            setOpen(true)
+          }
+          : undefined,
+        onError: function (e) {
+          if (e && e.target && e.target.setAttribute) e.target.setAttribute('data-broken', '1')
+        },
+      })
+
+      if (!zoomable) return pic
+
+      return h('span', { className: 'rnv-zimg' },
+        pic,
+        open
+          ? h('div', {
+            className: 'rnv-zoom',
+            role: 'button',
+            tabIndex: '0',
+            title: '点一下 / 按 Esc 关掉',
+            onClick: function (e) {
+              if (e && e.stopPropagation) e.stopPropagation()
+              setOpen(false)
+            },
+            onKeyDown: function (e) {
+              if (e && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) {
+                if (e.preventDefault) e.preventDefault()
+                setOpen(false)
+              }
+            },
+          },
+          h('img', { className: 'rnv-zoom-pic', src: src, alt: alt }),
+          h('span', { className: 'rnv-zoom-tip' }, '点一下关掉'))
+          : null,
+      )
     }
 
     
@@ -716,7 +773,7 @@ window.__ModuleLoader__.load({
     }
 
     
-    function composeShot(plain, names, map) {
+    function composeShot(text, map) {
       return new Promise(function (resolve) {
         var doc = typeof document !== 'undefined' ? document : null
         if (!doc || typeof doc.createElement !== 'function' || typeof Image !== 'function') {
@@ -733,76 +790,108 @@ window.__ModuleLoader__.load({
 
         var W = 760
         var PAD = 24
-        var LH = 26
-        var FS = 15
+        var FS = 16
+        var LH = 28
+        var GAP = 14
         var MAXW = W - PAD * 2
+        var IMG_MAXH = 3200
+        var FONT = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
 
-        ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+        var SCALE = typeof ctx.setTransform === 'function' ? 2 : 1
 
-        var lines = []
-        var paras = String(plain || '').split('\n')
-        for (var p = 0; p < paras.length; p += 1) {
-          var para = paras[p]
-          if (!para) { lines.push(''); continue }
-          var cur = ''
-          for (var ci = 0; ci < para.length; ci += 1) {
-            var t = cur + para[ci]
-            if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+        ctx.font = FONT
+
+        var parts = richParts(text)
+        var items = []
+        var names = []
+        var seen = {}
+        for (var i = 0; i < parts.length; i += 1) {
+          var p = parts[i]
+          if (p.kind === 'text') {
+            var paras = String(p.text).split('\n')
+            var lines = []
+            var hasContent = false
+            for (var q = 0; q < paras.length; q += 1) {
+              var para = paras[q]
+              if (!para) { lines.push(''); continue }
+
+              var cur = ''
+              for (var ci = 0; ci < para.length; ci += 1) {
+                var t = cur + para[ci]
+                if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+              }
+              lines.push(cur)
+              hasContent = true
+            }
+
+            if (hasContent) items.push({ kind: 'lines', lines: lines })
+            continue
           }
-          lines.push(cur)
-        }
-        if (!lines.length) lines.push('')
 
-        var loaded = []
+          if (!map[p.name]) continue
+          if (!seen[p.name]) { seen[p.name] = 1; names.push(p.name) }
+          items.push({ kind: 'img', name: p.name })
+        }
+        if (!items.length) { resolve(null); return }
+
+        var loaded = {}
         var idx = 0
         function next() {
           if (idx >= names.length) { draw(); return }
           var name = names[idx]
           idx += 1
-          var src = map[name]
-          if (!src) { next(); return }
           var img = new Image()
-          img.onload = function () {
-            loaded.push(img)
-            next()
-          }
+          img.onload = function () { loaded[name] = img; next() }
           img.onerror = function () { next() }
-          img.src = src
+          img.src = map[name]
         }
         next()
 
         function draw() {
 
-          var heights = []
-          var total = PAD + lines.length * LH
-          for (var k = 0; k < loaded.length; k += 1) {
-            var im = loaded[k]
-            var w = Math.min(MAXW, im.width || MAXW)
-            var h = im.width ? Math.round(im.height * (w / im.width)) : 0
-            if (h > 1100) { w = Math.round(w * (1100 / h)); h = 1100 }
-            heights.push({ w: w, h: h })
-            total += h + 18
+          var plan = []
+          var total = PAD
+          for (var k = 0; k < items.length; k += 1) {
+            var it = items[k]
+            if (it.kind === 'lines') {
+              plan.push(it)
+              total += it.lines.length * LH
+              continue
+            }
+            var im = loaded[it.name]
+            if (!im || !im.width) continue
+            var w = Math.min(MAXW, im.width)
+            var h = Math.round(im.height * (w / im.width))
+            if (h > IMG_MAXH) { w = Math.round(w * (IMG_MAXH / h)); h = IMG_MAXH }
+            plan.push({ kind: 'img', img: im, w: w, h: h })
+            total += h + GAP
           }
           total += PAD
+          if (!plan.length) { resolve(null); return }
 
-          cv.width = W
-          cv.height = Math.max(120, total)
+          var cssH = Math.max(120, total)
+          cv.width = Math.round(W * SCALE)
+          cv.height = Math.round(cssH * SCALE)
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, cv.width, cv.height)
-          ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+          if (SCALE !== 1) ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0)
+          ctx.font = FONT
           ctx.fillStyle = '#111111'
           ctx.textBaseline = 'top'
 
           var y = PAD
-          for (var li = 0; li < lines.length; li += 1) {
-            ctx.fillText(lines[li], PAD, y)
-            y += LH
-          }
-          for (var ii = 0; ii < loaded.length; ii += 1) {
-            var sz = heights[ii]
-            y += 9
-            try { ctx.drawImage(loaded[ii], PAD, y, sz.w, sz.h) } catch (e) {  }
-            y += sz.h + 9
+          for (var pi = 0; pi < plan.length; pi += 1) {
+            var blk = plan[pi]
+            if (blk.kind === 'lines') {
+              for (var li = 0; li < blk.lines.length; li += 1) {
+                ctx.fillText(blk.lines[li], PAD, y)
+                y += LH
+              }
+              continue
+            }
+            y += GAP
+            try { ctx.drawImage(blk.img, PAD, y, blk.w, blk.h) } catch (e) {  }
+            y += blk.h
           }
 
           try {
@@ -1245,9 +1334,6 @@ window.__ModuleLoader__.load({
       var copySt = useState('复制全文')
       var copyLabel = copySt[0]
       var setCopyLabel = copySt[1]
-      var zoomSt = useState(null)
-      var zoom = zoomSt[0]
-      var setZoom = zoomSt[1]
 
       function doCopy() {
 
@@ -1264,7 +1350,7 @@ window.__ModuleLoader__.load({
           h(RichText, { text: item.target }),
         ),
         names.length
-          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图')
+          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图 · 点图片看大图')
           : null,
         h('div', { className: 'rnv-dialog-foot' },
           h('span', { className: 'rnv-expcount' }, item.target.length + ' 个字符'),
@@ -1708,12 +1794,11 @@ window.__ModuleLoader__.load({
       var body = blocks.map(function (b, i) {
         if (b.kind === 'img') {
           return h('div', { key: 'b' + i, className: 'rnv-rblk rnv-rblk-img' },
-            h('img', {
+            h(ZoomableImage, {
               className: 'rnv-rblk-pic',
               src: assetUrl(b.name),
               alt: b.alt || '',
-              title: b.alt || b.name,
-              onError: function (e) { if (e && e.target) e.target.setAttribute('data-broken', '1') },
+              title: '点一下看大图',
             }),
             h('div', { className: 'rnv-rblk-bar' },
               h('input', {
@@ -2596,7 +2681,7 @@ window.__ModuleLoader__.load({
               return null
             }
 
-            return composeShot(plain, names, map).then(function (shotUrl) {
+            return composeShot(text, map).then(function (shotUrl) {
               var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
 
               if (mode === 'shot') {
@@ -2674,7 +2759,7 @@ window.__ModuleLoader__.load({
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
 
             if (!names.length) { copyText(text, '已复制文本'); return null }
-            return composeShot(plain, names, map).then(function (shotUrl) {
+            return composeShot(text, map).then(function (shotUrl) {
               var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
               if (!shotBlob) {
 

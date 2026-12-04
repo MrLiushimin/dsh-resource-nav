@@ -172,6 +172,13 @@ window.__ModuleLoader__.load({
       '.rnv-rt-more{font-size:10px;opacity:.55;padding:1px 0}',
       // 大图查看器
       '.rnv-viewer-img{display:block;max-width:100%;max-height:66vh;margin:0 auto;border-radius:8px;cursor:zoom-out}',
+      // 图能点开看大图：光标给出手感，别让人觉得点不动
+      '.rnv-zimg{display:block}',
+      '.rnv-zimg>img[data-zoomable="1"]{cursor:zoom-in}',
+      // 放大层：fixed 才盖得住面板、菜单（菜单 z-index 60）、提示条（80）
+      '.rnv-zoom{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;padding:18px;cursor:zoom-out}',
+      '.rnv-zoom-pic{max-width:96vw;max-height:88vh;object-fit:contain;border-radius:6px;background:#fff;box-shadow:0 18px 60px rgba(0,0,0,.5)}',
+      '.rnv-zoom-tip{color:rgba(255,255,255,.7);font-size:12px}',
       '.rnv-viewer-body{max-height:70vh;overflow:auto}',
       // 富文本编辑区
       '.rnv-rich{display:flex;flex-direction:column;gap:6px}',
@@ -699,21 +706,84 @@ window.__ModuleLoader__.load({
           continue
         }
         usedImages += 1
-        out.push(h('img', {
+        // 卡片（compact）上点一下是「复制这一条」，图不能再抢点击；
+        // 查看器和编辑器里点图是「看大图」，所以那里包一层 ZoomableImage。
+        out.push(h(ZoomableImage, {
           key: 'ri' + out.length,
           className: 'rnv-rt-img',
           src: assetUrl(p.name),
           alt: p.alt || '',
-          title: p.alt || p.name,
-          // 默认图挂了要看得见：破图 + 一句人话，比一个空白块强
-          onError: function (e) {
-            if (e && e.target) e.target.setAttribute('data-broken', '1')
-          },
+          title: compact ? (p.alt || p.name) : '点一下看大图',
+          zoom: !compact,
         }))
       }
       flushText()
       if (!out.length) return h('div', { className: 'rnv-rt-line' }, '（空）')
       return h('div', { className: compact ? 'rnv-rt rnv-rt-compact' : 'rnv-rt' }, out)
+    }
+
+    /**
+     * 一张能点开看大图的图。
+     *
+     * 为什么自己管状态、不把「放大的是哪张」提到上面去：
+     * RichText 同时用在卡片、查看器、编辑器三处，每处都要把 zoom 状态穿一层
+     * 的话，卡片那条路会被迫多一个没用的 hook。开合关在自己身上，谁用谁点。
+     *
+     * 卡片（props.zoom === false）里**不**可点：那里的点击是「复制这一条」，
+     * 图抢了点击就等于把复制弄坏了。
+     *
+     * 放大层用 position:fixed —— 编辑区的图只有 220px 高、查看器 66vh，
+     * 靠改父容器尺寸来放大要连带处理滚动位置，得不偿失。
+     */
+    function ZoomableImage(props) {
+      var zoomable = props.zoom !== false
+      var st = useState(false)
+      var open = st[0]
+      var setOpen = st[1]
+      var src = props.src
+      var alt = props.alt || ''
+      var pic = h('img', {
+        className: props.className || 'rnv-rt-img',
+        src: src,
+        alt: alt,
+        title: props.title || (zoomable ? '点一下看大图' : alt || ''),
+        'data-zoomable': zoomable ? '1' : '0',
+        onClick: zoomable
+          ? function (e) {
+            if (e && e.stopPropagation) e.stopPropagation()
+            setOpen(true)
+          }
+          : undefined,
+        onError: function (e) {
+          if (e && e.target && e.target.setAttribute) e.target.setAttribute('data-broken', '1')
+        },
+      })
+
+      if (!zoomable) return pic
+
+      return h('span', { className: 'rnv-zimg' },
+        pic,
+        open
+          ? h('div', {
+            className: 'rnv-zoom',
+            role: 'button',
+            tabIndex: '0',
+            title: '点一下 / 按 Esc 关掉',
+            onClick: function (e) {
+              if (e && e.stopPropagation) e.stopPropagation()
+              setOpen(false)
+            },
+            onKeyDown: function (e) {
+              if (e && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) {
+                if (e.preventDefault) e.preventDefault()
+                setOpen(false)
+              }
+            },
+          },
+          h('img', { className: 'rnv-zoom-pic', src: src, alt: alt }),
+          h('span', { className: 'rnv-zoom-tip' }, '点一下关掉'))
+          : null,
+      )
     }
 
     /** 一段正文有没有图 */
@@ -858,7 +928,7 @@ window.__ModuleLoader__.load({
      * 画不出图的环境（没有 canvas/document，比如 node 里的渲染用例）resolve(null)，
      * 调用方退回纯文字那条路 —— 宁可少图，也不能因为画不出来就不给复制。
      */
-    function composeShot(plain, names, map) {
+    function composeShot(text, map) {
       return new Promise(function (resolve) {
         var doc = typeof document !== 'undefined' ? document : null
         if (!doc || typeof doc.createElement !== 'function' || typeof Image !== 'function') {
@@ -875,80 +945,119 @@ window.__ModuleLoader__.load({
 
         var W = 760
         var PAD = 24
-        var LH = 26
-        var FS = 15
+        var FS = 16
+        var LH = 28
+        var GAP = 14
         var MAXW = W - PAD * 2
+        var IMG_MAXH = 3200
+        var FONT = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
 
-        ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+        // 高分屏放大：画布按 2 倍物理像素画，再整体缩回去看。
+        // 旧版只有 760 物理像素宽，一张 1920 的截图被压到 712 之后就没救了，
+        // 贴到钉钉里再被缩一次，糊得看不清。setTransform 不可用时（测试替身）
+        // 老实退回 1 倍 —— 宁可钝一点，也不能算错坐标。
+        var SCALE = typeof ctx.setTransform === 'function' ? 2 : 1
 
-        // 按真实字宽折行（不是按字数估）：中英文混排的宽度差一倍，估出来的
-        // 行会一半撑破右边、一半留一大块空白。
-        var lines = []
-        var paras = String(plain || '').split('\n')
-        for (var p = 0; p < paras.length; p += 1) {
-          var para = paras[p]
-          if (!para) { lines.push(''); continue }
-          var cur = ''
-          for (var ci = 0; ci < para.length; ci += 1) {
-            var t = cur + para[ci]
-            if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+        ctx.font = FONT
+
+        // **按正文里的出现顺序切块**。旧版先铺完所有文字再贴图，等于把图全挪到
+        // 末尾 —— 用户把截图放在两段话中间，长图里却在最后，这就是他说的
+        // 「顺序和我设置的不一样，文字都跑到前面去了」。
+        var parts = richParts(text)
+        var items = []
+        var names = []
+        var seen = {}
+        for (var i = 0; i < parts.length; i += 1) {
+          var p = parts[i]
+          if (p.kind === 'text') {
+            var paras = String(p.text).split('\n')
+            var lines = []
+            var hasContent = false
+            for (var q = 0; q < paras.length; q += 1) {
+              var para = paras[q]
+              if (!para) { lines.push(''); continue }
+              // 按真实字宽折行（不是按字数估）：中英文混排的宽度差一倍，估出来的
+              // 行会一半撑破右边、一半留一大块空白。
+              var cur = ''
+              for (var ci = 0; ci < para.length; ci += 1) {
+                var t = cur + para[ci]
+                if (ctx.measureText(t).width > MAXW && cur) { lines.push(cur); cur = para[ci] } else { cur = t }
+              }
+              lines.push(cur)
+              hasContent = true
+            }
+            // 只由空行组成的片段（图与图之间那种）不单独占一块，省得白撑高
+            if (hasContent) items.push({ kind: 'lines', lines: lines })
+            continue
           }
-          lines.push(cur)
+          // 图取不回来就别画空框 —— 但顺序位置还留着，不然前后文会挤在一起
+          if (!map[p.name]) continue
+          if (!seen[p.name]) { seen[p.name] = 1; names.push(p.name) }
+          items.push({ kind: 'img', name: p.name })
         }
-        if (!lines.length) lines.push('')
+        if (!items.length) { resolve(null); return }
 
         // 图一张都不能少 —— 「一次贴全」的意思就是全在里面。
-        var loaded = []
+        var loaded = {}
         var idx = 0
         function next() {
           if (idx >= names.length) { draw(); return }
           var name = names[idx]
           idx += 1
-          var src = map[name]
-          if (!src) { next(); return }
           var img = new Image()
-          img.onload = function () {
-            loaded.push(img)
-            next()
-          }
+          img.onload = function () { loaded[name] = img; next() }
           img.onerror = function () { next() }
-          img.src = src
+          img.src = map[name]
         }
         next()
 
         function draw() {
-          // 先量总量再定高：canvas 一旦 resize，2d 上下文的状态（字体）会被重置，
-          // 所以后面必须重新设置一次 font，否则文字会画成默认的 10px sans。
-          var heights = []
-          var total = PAD + lines.length * LH
-          for (var k = 0; k < loaded.length; k += 1) {
-            var im = loaded[k]
-            var w = Math.min(MAXW, im.width || MAXW)
-            var h = im.width ? Math.round(im.height * (w / im.width)) : 0
-            if (h > 1100) { w = Math.round(w * (1100 / h)); h = 1100 }
-            heights.push({ w: w, h: h })
-            total += h + 18
+          // 先量总量再定高：canvas 一旦 resize，2d 上下文的状态（字体、变换）
+          // 会被重置，所以后面必须重新设置 font 和 transform，否则文字会画成
+          // 默认的 10px sans、而且整体只画在左上四分之一。
+          var plan = []
+          var total = PAD
+          for (var k = 0; k < items.length; k += 1) {
+            var it = items[k]
+            if (it.kind === 'lines') {
+              plan.push(it)
+              total += it.lines.length * LH
+              continue
+            }
+            var im = loaded[it.name]
+            if (!im || !im.width) continue
+            var w = Math.min(MAXW, im.width)
+            var h = Math.round(im.height * (w / im.width))
+            if (h > IMG_MAXH) { w = Math.round(w * (IMG_MAXH / h)); h = IMG_MAXH }
+            plan.push({ kind: 'img', img: im, w: w, h: h })
+            total += h + GAP
           }
           total += PAD
+          if (!plan.length) { resolve(null); return }
 
-          cv.width = W
-          cv.height = Math.max(120, total)
+          var cssH = Math.max(120, total)
+          cv.width = Math.round(W * SCALE)
+          cv.height = Math.round(cssH * SCALE)
           ctx.fillStyle = '#ffffff'
           ctx.fillRect(0, 0, cv.width, cv.height)
-          ctx.font = FS + 'px "Microsoft YaHei", "PingFang SC", system-ui, sans-serif'
+          if (SCALE !== 1) ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0)
+          ctx.font = FONT
           ctx.fillStyle = '#111111'
           ctx.textBaseline = 'top'
 
           var y = PAD
-          for (var li = 0; li < lines.length; li += 1) {
-            ctx.fillText(lines[li], PAD, y)
-            y += LH
-          }
-          for (var ii = 0; ii < loaded.length; ii += 1) {
-            var sz = heights[ii]
-            y += 9
-            try { ctx.drawImage(loaded[ii], PAD, y, sz.w, sz.h) } catch (e) { /* 画不了就跳过这张 */ }
-            y += sz.h + 9
+          for (var pi = 0; pi < plan.length; pi += 1) {
+            var blk = plan[pi]
+            if (blk.kind === 'lines') {
+              for (var li = 0; li < blk.lines.length; li += 1) {
+                ctx.fillText(blk.lines[li], PAD, y)
+                y += LH
+              }
+              continue
+            }
+            y += GAP
+            try { ctx.drawImage(blk.img, PAD, y, blk.w, blk.h) } catch (e) { /* 画不了就跳过这张 */ }
+            y += blk.h
           }
 
           try {
@@ -1433,9 +1542,6 @@ window.__ModuleLoader__.load({
       var copySt = useState('复制全文')
       var copyLabel = copySt[0]
       var setCopyLabel = copySt[1]
-      var zoomSt = useState(null)
-      var zoom = zoomSt[0]
-      var setZoom = zoomSt[1]
 
       function doCopy() {
         // 复制住在 Panel() 里（它要调 flash、还要接住被拒的 Promise），
@@ -1454,7 +1560,7 @@ window.__ModuleLoader__.load({
           h(RichText, { text: item.target }),
         ),
         names.length
-          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图')
+          ? h('div', { className: 'rnv-viewer-hint' }, '这段正文里有 ' + names.length + ' 张图 · 点图片看大图')
           : null,
         h('div', { className: 'rnv-dialog-foot' },
           h('span', { className: 'rnv-expcount' }, item.target.length + ' 个字符'),
@@ -1947,12 +2053,11 @@ window.__ModuleLoader__.load({
       var body = blocks.map(function (b, i) {
         if (b.kind === 'img') {
           return h('div', { key: 'b' + i, className: 'rnv-rblk rnv-rblk-img' },
-            h('img', {
+            h(ZoomableImage, {
               className: 'rnv-rblk-pic',
               src: assetUrl(b.name),
               alt: b.alt || '',
-              title: b.alt || b.name,
-              onError: function (e) { if (e && e.target) e.target.setAttribute('data-broken', '1') },
+              title: '点一下看大图',
             }),
             h('div', { className: 'rnv-rblk-bar' },
               h('input', {
@@ -3001,7 +3106,7 @@ window.__ModuleLoader__.load({
 
             // both / shot：要一份真图片字节。优先用「整段文+所有图」合成的长图，
             // 合成失败（没有 canvas）再退回第一张原图，好歹让图能出去。
-            return composeShot(plain, names, map).then(function (shotUrl) {
+            return composeShot(text, map).then(function (shotUrl) {
               var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
 
               if (mode === 'shot') {
@@ -3099,7 +3204,7 @@ window.__ModuleLoader__.load({
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             // 没有图就没什么好合成的（纯文字条目压根不该走到这里，菜单里不显示）
             if (!names.length) { copyText(text, '已复制文本'); return null }
-            return composeShot(plain, names, map).then(function (shotUrl) {
+            return composeShot(text, map).then(function (shotUrl) {
               var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
               if (!shotBlob) {
                 // 合成不出来（没有 canvas）：退回第一张原图，至少图能出去
