@@ -745,8 +745,13 @@ node -e "import('./scripts/live.mjs').then(async m=>{const c=await m.connect({})
 > 集合的 `host-runner.js` 只给**入口文件**加 `?wbhub=<指纹>` 做 cache-bust，
 > 静态 `import` 进来的子模块没有；Node 的 ESM 模块图一旦加载就固定，
 > `restart-host` 只是重建了 ctx，没清模块图 —— 于是你改了代码、重启了工作台，
-> 跑的**还是旧逻辑**，而且不报任何错。这时候要重启整个 DSH：
-> `POST /workbench-hub/hub/restart-dsh`（约 8 秒，端口会变，`live.mjs` 会自动重新扫到）。
+> 跑的**还是旧逻辑**，而且不报任何错。这时候只能重启整个 DSH：**你自己完全退出
+> DSH（关窗口不算，旧进程还占着端口），再重新打开。**
+>
+> 这一步没有脚本、没有接口、没有按钮，是刻意的：agent 自己就跑在这个 DSH 里，
+> 让它去杀宿主，等于把它正干活的这个会话一起杀掉。仓库里也不许留有能干这事的
+> 东西（`restart-dsh.cmd` / `restart-and-check.cmd` 早就删干净了，
+> 有几套测试专门断言它们不存在）。
 
 ### 这条流水线有多快（这就是「快速开发验证」的答案）
 
@@ -931,7 +936,7 @@ DSH 内核的 `installFailLoud()` 对**任何**未捕获的 rejection / exceptio
 
 `scripts/guard-check.mjs` 在**子进程**里真装自保护、真抛两种异步异常，断言进程
 还活着。为什么必须开子进程：往真 DSH 里注入探针再重启验证行不通 —— agent 自己
-就跑在被重启的 DSH 里，`restart-dsh.cmd` 会把会话一起杀掉，用户看到的是
+就跑在 DSH 里，一重启就把自己这个会话一起杀了，用户看到的是
 「DSH 又崩了」。**验证手段本身不能造成故障**，这是踩过一次才学会的。
 
 ### 一个差点被缓存吃掉的 bug（顺手记下，因为很难查）
