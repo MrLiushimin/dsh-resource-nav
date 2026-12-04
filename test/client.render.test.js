@@ -765,6 +765,52 @@ test('右键「只复制图片」：混合内容也能单独把图拿出去', as
   }
 })
 
+test('右键「复制成整段图（钉钉用）」：只塞一格 png，钉钉才不会弹二选一', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '钉钉用', target: '第一行正文\n第二行正文\n![截图](asset:' + up.json.name + ')' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu')
+    await settle()
+    const btn = MR.byText(view.tree, '📋 复制成整段图（钉钉用）')[0]
+    assert.ok(btn, '带图的文本条目菜单里要有「复制成整段图（钉钉用）」')
+    MR.fire(btn, 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(written.length, 1, '要真的写一次剪贴板')
+    const map = written[0].map
+    assert.ok(map['image/png'], '必须给 png —— 钉钉只认这一格里的图')
+    // 只要还有文字格，钉钉就弹「转为图片 / 转为文字」，用户还得选一次。
+    // 这一项存在的前提就是「别让他选」。
+    assert.equal(map['text/plain'], undefined, '不给文字格，钉钉才不会弹选择框')
+    assert.equal(map['text/html'], undefined, '不给 html，免得又变成二选一')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
 test('没有 ClipboardItem 时退回只复制文字，不弹失败', async () => {
   const { Panel, host } = await boot()
   await host.call('item', {
@@ -959,13 +1005,14 @@ test('设置对话框：三档都在，点一档就存进存档', async () => {
 
   const rows = MR.byClass(view.tree, 'rnv-set-row')
   assert.equal(rows.length, 3, '三档都得摆出来，不能只给一个下拉让人猜')
-  // 默认是 both（第二档）：微信拿到富文本、钉钉自己弹选择框，两头都不丢内容
-  assert.equal(rows[0].props['data-on'], '0', '默认不再是「只有文字」那一档')
-  assert.equal(rows[1].props['data-on'], '1', '默认选中「文字 + 富文本 + 长图」')
+  // 默认是 rich（第一档）：微信是这类粘贴最常去的地方，而它只要看到 image/png
+  // 就只贴那张图、把文字全丢掉。钉钉要图文一起走右键的「复制成整段图」。
+  assert.equal(rows[0].props['data-on'], '1', '默认选中「文字 + 富文本」那一档')
+  assert.equal(rows[1].props['data-on'], '0', '默认不是「文字 + 长图」那一档（微信会只剩图）')
   assert.equal(rows[2].props['data-on'], '0', '默认也不是「只有图片」那一档')
   // 每一档都得说清在钉钉/微信里分别是什么表现 —— 只说「兼容模式」等于没说
-  assert.match(MR.textOf(rows[1]), /钉钉/)
-  assert.match(MR.textOf(rows[1]), /微信/)
+  assert.match(MR.textOf(rows[0]), /钉钉/)
+  assert.match(MR.textOf(rows[0]), /微信/)
 
   MR.fire(rows[2], 'click')
   await settle()
@@ -1003,13 +1050,13 @@ function savedText(tree) {
 
 /**
  * 宿主回包里**根本没有 clipMode** 时（改完 host 还没退出 DSH、或者装的是旧版），
- * 客户端必须自己按空的 both 走 —— 不能悄悄退回「只有文字」那一档。
+ * 客户端必须自己按缺省档 rich 走 —— 不能悄悄岔到别的档上去。
  *
  * 这条是补的：原来的客户端用例全都先 POST 一次 clipMode 再断言，
- * 于是把 copyRich / SettingsDialog 里的 `|| 'both'` 改成 `|| 'rich'`，整套测试照样全绿
- * （变异检查抓出来的，见那次 3/5）。
+ * 于是把 copyRich / SettingsDialog 里的 `|| 'both'` 改成 `|| 'rich'`（或反过来），
+ * 整套测试照样全绿（变异检查抓出来的，见那次 3/5）。
  */
-test('宿主回包里没有 clipMode：客户端自己按 both 走，不悄悄退回只给文字', async () => {
+test('宿主回包里没有 clipMode：客户端自己按 rich 走，不悄悄岔到别的档', async () => {
   const { Panel, host } = await boot({ hideClipMode: true })
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
   const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
@@ -1024,22 +1071,22 @@ test('宿主回包里没有 clipMode：客户端自己按 both 走，不悄悄�
   view.rerender()
   await settle()
 
-  // ① 设置对话框：不该有任何一档被高亮错位 —— 默认必须是 both（第二档）
+  // ① 设置对话框：默认必须落在 rich（第一档）
   const gear = MR.byClass(view.tree, 'rnv-btn').filter((b) => MR.textOf(b).trim() === '⚙')
   assert.equal(gear.length, 1)
   MR.fire(gear[0], 'click')
   await settle()
   const rows = MR.byClass(view.tree, 'rnv-set-row')
   assert.equal(rows.length, 3)
-  assert.equal(rows[0].props['data-on'], '0', '读不到 clipMode 时也不能落在「只有文字」')
-  assert.equal(rows[1].props['data-on'], '1', '读不到 clipMode 时按 both 走')
+  assert.equal(rows[0].props['data-on'], '1', '读不到 clipMode 时按 rich 走')
+  assert.equal(rows[1].props['data-on'], '0', '不能自己岔到「文字 + 长图」那一档')
   assert.equal(rows[2].props['data-on'], '0')
   // 关掉对话框（Esc 走的是 document 级监听，直接点遮罩更省事）
   const mask = MR.byClass(view.tree, 'rnv-mask')[0]
   if (mask) MR.fire(mask, 'mousedown')
   await settle()
 
-  // ② 真的点一下卡片：剪贴板里必须同时有 png 与 html（both 档的形状）
+  // ② 真的点一下卡片：剪贴板里必须是 rich 档的形状 —— html + plain，**没有** png
   const written = []
   class FakeClipboardItem { constructor(map) { this.map = map } }
   const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
@@ -1056,9 +1103,9 @@ test('宿主回包里没有 clipMode：客户端自己按 both 走，不悄悄�
     await new Promise((r) => setTimeout(r, 80))
     assert.equal(written.length, 1)
     const map = written[0].map
-    assert.ok(map['image/png'], '读不到 clipMode 时也要给图（both 档），否则钉钉里图就没了')
-    assert.ok(map['text/html'], '读不到 clipMode 时也要给 html（both 档）')
+    assert.ok(map['text/html'], '读不到 clipMode 时也要给 html，否则微信里没图')
     assert.equal(String(await map['text/plain'].text()).trim().length > 0, true)
+    assert.ok(!map['image/png'], 'rich 档不能塞 png —— 微信一看到它就只贴那张图')
   } finally {
     if (hadItem) globalThis.ClipboardItem = realItem
     else delete globalThis.ClipboardItem
@@ -1100,14 +1147,14 @@ test('设置对话框：宿主不认这一档时要说出来，并把勾退回�
   MR.fire(gear[0], 'click')
   await settle()
   const before = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
-  assert.deepEqual(before, ['0', '1', '0'], '一开始默认 both')
+  assert.deepEqual(before, ['1', '0', '0'], '一开始默认 rich')
 
   MR.fire(MR.byClass(view.tree, 'rnv-set-row')[2], 'click')
   await settle()
 
   assert.match(savedText(view.tree), /退出 DSH/, '得说清是宿主没认，不是「保存成功」')
   const after = MR.byClass(view.tree, 'rnv-set-row').map((r) => r.props['data-on'])
-  assert.deepEqual(after, ['0', '1', '0'], '没生效就别把勾留在一个假装选中的档上')
+  assert.deepEqual(after, ['1', '0', '0'], '没生效就别把勾留在一个假装选中的档上')
   view.unmount()
 })
 

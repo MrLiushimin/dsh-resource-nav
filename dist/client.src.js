@@ -447,7 +447,7 @@ window.__ModuleLoader__.load({
 
     function SettingsDialog(props) {
       var st = props.state
-      var cur = (st && st.settings && st.settings.clipMode) || 'both'
+      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
       var pickSt = useState(cur)
       var pick = pickSt[0]
       var setPick = pickSt[1]
@@ -2952,9 +2952,11 @@ window.__ModuleLoader__.load({
        *
        * 「有文字时放不放 image/png」交给设置里的 clipMode，因为这是几家客户端的
        * 规矩打架，不是我们能替用户决定的：
-       *   both（默认）html + 一张长图 → 微信/Word 拿富文本图文；
-       *                      钉钉弹「转为图片 / 转为文字」，选哪个都不丢内容。
-       *   rich 只给 html → 微信/Word/飞书图文一起贴；钉钉只出文字（图被它剥掉）。
+       *   rich（默认）html + plain → 微信/Word/飞书图文一起贴；
+       *                      钉钉只出文字（图被它剥掉），要图就走右键的「复制成整段图」。
+       *   both 再加一格长图 → 钉钉弹「转为图片 / 转为文字」，选哪个都不丢内容；
+       *                      但**微信会只贴那张图**（它一看到 image/png 就死认），
+       *                      所以不能当默认。
        *   shot 只给长图 → 没有选择框，任何客户端都是「一次贴全」，
        *                      代价是文字不可编辑，微信里也只得到一张图。
        */
@@ -2975,10 +2977,10 @@ window.__ModuleLoader__.load({
         var plain = plainTextOf(text)
         // 纯图条目（正文去掉图就是空的）无论如何都要给 png —— 那种情况下
         // 没有「选文字还是选图」这回事，谁也不该拦着它。
-        // 缺省也是 'both'：和宿主 normalizeState 保持一致，别出现「存档没这个
-        // 字段（老版本写的）时客户端按 rich 走、宿主读盘按 both 走」这种岔路。
-        var mode = (s && s.settings && s.settings.clipMode) || 'both'
-        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'both'
+        // 缺省也是 'rich'：和宿主 normalizeState 保持一致，别出现「存档没这个
+        // 字段（老版本写的）时客户端按 one 走、宿主读盘按另一个走」这种岔路。
+        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
+        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'rich'
         if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
@@ -3066,6 +3068,55 @@ window.__ModuleLoader__.load({
               })
           })
           .then(null, function () { flash('复制图片失败') })
+      }
+
+      /**
+       * 把整条（文字 + 所有图）压成一张长图放进剪贴板，**只放那一格 image/png**。
+       *
+       * 为什么需要它：默认档 rich 只给 html，钉钉会把 html 里的 data: 图剥掉，
+       * 于是钉钉里粘贴只剩文字。要在钉钉里图文一起，剪贴板里就必须有 image/png；
+       * 但只要同时给了 text/plain / text/html，钉钉就会弹「转为图片 / 转为文字」
+       * 让用户挑 —— 这跟用户那句「点了就复制，别让我选」是冲突的。
+       * 所以这一项干脆只放 png：钉钉不弹框、直接贴全；代价是文字成了图片。
+       *
+       * 和 shot 档的区别只是一个作用域：那是全局默认，这是单次的右键动作。
+       */
+      function copyAsShot(item) {
+        var text = String(item.target || '')
+        var names = namesInRich(text)
+        if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
+          flash('这个环境不支持复制图片')
+          return
+        }
+        var plain = plainTextOf(text)
+        var pending = []
+        for (var i = 0; i < names.length; i += 1) {
+          pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
+        }
+        Promise.all(pending)
+          .then(function (urls) {
+            var map = {}
+            for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
+            // 没有图就没什么好合成的（纯文字条目压根不该走到这里，菜单里不显示）
+            if (!names.length) { copyText(text, '已复制文本'); return null }
+            return composeShot(plain, names, map).then(function (shotUrl) {
+              var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
+              if (!shotBlob) {
+                // 合成不出来（没有 canvas）：退回第一张原图，至少图能出去
+                return firstImageBlob(names, map).then(function (pngBlob) {
+                  if (!pngBlob) { copyText(plain, '合成不了长图，已复制文字'); return null }
+                  writeRich('', '', true, pngBlob,
+                    function () { flash('已复制整段图（工具不够，只有第一张）') },
+                    function () { copyText(plain, '复制图片失败，已复制文字') })
+                })
+              }
+              writeRich('', '', true, shotBlob,
+                function () { flash('已复制整段图，钉钉直接贴就好') },
+                function () { copyText(plain, '复制图片失败，已复制文字') })
+              return null
+            })
+          })
+          .then(null, function () { copyText(plainTextOf(text), '复制图片失败，已复制文字') })
       }
 
       // 备份 / 恢复。后端早就有 GET export 和 POST import，但界面上一直没有入口 ——
@@ -4151,9 +4202,12 @@ window.__ModuleLoader__.load({
           kidsOut.push(menuBtn('👁 查看全文', function () { setViewer(item); setMenu(null) }))
           kidsOut.push(menuBtn('⧉ 复制全文', function () { copyRich(item, '已复制全文'); setMenu(null) }))
           // 混合内容默认不再往剪贴板里塞 image/png（塞了钉钉会让人选、微信会只贴图），
-          // 所以「就要这张图」单独给一个出口，别让它只能靠编辑框里手动另存。
+          // 所以「就要这张图」和「整段当图贴」各给一个出口，别让它只能靠编辑框里手动另存。
           if (richHasImage(String(item.target || ''))) {
             kidsOut.push(menuBtn('🖼 只复制图片', function () { copyImageOnly(item); setMenu(null) }))
+            // 默认档 rich 只给 html，钉钉会剥掉图、只剩文字。这一项把整条压成一张
+            // 长图、剪贴板里**只放 png**：钉钉不弹选择框，直接贴全。
+            kidsOut.push(menuBtn('📋 复制成整段图（钉钉用）', function () { copyAsShot(item); setMenu(null) }))
           }
         } else {
           kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))

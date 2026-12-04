@@ -110,30 +110,39 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 **唯一能让任何客户端一次贴全的形态，是一张长图**——里面没有「文字格」可争，就没得选。
 代价是文字变成像素，不可再编辑。
 
-所以现在是 `settings.clipMode` 三档，默认 `both`，设置里（顶栏 `⚙`）随时切：
+所以现在是 `settings.clipMode` 三档，默认 `rich`，设置里（顶栏 `⚙`）随时切：
 
 | 档 | 剪贴板里放 | 微信 | 钉钉 | 适合 |
 | --- | --- | --- | --- | --- |
-| `both`（默认） | `text/html` + `text/plain` + 一格整段长图 `image/png` | 只贴长图（内容完整，但文字不可编辑） | 弹选择框，选「转为图片」= 完整，「保留文字」= 文字 | 两头都要用；钉钉能拿到完整内容 |
-| `rich` | `text/html` + `text/plain` | 图文一起 ✔、文字还能改 | 只有文字（图被剥掉） | 主要在微信/文档/浏览器里用 |
+| `rich`（默认） | `text/html` + `text/plain` | 图文一起 ✔、文字还能改 | 只有文字（图被剥掉） | 主要在微信/文档/浏览器里用；钉钉走右键「复制成整段图」 |
+| `both` | `text/html` + `text/plain` + 一格整段长图 `image/png` | **只贴长图**（内容完整，但文字不可编辑） | 弹选择框，选「转为图片」= 完整，「保留文字」= 文字 | 天天在钉钉里贴、能接受微信只剩图 |
 | `shot` | **只**给长图 `image/png` | 长图（内容完整，但文字不可编辑） | 长图 ✔，**不弹选择框** | 到处贴、不在乎文字能不能再编辑 |
 
-**为什么默认 `both`**：用户原话是「我不要文字图片都转成长图」，所以不能再拿 `shot`
-当默认（那样微信里也只剩一张图）。`both` 至少让钉钉能通过它自己的选择框拿到完整内容。
-但要说清楚：**`both` 档下微信只贴那张长图**（微信在有 png 时死认 png），想让微信拿到
-可编辑的富文本就把档切到 `rich`——那一档钉钉会丢图。三档没有一个能同时满足两家，
-这正是它做成设置项而不是写死的原因。
-曾经默认过 `shot`（当时把用户的「所有地方都能同时粘贴」理解成了「谁都不许弹框」），
-改成 `both` 之后 `test/host.routes.test.js` 与 `test/client.render.test.js` 里所有
+**为什么默认是 `rich` 而不是 `both`**：`both` 解决了钉钉（它自己能弹选择框），
+但**微信只要看到剪贴板里有 `image/png` 就只贴那张图、把文字全丢掉**——而微信是这类
+粘贴最常去的地方。用户两句话是互相拉扯的（「微信里面是正常的」vs「钉钉里面只有文字」），
+实测下来两者不能同时成立，只能按「默认场景」选：默认让微信是对的。
+
+**钉钉怎么办**：右键菜单里有一项 `📋 复制成整段图（钉钉用）`（条目真的带图时才出现）。
+它把整条压成一张长图、**只放 `image/png` 这一格**——没有文字格可争，钉钉就不弹选择框，
+直接贴全。这是刻意做成「一次性的右键动作」而不是第四档：它只对某一条生效，不该改全局默认。
+和 `shot` 档的区别只是作用域（那是全局默认，这是单次动作）。
+
+曾经默认过 `shot`（当时把「所有地方都能同时粘贴」理解成「谁都不许弹框」），
+后来默认过 `both`（钉钉能选、微信退化成长图），最后回到 `rich`。
+每换一次默认，`test/host.routes.test.js` 与 `test/client.render.test.js` 里所有
 「默认档」断言都要跟着挪，包括那条「脏值回落成哪一档」——**三处缺省值必须一起改**
 （`emptyState` / `normalizeState` / host 的 `settings` 白名单），只改一处就会变成
 「新库是 A、读一次盘变 B」。
 
-改完之后用变异检查打了一遍：把五处缺省值分别改回 `shot`/`rich`，看测试会不会红。
-头一轮只抓到 3 个——`copyRich` 和 `SettingsDialog` 里那两个 `|| 'both'` 改坏了照样全绿。
-原因是那时**所有客户端用例都先 `POST settings {clipMode:...}` 再断言**，没有一条用例
+改完之后用变异检查打了一遍：把五处缺省值分别改坏（`emptyState`→`both`、
+`normalizeState`→`shot`、`copyRich` 的 `|| 'rich'`→`|| 'both'`、
+`SettingsDialog` 的 `|| 'rich'`→`|| 'both'`、以及「复制成整段图」偷偷带上文字格），
+看测试会不会红。**5/5 全抓。**
+其中 `copyRich` / `SettingsDialog` 那两处一开始是漏网的（当时 5 个变异只抓到 3 个）：
+那时**所有客户端用例都先 `POST settings {clipMode:...}` 再断言**，没有一条用例
 检查过「回包里根本没有这个字段时客户端走哪一档」。补了一条 `boot({ hideClipMode: true })`
-（把回包里的 `clipMode` 剥掉，模拟还没退 DSH 的旧宿主）之后 5/5 全抓。
+（把回包里的 `clipMode` 剥掉，模拟还没退 DSH 的旧宿主）之后才抓得住。
 这条值得记：**缺省值要靠「读不到」的场景来测，靠「读到了某个值」永远测不到。**
 
 `shot`/`both` 里那张长图是 `composeShot()` 用 canvas 现画的：正文按 `measureText`
@@ -147,8 +156,9 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 因为整块都没有 canvas 时 `composeShot` 压根不跑，测不到退路。
 
 不管哪一档，纯图条目（正文去掉图是空的）一律按 `both` 处理：纯图没有「选文字还是选图」
-这回事，直接给 `image/png`。另外右键菜单里还有 `🖼 只复制图片`（只在条目真的带图时出现），
-给「我这次就是只要这张图」的情况。
+这回事，直接给 `image/png`。另外右键菜单里还有两项只在条目真的带图时出现：
+`🖼 只复制图片`（就要那一张原图）和 `📋 复制成整段图（钉钉用）`（整条压成一张长图，
+只放 png，钉钉不弹框）。
 
 **这条设置走的是 host 的 `settings` 白名单，所以它有「改了但没生效」这个失败模式**：
 跑着的 DSH 还是旧 `dist/host.js` 时，`POST settings {clipMode}` 会回 200 但字段被丢掉。
@@ -685,7 +695,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 442 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 443 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -821,7 +831,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 442）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 443）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：

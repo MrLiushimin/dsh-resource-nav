@@ -389,7 +389,7 @@ window.__ModuleLoader__.load({
 
     function SettingsDialog(props) {
       var st = props.state
-      var cur = (st && st.settings && st.settings.clipMode) || 'both'
+      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
       var pickSt = useState(cur)
       var pick = pickSt[0]
       var setPick = pickSt[1]
@@ -2576,8 +2576,8 @@ window.__ModuleLoader__.load({
 
         var plain = plainTextOf(text)
 
-        var mode = (s && s.settings && s.settings.clipMode) || 'both'
-        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'both'
+        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
+        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'rich'
         if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
@@ -2653,6 +2653,45 @@ window.__ModuleLoader__.load({
               })
           })
           .then(null, function () { flash('复制图片失败') })
+      }
+
+      
+      function copyAsShot(item) {
+        var text = String(item.target || '')
+        var names = namesInRich(text)
+        if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
+          flash('这个环境不支持复制图片')
+          return
+        }
+        var plain = plainTextOf(text)
+        var pending = []
+        for (var i = 0; i < names.length; i += 1) {
+          pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
+        }
+        Promise.all(pending)
+          .then(function (urls) {
+            var map = {}
+            for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
+
+            if (!names.length) { copyText(text, '已复制文本'); return null }
+            return composeShot(plain, names, map).then(function (shotUrl) {
+              var shotBlob = shotUrl ? dataUrlToBlob(shotUrl) : null
+              if (!shotBlob) {
+
+                return firstImageBlob(names, map).then(function (pngBlob) {
+                  if (!pngBlob) { copyText(plain, '合成不了长图，已复制文字'); return null }
+                  writeRich('', '', true, pngBlob,
+                    function () { flash('已复制整段图（工具不够，只有第一张）') },
+                    function () { copyText(plain, '复制图片失败，已复制文字') })
+                })
+              }
+              writeRich('', '', true, shotBlob,
+                function () { flash('已复制整段图，钉钉直接贴就好') },
+                function () { copyText(plain, '复制图片失败，已复制文字') })
+              return null
+            })
+          })
+          .then(null, function () { copyText(plainTextOf(text), '复制图片失败，已复制文字') })
       }
 
       function exportAll() {
@@ -3552,6 +3591,8 @@ window.__ModuleLoader__.load({
 
           if (richHasImage(String(item.target || ''))) {
             kidsOut.push(menuBtn('🖼 只复制图片', function () { copyImageOnly(item); setMenu(null) }))
+
+            kidsOut.push(menuBtn('📋 复制成整段图（钉钉用）', function () { copyAsShot(item); setMenu(null) }))
           }
         } else {
           kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))

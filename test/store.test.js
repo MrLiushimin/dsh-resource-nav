@@ -39,15 +39,15 @@ test('normalizeState 对垃圾输入永远返回可用状态，不抛错', () =>
 /**
  * clipMode 的缺省值一共写在三处：emptyState、normalizeState、host 的 settings 白名单。
  * 三处写岔了就会出现「新库是 A 档、读一次盘变 B 档」「POST 一个脏值落盘的又是第三档」，
- * 而每一处单看都自洽 —— 所以在这里把「缺省必须是 both」和「脏值只能回落 both」
+ * 而每一处单看都自洽 —— 所以在这里把「缺省必须是 rich」和「脏值只能回落 rich」
  * 一起钉住，改档位时这条会立刻红，逼人三处一起改。
  */
-test('clipMode 的缺省是 both：新库、读脏值、被手改坏都回同一档', () => {
-  assert.equal(emptyState().settings.clipMode, 'both', '新库缺省')
+test('clipMode 的缺省是 rich：新库、读脏值、被手改坏都回同一档', () => {
+  assert.equal(emptyState().settings.clipMode, 'rich', '新库缺省')
 
   for (const bad of [undefined, null, '', 0, 1, true, 'BOTH', 'Both', 'all', ['both'], { v: 'both' }]) {
     const { state } = normalizeState({ schemaVersion: SCHEMA_VERSION, settings: { clipMode: bad } })
-    assert.equal(state.settings.clipMode, 'both', '脏值 ' + JSON.stringify(bad) + ' 要回落成 both')
+    assert.equal(state.settings.clipMode, 'rich', '脏值 ' + JSON.stringify(bad) + ' 要回落成 rich')
   }
 
   for (const ok of ['rich', 'both', 'shot']) {

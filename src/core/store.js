@@ -72,7 +72,14 @@ export function emptyState() {
       //   钉钉：自己弹「转为图片 / 转为文字」，选哪个就贴哪个，不丢内容。
       // 代价是钉钉那边多一次点击。曾经默认过 'shot'（谁都不弹框、一次贴全），
       // 但那样微信里也只得到一张长图、文字不能改，用户明确说不要。
-      clipMode: 'both', // rich | both | shot
+      // rich | both | shot
+      //
+      // 缺省 rich，不是 both：微信一旦在剪贴板里看到 image/png，就只贴那张图、
+      // 把文字全丢掉（用户实测原话「复制到微信中只有图片」）。而微信是这类
+      // 粘贴最常去的地方，所以默认必须让微信是对的。
+      // 钉钉要图文一起时不必改这里 —— 文本条目右键有「🖼 复制成整段图」，
+      // 那一下只放 png，钉钉不会弹选择框，直接贴全。
+      clipMode: 'rich',
       // 哪些分组被折叠了（id -> true）。这是界面偏好，但必须跟着存档走：
       // 一重开面板整棵树全部展开，层级一深就得重新折一遍，很难用。
       collapsed: {},
@@ -389,12 +396,12 @@ export function normalizeState(raw) {
     scroll: scrollOf(s.scroll),
     openPanel: openPanelOf(s.openPanel, nodeIds, seenItemIds),
     confirmOpen: Boolean(s.confirmOpen),
-    // 只认这三个值，别的一律回落到下面的缺省档。写成白名单而不是
-    // `s.clipMode || 'shot'`：存档里出现过 'true' / 1 / 'BOTH' 这类脏值时，
+    // 只认这三个值，别的一律回落到缺省档 rich。写成白名单而不是
+    // `s.clipMode || 'rich'`：存档里出现过 'true' / 1 / 'BOTH' 这类脏值时，
     // 后者会把垃圾值原样带下去，于是每条复制都要在「放不放 png」上抛一次异常。
     // 缺省必须和 emptyState 里那一行保持一致，两处写岔了会变成
-    // 「新库是 shot、读一次盘就变 rich」这种鬼打墙。
-    clipMode: ['rich', 'both', 'shot'].includes(s.clipMode) ? s.clipMode : 'both',
+    // 「新库是 rich、读一次盘就变 both」这种鬼打墙。
+    clipMode: ['rich', 'both', 'shot'].includes(s.clipMode) ? s.clipMode : 'rich',
     // 只保留「确实还存在的分组」的折叠状态：分组删了以后残留的 id
     // 会让 collapsed 越积越大，而且下次建同 id 的新分组会莫名是折叠的。
     collapsed: collapsedOf(s.collapsed, nodeIds),
