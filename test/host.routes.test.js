@@ -265,11 +265,11 @@ test('settings 只接受已知键，非法值不改', async () => {
  * 就被迫在钉钉里二选一，或者在微信里只剩图。所以它必须和 sort 一样是枚举：
  * 前端发什么脏值都不能原样落盘，只能在三个合法值之间。
  */
-test('settings 的 clipMode 是枚举：认三档，别的（含大小写变形 / 数字）一律回落 rich', async () => {
+test('settings 的 clipMode 是枚举：认三档，别的（含大小写变形 / 数字）一律回落 both', async () => {
   const { call } = await fresh()
-  assert.equal((await call('state')).json.settings.clipMode, 'rich', '默认必须是 rich')
+  assert.equal((await call('state')).json.settings.clipMode, 'both', '默认必须是 both')
 
-  for (const v of ['both', 'shot', 'rich']) {
+  for (const v of ['shot', 'rich', 'both']) {
     const r = await call('settings', { method: 'POST', body: { clipMode: v } })
     assert.equal(r.status, 200)
     assert.equal((await call('state')).json.settings.clipMode, v)
@@ -279,8 +279,8 @@ test('settings 的 clipMode 是枚举：认三档，别的（含大小写变形 
     await call('settings', { method: 'POST', body: { clipMode: v } })
     assert.equal(
       (await call('state')).json.settings.clipMode,
-      'rich',
-      '脏值 ' + JSON.stringify(v) + ' 得回落成 rich，不能原样写进存档',
+      'both',
+      '脏值 ' + JSON.stringify(v) + ' 得回落成 both，不能原样写进存档',
     )
   }
 })

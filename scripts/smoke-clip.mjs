@@ -143,7 +143,10 @@ try {
   await openPanel()
   await cleanup()
 
-  // ── 一、图文混合
+  // ── 一、图文混合（rich 档）
+  // 必须显式写一次 rich：缺省档现在是 both，会把 image/png 也塞进去，
+  // 于是下面「混合内容不放 image/png」那条会红 —— 而那不是 bug。
+  await api('settings', 'POST', { clipMode: 'rich' })
   const PNG = await makePngDataUrl()
   const up = JSON.parse((await api('asset', 'POST', { dataUrl: PNG })).body)
   check(/^[a-f0-9]{16}\.png$/.test(String(up.name || '')), '先往库里存一张真 PNG', String(up.name || up.error))
@@ -230,9 +233,13 @@ try {
   // ── 三、clipMode=both / 四、clipMode=shot
   // 这两档的前提是**宿主**认 clipMode（src/host.js 的 settings 白名单）。
   // 改了 host 却还没重启 DSH 时，POST 会 200 但字段被丢掉 —— 那时客户端读到的
-  // 永远是默认的 rich，下面几条必然红。与其报一串看不懂的红，不如直接说清楚。
-  const probe = JSON.parse((await api('settings', 'POST', { clipMode: 'both' })).body)
-  const hostKnowsClipMode = probe.settings && probe.settings.clipMode === 'both'
+  // 永远是缺省档（both），下面「shot 档不给 html」那条必然红。与其报一串看不懂的红，
+  // 不如直接说清楚。
+  // 探针故意用 'shot' 而不是 'both'：缺省档现在是 both，拿 both 当探针在旧宿主上
+  // 会「看起来存进去了」（其实是缺省值），探不出吞字段这件事。
+  const probe = JSON.parse((await api('settings', 'POST', { clipMode: 'shot' })).body)
+  const hostKnowsClipMode = probe.settings && probe.settings.clipMode === 'shot'
+  await api('settings', 'POST', { clipMode: 'both' })
   if (!hostKnowsClipMode) {
     console.log('  ⚠ 宿主还不认 clipMode（改完 src/host.js 需要你自己完全退出 DSH 再打开）—— 三、四两节先跳过')
   } else {
@@ -285,8 +292,8 @@ try {
     check(!got4.types.includes('text/plain'), 'shot 档不给文字', got4.types.join(','))
     check(got4.png > 2000, 'shot 档那张图里含着整段正文（不是第一张原图）', String(got4.png) + ' 字节')
 
-    // 收尾：把设置改回默认，别把用户的库留在「只给图」这一档上
-    await api('settings', 'POST', { clipMode: 'rich' })
+    // 收尾：把设置改回默认（both），别把用户的库留在「只给图」这一档上
+    await api('settings', 'POST', { clipMode: 'both' })
   }
 
   check(pageErrors.length === 0, '全程没有 pageerror', pageErrors.join(' | '))

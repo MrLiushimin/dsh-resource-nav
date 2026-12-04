@@ -389,7 +389,7 @@ window.__ModuleLoader__.load({
 
     function SettingsDialog(props) {
       var st = props.state
-      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
+      var cur = (st && st.settings && st.settings.clipMode) || 'both'
       var pickSt = useState(cur)
       var pick = pickSt[0]
       var setPick = pickSt[1]
@@ -2576,8 +2576,8 @@ window.__ModuleLoader__.load({
 
         var plain = plainTextOf(text)
 
-        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
-        if (mode !== 'both' && mode !== 'shot') mode = 'rich'
+        var mode = (s && s.settings && s.settings.clipMode) || 'both'
+        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'both'
         if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {

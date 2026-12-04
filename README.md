@@ -110,13 +110,31 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 **唯一能让任何客户端一次贴全的形态，是一张长图**——里面没有「文字格」可争，就没得选。
 代价是文字变成像素，不可再编辑。
 
-所以现在是 `settings.clipMode` 三档，默认 `rich`，设置里（顶栏 `⚙`）随时切：
+所以现在是 `settings.clipMode` 三档，默认 `both`，设置里（顶栏 `⚙`）随时切：
 
 | 档 | 剪贴板里放 | 微信 | 钉钉 | 适合 |
 | --- | --- | --- | --- | --- |
-| `rich`（默认） | `text/html` + `text/plain` | 图文一起 ✔ | 只有文字 | 主要在微信/文档/浏览器里用 |
-| `both` | 上面两格 **+** 一格整段长图 `image/png` | 只贴长图（内容完整） | 弹选择框，选「转为图片」= 完整 | 钉钉微信都要用，能接受点一下 |
-| `shot` | **只**给长图 `image/png` | 长图 ✔ | 长图 ✔，**不弹选择框** | 到处贴、不在乎文字能不能再编辑 |
+| `both`（默认） | `text/html` + `text/plain` + 一格整段长图 `image/png` | 只贴长图（内容完整，但文字不可编辑） | 弹选择框，选「转为图片」= 完整，「保留文字」= 文字 | 两头都要用；钉钉能拿到完整内容 |
+| `rich` | `text/html` + `text/plain` | 图文一起 ✔、文字还能改 | 只有文字（图被剥掉） | 主要在微信/文档/浏览器里用 |
+| `shot` | **只**给长图 `image/png` | 长图（内容完整，但文字不可编辑） | 长图 ✔，**不弹选择框** | 到处贴、不在乎文字能不能再编辑 |
+
+**为什么默认 `both`**：用户原话是「我不要文字图片都转成长图」，所以不能再拿 `shot`
+当默认（那样微信里也只剩一张图）。`both` 至少让钉钉能通过它自己的选择框拿到完整内容。
+但要说清楚：**`both` 档下微信只贴那张长图**（微信在有 png 时死认 png），想让微信拿到
+可编辑的富文本就把档切到 `rich`——那一档钉钉会丢图。三档没有一个能同时满足两家，
+这正是它做成设置项而不是写死的原因。
+曾经默认过 `shot`（当时把用户的「所有地方都能同时粘贴」理解成了「谁都不许弹框」），
+改成 `both` 之后 `test/host.routes.test.js` 与 `test/client.render.test.js` 里所有
+「默认档」断言都要跟着挪，包括那条「脏值回落成哪一档」——**三处缺省值必须一起改**
+（`emptyState` / `normalizeState` / host 的 `settings` 白名单），只改一处就会变成
+「新库是 A、读一次盘变 B」。
+
+改完之后用变异检查打了一遍：把五处缺省值分别改回 `shot`/`rich`，看测试会不会红。
+头一轮只抓到 3 个——`copyRich` 和 `SettingsDialog` 里那两个 `|| 'both'` 改坏了照样全绿。
+原因是那时**所有客户端用例都先 `POST settings {clipMode:...}` 再断言**，没有一条用例
+检查过「回包里根本没有这个字段时客户端走哪一档」。补了一条 `boot({ hideClipMode: true })`
+（把回包里的 `clipMode` 剥掉，模拟还没退 DSH 的旧宿主）之后 5/5 全抓。
+这条值得记：**缺省值要靠「读不到」的场景来测，靠「读到了某个值」永远测不到。**
 
 `shot`/`both` 里那张长图是 `composeShot()` 用 canvas 现画的：正文按 `measureText`
 **真实字宽折行**（中英混排宽度差一倍，按字数估会一半撑破一半留白），图按 `min(760, 原宽)`
@@ -667,7 +685,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 440 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 442 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -798,7 +816,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 405）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 442）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：

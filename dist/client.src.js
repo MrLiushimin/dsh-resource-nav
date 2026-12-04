@@ -447,7 +447,7 @@ window.__ModuleLoader__.load({
 
     function SettingsDialog(props) {
       var st = props.state
-      var cur = (st && st.settings && st.settings.clipMode) || 'rich'
+      var cur = (st && st.settings && st.settings.clipMode) || 'both'
       var pickSt = useState(cur)
       var pick = pickSt[0]
       var setPick = pickSt[1]
@@ -2952,11 +2952,11 @@ window.__ModuleLoader__.load({
        *
        * 「有文字时放不放 image/png」交给设置里的 clipMode，因为这是几家客户端的
        * 规矩打架，不是我们能替用户决定的：
-       *   rich（默认）只给 html → 微信/Word/飞书图文一起贴；钉钉只出文字。
-       *   both 再塞一张长图 → 钉钉弹「保留文字 / 转为图片」，选后者能拿到完整图文；
-       *                      微信只贴那张长图（也是完整的）。
-       *   shot 只给长图 + 一段纯文字 → 没有选择框，任何客户端都是「一次贴全」，
-       *                      代价是文字不可编辑。
+       *   both（默认）html + 一张长图 → 微信/Word 拿富文本图文；
+       *                      钉钉弹「转为图片 / 转为文字」，选哪个都不丢内容。
+       *   rich 只给 html → 微信/Word/飞书图文一起贴；钉钉只出文字（图被它剥掉）。
+       *   shot 只给长图 → 没有选择框，任何客户端都是「一次贴全」，
+       *                      代价是文字不可编辑，微信里也只得到一张图。
        */
       function copyRich(item, okMsg) {
         var text = String(item.target || '')
@@ -2975,8 +2975,10 @@ window.__ModuleLoader__.load({
         var plain = plainTextOf(text)
         // 纯图条目（正文去掉图就是空的）无论如何都要给 png —— 那种情况下
         // 没有「选文字还是选图」这回事，谁也不该拦着它。
-        var mode = (s && s.settings && s.settings.clipMode) || 'rich'
-        if (mode !== 'both' && mode !== 'shot') mode = 'rich'
+        // 缺省也是 'both'：和宿主 normalizeState 保持一致，别出现「存档没这个
+        // 字段（老版本写的）时客户端按 rich 走、宿主读盘按 both 走」这种岔路。
+        var mode = (s && s.settings && s.settings.clipMode) || 'both'
+        if (mode !== 'both' && mode !== 'shot' && mode !== 'rich') mode = 'both'
         if (!plain) mode = 'both'
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
