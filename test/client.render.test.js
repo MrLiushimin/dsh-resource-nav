@@ -646,9 +646,99 @@ test('复制带图的文本：给的是 text/html（真图），不是那行 ass
     // on write`），整次 write 会抛 NotAllowedError → 走 fallback，连 html 都写不进去。
     // 那是只有真机才看得见的坑，单测里钉死它别再回来。
     assert.equal(map['text/rtf'], undefined, '不能放 text/rtf（Chromium 会整次拒绝）')
-    // 钉钉不看 html 里的 data: 图，只认剪贴板里的真图片字节
-    assert.ok(map['image/png'], '要带一份 image/png，钉钉只认这一格')
-    assert.match(String(map['image/png'].type), /image\/png/, 'png 那一格类型要对')
+    // **有正文时不能放 image/png** —— 这是这一轮的核心修正。
+    // 剪贴板里同时有图片和文字，钉钉会弹「粘贴为图片 / 粘贴为文字」让人选，
+    // 微信更直接：只贴图片、文字全丢（用户实测原话：「复制到微信中只有图片」）。
+    // 所以混合内容只给 html + plain，一次粘贴文字和图一起走。
+    assert.equal(map['image/png'], undefined, '有正文时不能放 image/png（否则各家客户端会让人选，微信只贴图）')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('纯图的条目：剪贴板里放 image/png（这时没有「选文字还是选图」这回事）', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  // 正文只有一张图，一个字都没有
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '只有图', target: '![截图](asset:' + up.json.name + ')' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('带图时不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(written.length, 1)
+    const map = written[0].map
+    // 纯图：真字节要给，html 也要给（微信认 html）
+    assert.ok(map['image/png'], '纯图条目要把图片字节放进去')
+    assert.match(String(map['image/png'].type), /image\/png/)
+    assert.ok(map['text/html'], '纯图也要给 html')
+    assert.match(String(await map['text/html'].text()), /<img /)
+    // plain 是空的 —— 这正是「纯图」的判据，也是 copyRich 决定放不放 png 的依据
+    assert.equal(String(await map['text/plain'].text()).trim(), '', '纯图条目的 plain 应该是空的')
+  } finally {
+    if (hadItem) globalThis.ClipboardItem = realItem
+    else delete globalThis.ClipboardItem
+    globalThis.navigator.clipboard = { writeText: async () => {} }
+    view.unmount()
+  }
+})
+
+test('右键「只复制图片」：混合内容也能单独把图拿出去', async () => {
+  const { Panel, host } = await boot()
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const up = await host.call('asset', { method: 'POST', body: { dataUrl: 'data:image/png;base64,' + png } })
+  assert.equal(up.status, 200)
+  await host.call('item', {
+    method: 'POST',
+    body: { type: 'text', title: '图文混排', target: '第一行\n![截图](asset:' + up.json.name + ')' },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const written = []
+  class FakeClipboardItem { constructor(map) { this.map = map } }
+  const hadItem = Object.prototype.hasOwnProperty.call(globalThis, 'ClipboardItem')
+  const realItem = globalThis.ClipboardItem
+  globalThis.ClipboardItem = FakeClipboardItem
+  globalThis.navigator.clipboard = {
+    writeText: async () => { throw new Error('不该走 writeText') },
+    write: async (arr) => { written.push(arr[0]) },
+  }
+  try {
+    MR.fire(MR.byClass(view.tree, 'rnv-card')[0], 'contextmenu')
+    await settle()
+    const btn = MR.byText(view.tree, '🖼 只复制图片')[0]
+    assert.ok(btn, '文本条目带图时，菜单里要有「只复制图片」')
+    MR.fire(btn, 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(written.length, 1, '要真的写一次剪贴板')
+    const map = written[0].map
+    assert.ok(map['image/png'], '只复制图片时当然要有 png')
+    assert.equal(String(await map['text/plain'].text()).trim(), '', '只复制图片时不留正文')
   } finally {
     if (hadItem) globalThis.ClipboardItem = realItem
     else delete globalThis.ClipboardItem

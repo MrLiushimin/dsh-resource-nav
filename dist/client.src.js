@@ -2669,6 +2669,40 @@ window.__ModuleLoader__.load({
       }
 
       /**
+       * 把 HTML + 纯文字写进剪贴板。
+       *
+       * `withPng` 是这整件事的开关，也是踩了两轮才想明白的地方：
+       *
+       * - **剪贴板里同时有 `image/png` 和文字时，各家客户端会自己挑一个**。
+       *   钉钉弹「粘贴为图片 / 粘贴为文字」让你选（用户原话：「为什么要选择」），
+       *   微信更狠，直接只贴图片、文字全丢。两边都不是我们要的。
+       * - 所以**只有内容本身是纯图（没有正文）时**才放 `image/png`，
+       *   有文字就只给 `text/html` + `text/plain` —— 一次粘贴，文字和图一起走。
+       *   代价写清楚：钉钉不吃 html 里的 data: 图，混合内容在钉钉里会只贴出文字，
+       *   图变成 alt。这是「一次贴全」和「钉钉里也有图」之间必须做的取舍，
+       *   选了前者 —— 因为选择框每次都要点，而图还能用菜单里「只复制图片」单独拿。
+       *
+       * 别放 `text/rtf`：Chromium 直接拒（`Type text/rtf not supported on write`），
+       * 而且**整次 write 会一起被拒**，连 html 都写不进去。
+       */
+      function writeRich(html, plain, withPng, pngBlob, onOk, onFail) {
+        var map = {
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        }
+        if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
+        var job
+        try {
+          job = navigator.clipboard.write([new ClipboardItem(map)])
+        } catch (e) {
+          onFail()
+          return
+        }
+        if (!job || typeof job.then !== 'function') { onFail(); return }
+        job.then(onOk, onFail)
+      }
+
+      /**
        * 复制文本条目：正文纯文字照旧 writeText，**带图就走 text/html**。
        *
        * 为什么不能一律 writeText：那样粘出去是一行
@@ -2690,6 +2724,9 @@ window.__ModuleLoader__.load({
           return
         }
 
+        var plain = plainTextOf(text)
+        // 有正文就不放 image/png（理由见 writeRich 的注释）。纯图才放。
+        var withPng = !plain
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
           pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
@@ -2699,26 +2736,50 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-            // plain 用 plainTextOf 而不是 stripRich：图片已经以真字节放进
-            // image/png 那一格了，这里再留 `[粘贴的图]` 就会有人在纯文本路径上
-            // 看到那行占位符（钉钉实测就是这样）。
-            var plain = plainTextOf(text)
-            // 别放 text/rtf：实测 Chromium 直接拒（`Type text/rtf not supported on write`），
-            // 整次 write 会抛 NotAllowedError → 走 fallback，连 html 都写不进去。
-            // 真图片字节走 image/png 那一格。
+            if (!withPng) {
+              writeRich(html, plain, false, null,
+                function () { flash(okMsg) },
+                function () { fallback() })
+              return null
+            }
+            // 纯图：同时给 html 和真字节，谁认哪个都能贴出来
             return firstImageBlob(names, map).then(function (pngBlob) {
-              var map2 = {
-                // html 给微信/Word/浏览器（图是内联 data URL）；
-                // png 给钉钉这类「不看 html 里的 data: 图」的客户端；
-                // plain 是最后的兜底。
-                'text/html': new Blob([html], { type: 'text/html' }),
-                'text/plain': new Blob([plain], { type: 'text/plain' }),
-              }
-              if (pngBlob && canWritePng()) map2['image/png'] = pngBlob
-              return navigator.clipboard.write([new ClipboardItem(map2)])
+              writeRich(html, plain, true, pngBlob,
+                function () { flash(okMsg) },
+                function () { fallback() })
             })
           })
-          .then(function () { flash(okMsg) }, function () { fallback() })
+          .then(null, function () { fallback() })
+      }
+
+      /**
+       * 只把第一张图当图片复制出去。
+       *
+       * 这是给「就要图、不要文字」留的出口：混合内容默认已经不放 image/png 了
+       * （放了各家客户端就会让你选，见 writeRich），但总有人临时只想拿那张图。
+       * 单列一项，而不是让默认行为再分叉。
+       */
+      function copyImageOnly(item) {
+        var names = namesInRich(String(item.target || ''))
+        if (!names.length) { flash('这条没有图片'); return }
+        if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
+          flash('这个环境不支持复制图片')
+          return
+        }
+        assetAsDataUrl(names[0])
+          .then(function (url) {
+            if (!url) { flash('这张图取不回来'); return }
+            // 只放一张图，html 与 png 两格都是它 —— 纯图没有「选文字还是选图」这回事
+            return firstImageBlob(names, (function () { var m = {}; m[names[0]] = url; return m })())
+              .then(function (pngBlob) {
+                writeRich(
+                  '<div><img src="' + url + '" alt=""></div>',
+                  '', true, pngBlob,
+                  function () { flash('已复制图片') },
+                  function () { flash('复制图片失败') })
+              })
+          })
+          .then(null, function () { flash('复制图片失败') })
       }
 
       // 备份 / 恢复。后端早就有 GET export 和 POST import，但界面上一直没有入口 ——
@@ -3773,6 +3834,11 @@ window.__ModuleLoader__.load({
           // 只想复制的人会以为这功能没了。
           kidsOut.push(menuBtn('👁 查看全文', function () { setViewer(item); setMenu(null) }))
           kidsOut.push(menuBtn('⧉ 复制全文', function () { copyRich(item, '已复制全文'); setMenu(null) }))
+          // 混合内容默认不再往剪贴板里塞 image/png（塞了钉钉会让人选、微信会只贴图），
+          // 所以「就要这张图」单独给一个出口，别让它只能靠编辑框里手动另存。
+          if (richHasImage(String(item.target || ''))) {
+            kidsOut.push(menuBtn('🖼 只复制图片', function () { copyImageOnly(item); setMenu(null) }))
+          }
         } else {
           kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
         }

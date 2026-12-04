@@ -42,6 +42,7 @@
     "smoke": "node scripts/smoke-ui.mjs",
     "smoke:hub": "node scripts/smoke-ui-hub.mjs",
     "smoke:import": "node scripts/smoke-import.mjs",
+    "smoke:clip": "node scripts/smoke-clip.mjs",
     "guard": "node scripts/guard-check.mjs",
     "cache": "node scripts/cache-check.mjs",
     "pick": "node scripts/pick-check.mjs",

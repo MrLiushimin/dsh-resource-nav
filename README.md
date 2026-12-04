@@ -56,7 +56,7 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 | 📄 文件 | 绝对路径 | 用系统关联程序 / 你指定的程序打开 |
 | 📁 文件夹 | 绝对路径 | 资源管理器打开 |
 | 🚀 应用 | exe 或应用名 | 直接运行 |
-| ✎ 文本 | 任意文本，可带图 | 复制到剪贴板（带图时复制的是真图，见下节） |
+| ✎ 文本 | 任意文本，可带图 | 复制到剪贴板（带图时文字和图一起进剪贴板，见下节） |
 | ⌘ 命令 | 一段命令行 | 交给 shell 执行 |
 
 后两种是刻意加的：Beekmark 也有，而且「常用的一段 SQL」「启动开发服务器的命令」
@@ -74,48 +74,56 @@ dsh plugin --profile desktop add link:D:\workspace-exercise\deepseek\resource-na
 - **编辑器里图片显示成图**。正文在编辑器里是「分块」的：文字块是 `<textarea>`，图片块
   是一个 `<img>` + 一行说明输入框。中间那片 `![..](asset:..)` 语法**只存在于存档里**，
   用户在界面上永远看不到它。
-- **点一下 = 复制，带的还是真图**。纯文字走 `navigator.clipboard.writeText`（和原来一样，
-  一下就是一下，不弹框）；正文里有图时走 `ClipboardItem`，**同时塞三格**：
-  `text/html`（图内联成 data URL）、`image/png`（第一张图的真实字节）、`text/plain`（干净正文）。
-  图会内联成 data URL，因为 `resource-nav/asset/xxx.png` 这个地址只在本宿主里有效，
-  原样带出去是破图。环境不支持（没有 `ClipboardItem`）就退回只复制文字，并明说「已复制文字」。
+- **点一下 = 复制，文字和图一起走**。纯文字走 `navigator.clipboard.writeText`（和原来一样，
+  一下就是一下，不弹框）；正文里有图时走 `ClipboardItem`，给 `text/html`（图内联成 data URL）
+  和 `text/plain`（干净正文）两格。图内联成 data URL，因为 `resource-nav/asset/xxx.png`
+  这个地址只在本宿主里有效，原样带出去是破图。
+  环境不支持（没有 `ClipboardItem`）就退回只复制文字，并明说「已复制文字」。
   看全文在右键菜单里（`👁 查看全文`），左键不再弹它。
 - **贴图 / 拖图 / 选图**三条路都有：`Ctrl+V`（只吃 `image/*`，纯文字粘贴照旧）、
   直接拖进编辑区、工具栏「📷 插图」。
 - **表情**是一张 48 个的常用表（工具栏「😀 表情」），点一下插到光标处。表情就是
   Unicode 字符，不需要图片。
 
-#### 为什么钉钉贴不出图（微信可以）—— 三格缺一不可
+#### 剪贴板里到底放哪几格 —— 一次贴全，还是让客户端替你选
 
-这不是玄学，是两个具体原因叠在一起，都实测过：
+这件事踩过两轮，结论和直觉相反：**有文字的时候，反而不能放 `image/png`。**
 
-**一、`text/rtf` 不能放。** 一开始想给钉钉、QQ 这些 IM 多塞一份 RTF（它们粘贴时偏好这个）。
+**一、`text/rtf` 绝对不能放。** 一开始想给钉钉、QQ 这些 IM 多塞一份 RTF（它们粘贴时偏好这个）。
 但 Chromium **直接拒收**：`NotAllowedError: Failed to execute 'write' on 'Clipboard':
 Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `ClipboardItem.supports()`
 对 `text/rtf` 返回 `false`、对 `image/png` 和 `text/html` 返回 `true`。
 更要命的是**整次 `write` 会被一起拒掉**——塞了 RTF 之后连 `text/html` 都写不进去，
 代码走进兜底分支，结果比不塞还糟（全退化成纯文本）。
 
-**二、钉钉不认 `text/html` 里的 `data:` 图。** 微信认，所以微信一直好用。钉钉会把
-`data:` 地址剥掉、只留 `<img>` 的 `alt`，贴出来就是 `[粘贴的图]正文` 那一行字。
-它只认剪贴板里 `image/png` 那一格的真图片字节，所以必须单独给一格。
+**二、剪贴板里同时有图片和文字时，各家客户端会自己挑一个。** 钉钉弹一个
+「粘贴为图片 / 粘贴为文字」让你选（用户原话：「我内容里面有图片也有文字，应该是一并复制才对，
+复制到钉钉中需要我选择，然后复制到微信中只有图片」）；微信更直接，**只贴图片、文字全丢**。
+两边都不是想要的。
+
+所以现在的规则：
+
+```js
+// 有正文 → 只给 html + plain。一次粘贴，文字和图一起走。
+// 纯图   → 再加上 image/png，谁也拦不住它。
+if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
+```
+
+`withPng` 就是 `!plainTextOf(text)`——**正文去掉图之后是不是空的**。判据简单到不用解释，
+但它决定了钉钉会不会弹那个选择框。
+
+代价值得写清楚：钉钉不认 `text/html` 里的 `data:` 图（它会把地址剥掉、只留 `<img>` 的 `alt`）。
+所以混合内容**在钉钉里只贴得出文字，图变成 alt**。这是「一次贴全」和「钉钉里也有图」之间
+必须做的取舍，选了前者——因为选择框每次都要点，而图还能单独拿：右键菜单里有
+`🖼 只复制图片`（只在条目真的带图时才出现），那一项只放 `image/png`，纯图没有「选文字还是选图」这回事。
+微信那边则完全正常：认 html 里的 data: 图，文字和图一起贴进去。
 
 顺带两条：
 
 | 现象 | 原因 |
 | --- | --- |
 | `text/plain` 里能看到 `[粘贴的图]` | `stripRich()` 给图片留了占位符。纯文字版应该用 `plainTextOf()`（把图整个去掉）——图已经是真字节了，再留占位符反而会被人看到 |
-| `image/png` 那一格报 `DataError: Failed to read or decode` | 图本身是坏的。我测试时手搓过一张 99 字节的 PNG（IDAT 只有 42 字节），Chromium 解不开就整格拒收。用真图（或 canvas 现造）就正常 |
-
-三格的最终结构：
-
-```js
-var map2 = {
-  'text/html': new Blob([html], { type: 'text/html' }),   // 微信 / Word / 浏览器
-  'text/plain': new Blob([plain], { type: 'text/plain' }), // 最后的兜底
-}
-if (pngBlob && canWritePng()) map2['image/png'] = pngBlob  // 钉钉这类只看真字节的
-```
+| `image/png` 那一格报 `DataError: Failed to read or decode` | 图本身是坏的。手搓的 99 字节小 PNG（IDAT 只有 42 字节）Chromium 解不开，整格拒收。用真图、或用 canvas 现画一张就正常——`scripts/smoke-clip.mjs` 里踩过第二次，所以那段是 `canvas.toDataURL()` 现造的 |
 
 `image/png` 只放**第一张**：那是单值槽位，多张只会覆盖成最后一张，
 稳定给头图比随机给一张强。`canWritePng()` 用 `ClipboardItem.supports('image/png')`
@@ -130,7 +138,7 @@ if (pngBlob && canWritePng()) map2['image/png'] = pngBlob  // 钉钉这类只看
 | --- | --- | --- |
 | 多行 + 换行保留 | `white-space: pre-wrap` + `word-break: break-word` | 一行 CSS 就够 |
 | 插图 | 图存成文件，正文存 `![说明](asset:<hash>.png)` | 图片塞进 state.json 会让每次写盘都重写几十 MB |
-| 富文本复制 | `ClipboardItem` 带 `text/html` + `image/png` + `text/plain` | 浏览器原生能力，不用库。三格各有接收方，见上一节 |
+| 富文本复制 | `ClipboardItem` 带 `text/html` + `text/plain`（纯图时再加 `image/png`） | 浏览器原生能力，不用库。放不放 png 见上一节 |
 | 编辑 | `<textarea>` + 分块 | `contenteditable` 要自己管光标/选区/撤销栈/粘贴净化，几千行下去还不如 textarea 稳 |
 
 后端那一层是 `src/host/assets.js`：`POST asset`（接 data URL，12MB 上限，图本身 8MB
@@ -629,7 +637,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 430 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 433 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -645,6 +653,7 @@ node scripts/live-check.mjs   # 只跑真机 HTTP 探测（独立插件，前缀
 node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件（28 节，约 90 秒）
 node scripts/smoke-ui-hub.mjs # 真浏览器点一次集合内的面板（16 节，约 40 秒）
 node scripts/smoke-import.mjs # 真浏览器验导入：文件选择框、逐条决策、书签目录变分组（约 30 秒）
+node scripts/smoke-clip.mjs   # 真浏览器验剪贴板：混合内容不放 image/png、纯图才放（约 25 秒）
 node scripts/demo-seed.mjs    # 灌一份示例资源库（--clear 先清空；非空库会先备份并要求 --allow-clear）
 node scripts/shots.mjs        # 重生成预览图（--keep 拍真实内容不动数据；灌示例前同样要过安全门）
 ```

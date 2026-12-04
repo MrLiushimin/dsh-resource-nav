@@ -2330,6 +2330,24 @@ window.__ModuleLoader__.load({
       }
 
       
+      function writeRich(html, plain, withPng, pngBlob, onOk, onFail) {
+        var map = {
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        }
+        if (withPng && pngBlob && canWritePng()) map['image/png'] = pngBlob
+        var job
+        try {
+          job = navigator.clipboard.write([new ClipboardItem(map)])
+        } catch (e) {
+          onFail()
+          return
+        }
+        if (!job || typeof job.then !== 'function') { onFail(); return }
+        job.then(onOk, onFail)
+      }
+
+      
       function copyRich(item, okMsg) {
         var text = String(item.target || '')
         var names = namesInRich(text)
@@ -2344,6 +2362,9 @@ window.__ModuleLoader__.load({
           return
         }
 
+        var plain = plainTextOf(text)
+
+        var withPng = !plain
         var pending = []
         for (var i = 0; i < names.length; i += 1) {
           pending.push(assetAsDataUrl(names[i]).catch(function () { return '' }))
@@ -2353,20 +2374,44 @@ window.__ModuleLoader__.load({
             var map = {}
             for (var j = 0; j < names.length; j += 1) if (urls[j]) map[names[j]] = urls[j]
             var html = richHtml(text, map)
-
-            var plain = plainTextOf(text)
+            if (!withPng) {
+              writeRich(html, plain, false, null,
+                function () { flash(okMsg) },
+                function () { fallback() })
+              return null
+            }
 
             return firstImageBlob(names, map).then(function (pngBlob) {
-              var map2 = {
-
-                'text/html': new Blob([html], { type: 'text/html' }),
-                'text/plain': new Blob([plain], { type: 'text/plain' }),
-              }
-              if (pngBlob && canWritePng()) map2['image/png'] = pngBlob
-              return navigator.clipboard.write([new ClipboardItem(map2)])
+              writeRich(html, plain, true, pngBlob,
+                function () { flash(okMsg) },
+                function () { fallback() })
             })
           })
-          .then(function () { flash(okMsg) }, function () { fallback() })
+          .then(null, function () { fallback() })
+      }
+
+      
+      function copyImageOnly(item) {
+        var names = namesInRich(String(item.target || ''))
+        if (!names.length) { flash('这条没有图片'); return }
+        if (typeof ClipboardItem !== 'function' || !navigator || !navigator.clipboard || !navigator.clipboard.write) {
+          flash('这个环境不支持复制图片')
+          return
+        }
+        assetAsDataUrl(names[0])
+          .then(function (url) {
+            if (!url) { flash('这张图取不回来'); return }
+
+            return firstImageBlob(names, (function () { var m = {}; m[names[0]] = url; return m })())
+              .then(function (pngBlob) {
+                writeRich(
+                  '<div><img src="' + url + '" alt=""></div>',
+                  '', true, pngBlob,
+                  function () { flash('已复制图片') },
+                  function () { flash('复制图片失败') })
+              })
+          })
+          .then(null, function () { flash('复制图片失败') })
       }
 
       function exportAll() {
@@ -3237,6 +3282,10 @@ window.__ModuleLoader__.load({
 
           kidsOut.push(menuBtn('👁 查看全文', function () { setViewer(item); setMenu(null) }))
           kidsOut.push(menuBtn('⧉ 复制全文', function () { copyRich(item, '已复制全文'); setMenu(null) }))
+
+          if (richHasImage(String(item.target || ''))) {
+            kidsOut.push(menuBtn('🖼 只复制图片', function () { copyImageOnly(item); setMenu(null) }))
+          }
         } else {
           kidsOut.push(menuBtn('↗ 打开', function () { openItem(item, item.openerIndex); setMenu(null) }))
         }
