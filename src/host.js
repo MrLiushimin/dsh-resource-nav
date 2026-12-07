@@ -544,6 +544,103 @@ export default {
           })
         }
 
+        /**
+         * 批量改标签 / 批量移动分组。
+         *
+         * 为什么动作要合在这一个接口里、而不是「调 N 次 POST item」：
+         *   1) 每调一次就 store.save 一次，改 50 条要写 50 遍盘；中途失败会留下
+         *      「标签只改了一半」的状态，用户不知道是该重来还是接着改。
+         *   2) `POST item` 带 title/type/target 之外的字段会走 makeItem 的合并逻辑，
+         *      而那里会重新跑查重 —— 批量打标签时把 50 条加同一个标签，不该因为
+         *      「其中两条互相重复」而整批失败。这里只动 tags / nodeId 两栏，不碰查重。
+         *
+         * 三个标签参数是**互斥的三种意图**，同时给两个就是调用方写错了：
+         *   tagsAdd    并进去（已经有了就不重复加）
+         *   tagsRemove 从中摘掉
+         *   setTags    整组替换 —— 这是「把这一批的标签统一成 #工作」的唯一写法
+         *
+         * nodeId 用「字段是否存在」判断，而不是看真假值：nodeId: null 是合法指令
+         * （= 移回未分组），和「没传这个字段」必须分得开。
+         */
+        if (method === 'POST' && route === 'item/bulk') {
+          const body = await readBody(req)
+          const cur = store.load()
+          const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : []
+          if (!ids.length) return send(400, { error: '没有勾选任何条目' })
+
+          const wantMove = Object.prototype.hasOwnProperty.call(body, 'nodeId')
+          const wantAdd = Array.isArray(body.tagsAdd) && body.tagsAdd.length > 0
+          const wantRemove = Array.isArray(body.tagsRemove) && body.tagsRemove.length > 0
+          const wantSet = Object.prototype.hasOwnProperty.call(body, 'setTags')
+          const kinds = [wantMove, wantAdd, wantRemove, wantSet].filter(Boolean).length
+          if (kinds === 0) return send(400, { error: '没有要改的内容' })
+          if (kinds > 1) return send(400, { error: '标签的三种改法只能选一种' })
+
+          const target = body.nodeId == null ? ROOT : String(body.nodeId)
+          if (wantMove && target !== ROOT && !cur.nodes.some((n) => n.id === target)) {
+            return send(404, { error: '目标分组不存在：' + target })
+          }
+
+          // 标签空间在这里收敛一次：' 工作 ' 和 '工作' 是同一个标签，
+          // 否则批量加一次就会出现两个长得一模一样、筛选时却各算各的标签。
+          const cleanTags = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x || '').trim()).filter(Boolean))]
+
+          const want = new Set(ids)
+          const had = new Set(cur.items.map((it) => it.id))
+          const hitIds = cur.items.filter((it) => want.has(it.id)).map((it) => it.id)
+
+          // 移到某层要接在该层末尾。从「本来就在这一层、又不是这次要移的」条目里
+          // 取 max+1 起算，逐个递增 —— 不能每一条都调 nextOrder，那样会把刚分到的
+          // order 也算进 max，同一次批量移动的结果就成了 1,2,3 还是 1,2,3 全看顺序。
+          //
+          // 也不能直接 `nextOrder(nodes, target, 剩下那些 items)`：它内部遇到空数组
+          // 会退回用 nodes 当池子，而分组自己也有 order —— 往一个空分组里批量移，
+          // 起点就会被那个分组的 order 带着走。
+          let cursor = 0
+          if (wantMove) {
+            let max = -1
+            for (const it of cur.items) {
+              if (want.has(it.id)) continue
+              if ((it.nodeId == null ? ROOT : String(it.nodeId)) !== target) continue
+              if (Number.isFinite(it.order) && it.order > max) max = it.order
+            }
+            cursor = max + 1
+          }
+          const now = new Date().toISOString()
+
+          const items = cur.items.map((it) => {
+            if (!want.has(it.id)) return it
+            const next = { ...it, updatedAt: now }
+            if (wantMove) {
+              const from = it.nodeId == null ? ROOT : String(it.nodeId)
+              // 本来就在同一层：不重设 order，否则「批量选着自己这一组点确定」
+              // 会把整组的顺序重排成勾选顺序 —— 用户只是改标签也会看到卡片乱跳。
+              if (from !== target) {
+                next.nodeId = target
+                next.order = cursor
+                cursor += 1
+              }
+            } else {
+              const own = Array.isArray(it.tags) ? it.tags : []
+              if (wantSet) next.tags = cleanTags(body.setTags)
+              else if (wantAdd) next.tags = [...new Set([...own, ...cleanTags(body.tagsAdd)])]
+              else next.tags = own.filter((t) => !cleanTags(body.tagsRemove).includes(t))
+            }
+            return next
+          })
+
+          if (hitIds.length === 0) {
+            return send(200, { ...state(), touched: 0, missing: ids })
+          }
+          store.save({ ...cur, items })
+          return send(200, {
+            ...state(),
+            touched: hitIds.length,
+            // 不存在的 id 不当错误（可能刚在别的窗口被删了），但要如实回给前端。
+            missing: ids.filter((id) => !had.has(id)),
+          })
+        }
+
         if (method === 'POST' && route === 'node') {
           const body = await readBody(req)
           const cur = store.load()

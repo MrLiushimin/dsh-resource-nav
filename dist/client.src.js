@@ -381,6 +381,21 @@ window.__ModuleLoader__.load({
       '.rnv-card-tags{display:flex;gap:3px;flex-wrap:wrap;margin-top:auto}',
       '.rnv-card-tag{font-size:10px;padding:0 5px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));color:var(--dsw-alias-label-secondary,#666)}',
       '.rnv-list{display:flex;flex-direction:column;gap:2px}',
+      // ---- 右栏按子分组分段 ----
+      // 选中一个父分组时，明细按「它到底在哪个分组」切段，段首一行小标题。
+      // 段与段之间留一条细线：不画边框，否则每段都像个框，比原来的平铺更乱。
+      '.rnv-flow{display:flex;flex-direction:column;gap:2px}',
+      '.rnv-flowsec{display:flex;flex-direction:column;gap:8px;padding:2px 0 6px}',
+      '.rnv-flowsec+.rnv-flowsec{padding-top:8px;border-top:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.06))}',
+      // 段首标题：图标位对齐卡片左边，字号比卡片标题小一档 ——
+      // 它是「路牌」不是内容，做成和卡片标题一样大就会被当成一条资源。
+      '.rnv-flowhead{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary,#666);padding:2px 8px 2px 8px;opacity:.85}',
+      // 「本层」那一段用主色：它是你点进来的那个文件夹自己的东西，
+      // 和子分组里的不是一回事，得看得出来。
+      '.rnv-flowhead[data-own="1"]{color:var(--dsw-alias-brand-primary,#6b5cff);opacity:1}',
+      '.rnv-flowhead-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.rnv-flowhead-tag{font-size:10px;font-weight:400;padding:0 4px;border-radius:3px;border:1px solid currentColor;opacity:.8;flex:0 0 auto}',
+      '.rnv-flowhead-count{font-weight:400;opacity:.55;flex:0 0 auto}',
       '.rnv-row{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:6px;cursor:pointer}',
       '.rnv-row:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04))}',
       '.rnv-row-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
@@ -1402,6 +1417,205 @@ window.__ModuleLoader__.load({
               h('span', { className: 'rnv-gtcount' }, String(ungroupedCount)),
             )
           : null,
+      )
+    }
+
+    /* ---------------- 批量处理（标签 / 分组） ---------------- */
+
+    /**
+     * 给一堆条目改标签。
+     *
+     * 为什么做成「动作 + 内容」而不是「直接给一个输入框」：
+     * 「给这批加 #工作」和「把这批的标签统一成 #工作」是两件完全不同的事，
+     * 一个输入框没法表达。所以先选动作（加 / 去掉 / 改成），再填标签。
+     * 默认「加」——打标签是最常见的，而且它不会删掉任何东西，误点风险最小。
+     *
+     * 标签候选直接拿库里已经用过的（和单条编辑里的 .rnv-tagpick 一个路子）：
+     * 手打容易打出「工作」和「工作 」两个，筛的时候还各算各的。
+     */
+    function BulkTagDialog(props) {
+      var items = props.items || []
+      var used = ((props.state && props.state.tags) || []).map(function (t) { return t.tag })
+
+      // 这几条现在的标签合集 —— 让用户看得见「我这批本来都带什么」，
+      // 否则改完才发现把想要的标签一起清掉了。
+      var common = (function () {
+        var cnt = {}
+        items.forEach(function (it) {
+          ;(it.tags || []).forEach(function (t) { cnt[t] = (cnt[t] || 0) + 1 })
+        })
+        return Object.keys(cnt).map(function (k) { return { tag: k, n: cnt[k] } })
+          .sort(function (a, b) { return b.n - a.n })
+      })()
+
+      var modeSt = useState('add') // add | remove | set
+      var mode = modeSt[0]
+      var setMode = modeSt[1]
+      var textSt = useState('')
+      var text = textSt[0]
+      var setText = textSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+
+      function parse(v) {
+        return String(v || '').split(/[,，\s]+/).map(function (x) { return x.trim() }).filter(Boolean)
+      }
+      var tags = parse(text)
+      var nothing = mode !== 'set' && !tags.length
+
+      function addChip(t) {
+        if (tags.indexOf(t) >= 0) return
+        setText((text ? text.replace(/[,，\s]+$/, '') + ', ' : '') + t)
+      }
+
+      function doIt() {
+        if (nothing) return
+        setBusy(true)
+        var body = { ids: items.map(function (it) { return it.id }) }
+        if (mode === 'add') body.tagsAdd = tags
+        else if (mode === 'remove') body.tagsRemove = tags
+        else body.setTags = tags
+        req('item/bulk', { method: 'POST', body: body })
+          .then(function (next) { props.onDone(next, T('已更新标签')) })
+          .catch(function (e) { props.onDone(null, T('改标签失败：') + e.message) })
+          .then(function () { setBusy(false) })
+      }
+
+      var MODES = [
+        { v: 'add', label: T('加上这些标签'), hint: T('原来有的都留着，这几条一起多带上。') },
+        { v: 'remove', label: T('去掉这些标签'), hint: T('其它标签不动，只把这几个从每条上摘掉。') },
+        { v: 'set', label: T('统一改成这些'), hint: T('这一批的标签全部替换成下面这几个，原来的清掉。') },
+      ]
+
+      return h(
+        Dialog,
+        { label: T('批量改标签'), onCancel: props.onCancel, onSubmit: busy ? null : doIt },
+        h('h3', { className: 'rnv-dialog-title' }, T('批量改标签 · ') + items.length + T(' 条')),
+        h(Field, { label: T('怎么改') },
+          h('div', { className: 'rnv-set-list', 'data-kind': 'bulkmode' }, MODES.map(function (m) {
+            return h('button', {
+              key: m.v,
+              className: 'rnv-set-row',
+              'data-kind': 'bulkmode',
+              'data-on': mode === m.v ? '1' : '0',
+              onClick: function () { setMode(m.v) },
+            },
+              h('div', { className: 'rnv-set-t' }, (mode === m.v ? '● ' : '○ ') + m.label),
+              h('div', { className: 'rnv-set-d' }, m.hint),
+            )
+          })),
+        ),
+          // 「统一改成空」是合法操作（= 把这批的标签全清掉），所以 set 模式
+          // 不禁用空输入，只在加/去两种动作下要求填点东西。
+          h(Field, { label: mode === 'set' ? T('改成哪些标签（留空 = 全清掉）') : T('哪几个标签（用逗号或空格分开）') },
+            h('input', {
+              className: 'rnv-input',
+              style: { width: '100%' },
+              value: text,
+              placeholder: T('工作, 参考'),
+              'data-testid': 'bulk-tags-input',
+              onChange: function (e) { setText(e.target.value) },
+            }),
+          ),
+          used.length
+            ? h('div', { className: 'rnv-tagpick' }, used.slice(0, 16).map(function (t) {
+                var on = tags.indexOf(t) >= 0
+                return h('button', {
+                  key: 'pick' + t,
+                  className: 'rnv-chip',
+                  'data-kind': 'tag',
+                  'data-on': on ? '1' : '0',
+                  onClick: function () { addChip(t) },
+                }, '#' + t)
+              }))
+            : null,
+          common.length
+            ? h('div', { className: 'rnv-hintline' }, T('这批现在带着：') + common.slice(0, 10).map(function (c) {
+                return '#' + c.tag + (c.n < items.length ? '(' + c.n + '/' + items.length + ')' : '')
+              }).join('  '))
+            : h('div', { className: 'rnv-hintline' }, T('这批目前一个标签都没有。')),
+        h('div', { className: 'rnv-dialog-foot' },
+          h('button', { className: 'rnv-btn', onClick: props.onCancel, disabled: busy }, T('取消')),
+          h('button', {
+            className: 'rnv-btn', 'data-primary': '1', disabled: busy || nothing,
+            'data-testid': 'bulk-tags-ok',
+            onClick: doIt,
+          }, busy ? T('正在改…') : (nothing ? T('先填标签') : T('改 ') + items.length + T(' 条'))),
+        ),
+      )
+    }
+
+    /**
+     * 把一堆条目挪到某个分组。
+     *
+     * 用 GroupTreePicker 的单选模式：那个组件已经把「无限层级 + 缩进」画好了，
+     * 再自己写一遍树必然和左栏长得不一样 —— 同一个库出现两棵树是最容易迷路的事。
+     *
+     * 「不放进任何分组」（ROOT）必须是显式可选项：批量取消分组的真实需求
+     * （导入了一批，想先堆在未分组里再逐条归位）不该逼用户去手动建个「杂物」组。
+     */
+    function BulkMoveDialog(props) {
+      var state = props.state || {}
+      var items = props.items || []
+      var curSt = useState(props.currentNodeId == null ? 'ROOT' : String(props.currentNodeId))
+      var cur = curSt[0]
+      var setCur = curSt[1]
+      var expSt = useState({})
+      var expanded = expSt[0]
+      var setExpanded = expSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+
+      // 每条现在分别在哪几个分组 —— 勾之前得知道「这是把东西挪走」还是「原地不动」
+      var spread = (function () {
+        var seen = {}
+        items.forEach(function (it) { seen[it.nodeId == null ? 'ROOT' : String(it.nodeId)] = 1 })
+        return Object.keys(seen)
+      })()
+
+      function doIt() {
+        setBusy(true)
+        req('item/bulk', {
+          method: 'POST',
+          body: { ids: items.map(function (it) { return it.id }), nodeId: cur === 'ROOT' ? null : cur },
+        })
+          .then(function (next) { props.onDone(next, T('已移到「') + ((next && next.nodes || []).filter(function (n) { return n.id === cur })[0] || {}).name + '」') })
+          .catch(function (e) { props.onDone(null, T('移动失败：') + e.message) })
+          .then(function () { setBusy(false) })
+      }
+
+      return h(
+        Dialog,
+        { label: T('批量移动分组'), onCancel: props.onCancel, onSubmit: busy ? null : doIt },
+        h('h3', { className: 'rnv-dialog-title' }, T('移到哪个分组 · ') + items.length + T(' 条')),
+        h('div', { className: 'rnv-hintline' },
+          spread.length > 1
+            ? T('这些资源现在散在 ') + spread.length + T(' 个分组里，移完就都在同一个了。')
+            : T('它们现在都在同一个分组里，换个地方放。')),
+        h(GroupTreePicker, {
+            nodes: state.nodes || [],
+            items: state.items || [],
+            mode: 'single',
+            checked: cur,
+            expanded: expanded,
+            onPick: function (k) { setCur(k) },
+            onExpand: function (k) {
+              var next = Object.assign({}, expanded)
+              if (next[k]) delete next[k]
+              else next[k] = true
+              setExpanded(next)
+            },
+          }),
+        h('div', { className: 'rnv-dialog-foot' },
+          h('button', { className: 'rnv-btn', onClick: props.onCancel, disabled: busy }, T('取消')),
+          h('button', {
+            className: 'rnv-btn', 'data-primary': '1', disabled: busy,
+            'data-testid': 'bulk-move-ok',
+            onClick: doIt,
+          }, busy ? T('正在移…') : T('移到这 ') + items.length + T(' 条')),
+        ),
       )
     }
 
@@ -3806,6 +4020,23 @@ window.__ModuleLoader__.load({
       var selAnchor = selAnchorSt[0]
       var setSelAnchor = selAnchorSt[1]
 
+      // 批量操作的弹窗：{ kind: 'tag' | 'move', ids: [...] }。
+      //
+      // 存 ids 而不是整条条目 —— 对话框开着的时候用户可能双击打开了别的、
+      // 或者数据从别处刷新了一版，按 id 现查能拿到最新那份；
+      // 存整条的话改完标签再点「再改一次」用的还是旧快照。
+      var bulkSt = useState(null)
+      var bulk = bulkSt[0]
+      var setBulk = bulkSt[1]
+
+      // 按 id 现查这批条目（找不到的丢掉：对话框开着期间可能被别处删了）
+      function bulkItems(target) {
+        if (!target) return []
+        var byId = {}
+        ;(s && s.items || []).forEach(function (it) { byId[it.id] = it })
+        return target.ids.map(function (id) { return byId[id] }).filter(Boolean)
+      }
+
       function askConfirm(spec) {
         setConfirmBox({
           title: spec.title,
@@ -4429,6 +4660,86 @@ window.__ModuleLoader__.load({
         }
       })()
 
+      // ---- 右侧明细按子分组分段 ----
+      //
+      // 选中一个父分组时，原来是把父级直属的和所有子级的铺平成一锅 ——
+      // 一条「工作台集合」到底放在父级还是某个子级里，光看卡面分不出来。
+      // 这里按「它到底在哪个分组里」切成一段一段，段首写分组名，
+      // 就像资源管理器双击一个文件夹：里面既有文件，也有子文件夹的内容。
+      //
+      // 为什么不是「只显示父级直属的」：左栏明明写着 3/8，右侧却只有 3 条，
+      // 用户第一反应是「东西丢了」，还得逐个点进子级才找得回。
+      var itemFlow = (function () {
+        if (!s) return []
+        var flat = function () { return visible.map(function (it) { return { kind: 'item', item: it } }) }
+        if (selNode === '*' || selNode === null || selNode === undefined) return flat()
+        var byId = {}
+        s.nodes.forEach(function (n) { byId[n.id] = n })
+        if (!byId[selNode]) return flat()
+
+        // 选中这棵子树（含自己）。和 visible 里那段是一套规则，故意各算一次：
+        // 那个是 useMemo（依赖数组固定），这个是每帧现算（要用到后面才建好的 kids）。
+        var sub = {}
+        sub[selNode] = 1
+        var grew = true
+        var guard = 0
+        while (grew && guard < 64) {
+          grew = false
+          guard += 1
+          s.nodes.forEach(function (n) {
+            if (n.parentId && sub[n.parentId] && !sub[n.id]) { sub[n.id] = 1; grew = true }
+          })
+        }
+
+        // 完整路径（从最外层到这个分组），用来在深层段的标题上交代「它在哪」
+        function relPath(id) {
+          var names = []
+          var cur = byId[id]
+          var g = 0
+          while (cur && g < 64) { names.unshift(cur.name || ''); cur = cur.parentId ? byId[cur.parentId] : null; g += 1 }
+          return names
+        }
+
+        var bucket = {}
+        visible.forEach(function (it) {
+          var k = it.nodeId == null ? '' : String(it.nodeId)
+          if (!bucket[k]) bucket[k] = []
+          bucket[k].push(it)
+        })
+
+        var out = []
+        var own = bucket[selNode] || []
+        if (own.length) {
+          out.push({
+            kind: 'head', id: selNode, depth: 0, name: byId[selNode].name || '',
+            path: relPath(selNode).join(' › '), count: own.length, own: true,
+          })
+          own.forEach(function (it) { out.push({ kind: 'item', item: it }) })
+        }
+        ;(function walk(pid, depth) {
+          ;(kids[pid] || []).forEach(function (n) {
+            if (!sub[n.id]) return
+            var list = bucket[n.id] || []
+            if (list.length) {
+              out.push({
+                kind: 'head', id: n.id, depth: depth, name: n.name || '',
+                path: relPath(n.id).join(' › '), count: list.length, own: false,
+              })
+              list.forEach(function (it) { out.push({ kind: 'item', item: it }) })
+            }
+            walk(n.id, depth + 1)
+          })
+        })(selNode, 1)
+
+        // 落在这棵子树之外的（改名/竞态/手改存档都可能出现），别让它凭空消失
+        var stray = visible.filter(function (it) { return !sub[it.nodeId == null ? '' : String(it.nodeId)] })
+        if (stray.length) {
+          out.push({ kind: 'head', id: '', depth: 1, name: T('其它位置'), path: '', count: stray.length, own: false })
+          stray.forEach(function (it) { out.push({ kind: 'item', item: it }) })
+        }
+        return out.length ? out : flat()
+      })()
+
       function nodeSiblings(parentKey) {
         return (kids[parentKey] || []).map(function (n) { return n.id })
       }
@@ -4838,6 +5149,20 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'rnv-selcount' }, T('已勾选 ') + selIdList().length + T(' 条')),
                 h('button', { className: 'rnv-btn', onClick: toggleSelAll }, T('全选当前 ') + visible.length + T(' 条')),
                 h('button', { className: 'rnv-btn', onClick: function () { setSelIds({}); setSelAnchor(null) } }, T('全不选')),
+                // 批量改标签 / 批量移动。和「删除」并排放在同一根工具条上：
+                // 用户勾完一批想干的事本来就是「一起改点什么」，不该再分两个入口。
+                h('button', {
+                  className: 'rnv-btn',
+                  'data-testid': 'bulk-tags',
+                  disabled: !selIdList().length,
+                  onClick: function () { setBulk({ kind: 'tag', ids: selIdList() }) },
+                }, T('🏷 改标签')),
+                h('button', {
+                  className: 'rnv-btn',
+                  'data-testid': 'bulk-move',
+                  disabled: !selIdList().length,
+                  onClick: function () { setBulk({ kind: 'move', ids: selIdList() }) },
+                }, T('📁 移到分组')),
                 h('button', {
                   className: 'rnv-btn', 'data-danger': '1', 'data-primary': selIdList().length ? '1' : '0',
                   disabled: !selIdList().length,
@@ -4907,8 +5232,23 @@ window.__ModuleLoader__.load({
                     h('div', null, T('以后在这个面板里一眼看全、点一下就打开。')),
                   ),
                 )
-              : view === 'board'
-                ? h('div', { className: 'rnv-board' }, visible.map(function (item) {
+              : (function () {
+                  // 把 itemFlow 切成「段」：每段 = 一个分组标题 + 它自己的那些条目。
+                  // 平铺视图（全部资源 / 未分组 / 搜索命中分散在各组）进来时整份只有
+                  // 一段、且没有标题，渲染出来和以前一模一样 —— 别为了这个功能
+                  // 让最常见的那种视图也长出分组标题。
+                  var segs = []
+                  var cur = null
+                  itemFlow.forEach(function (node) {
+                    if (node.kind === 'head') { cur = { head: node, items: [] }; segs.push(cur) }
+                    else {
+                      if (!cur) { cur = { head: null, items: [] }; segs.push(cur) }
+                      cur.items.push(node.item)
+                    }
+                  })
+                  var grouped = segs.some(function (sd) { return Boolean(sd.head) })
+
+                  function cardOf(item) {
                     var missing = probes[item.id] === false
                     var dragable = canDragItems ? dragProps('item', item.id, groupKeyOfIt(item), sibIdsOf(groupKeyOfIt(item))) : {}
                     return h(
@@ -4943,8 +5283,9 @@ window.__ModuleLoader__.load({
                         ? h('div', { className: 'rnv-card-tags' }, item.tags.slice(0, 4).map(function (t) { return h('span', { key: t, className: 'rnv-card-tag' }, '#' + t) }))
                         : null,
                     )
-                  }))
-                : h('div', { className: 'rnv-list' }, visible.map(function (item) {
+                  }
+
+                  function rowOfItem(item) {
                     var missing = probes[item.id] === false
                     return h(
                       'div',
@@ -4973,7 +5314,40 @@ window.__ModuleLoader__.load({
                       h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); setEditor({ item: it, nodeId: it.nodeId }) } }(item) }, T('改')),
                       h('button', { className: 'rnv-btn', style: { padding: '1px 6px' }, onClick: function (it) { return function (e) { e.stopPropagation(); removeItem(it) } }(item) }, T('删')),
                     )
-                  })),
+                  }
+
+                  function headOf(head) {
+                    return h('div', {
+                      key: 'head:' + head.id,
+                      className: 'rnv-flowhead',
+                      'data-own': head.own ? '1' : '0',
+                      'data-depth': String(head.depth || 0),
+                      style: { paddingLeft: 8 + (head.depth || 0) * 12 },
+                      title: T('这一段的资源就放在「') + head.name + T('」这个分组里'),
+                    },
+                      h('span', { className: 'rnv-flowhead-name' }, head.name),
+                      head.own ? h('span', { className: 'rnv-flowhead-tag' }, T('本层')) : null,
+                      h('span', { className: 'rnv-flowhead-count' }, String(head.count)),
+                    )
+                  }
+
+                  var renderSeg = function (sd) {
+                    if (!sd.items.length) return null
+                    return h('div', { key: 'seg:' + (sd.head ? sd.head.id : 'flat'), className: 'rnv-flowsec' },
+                      sd.head ? headOf(sd.head) : null,
+                      view === 'board'
+                        ? h('div', { className: 'rnv-board' }, sd.items.map(cardOf))
+                        : h('div', { className: 'rnv-list' }, sd.items.map(rowOfItem)),
+                    )
+                  }
+
+                  if (!grouped) {
+                    return view === 'board'
+                      ? h('div', { className: 'rnv-board' }, segs[0].items.map(cardOf))
+                      : h('div', { className: 'rnv-list' }, segs[0].items.map(rowOfItem))
+                  }
+                  return h('div', { className: 'rnv-flow' }, segs.map(renderSeg))
+                })(),
           ),
         ),
         // 覆盖层 + 右键菜单
@@ -5067,6 +5441,33 @@ window.__ModuleLoader__.load({
               onSave: setClipMode,
               onSaveLang: setLangMode,
             })
+          : null,
+        // 批量标签 / 批量移动。挂在这一层（和多选工具条不同层）：
+        // 工具条只改勾选状态，真正落盘的动作要有遮罩、要能 Esc 退，
+        // 和其它对话框一样；别在工具条上直接弹个行内输入框。
+        bulk
+          ? (bulk.kind === 'tag'
+              ? h(BulkTagDialog, {
+                  items: bulkItems(bulk),
+                  state: s,
+                  onCancel: function () { setBulk(null) },
+                  onDone: function (next, msg) {
+                    setBulk(null)
+                    if (next) applyState(next)
+                    flash(msg)
+                  },
+                })
+              : h(BulkMoveDialog, {
+                  items: bulkItems(bulk),
+                  state: s,
+                  currentNodeId: (bulkItems(bulk)[0] || {}).nodeId,
+                  onCancel: function () { setBulk(null) },
+                  onDone: function (next, msg) {
+                    setBulk(null)
+                    if (next) applyState(next)
+                    flash(msg)
+                  },
+                }))
           : null,
       )
     }

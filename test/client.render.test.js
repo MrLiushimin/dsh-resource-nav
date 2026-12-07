@@ -3630,6 +3630,191 @@ test('全选只作用于当前看得见的那些，不把库里的别的也勾�
   view.unmount()
 })
 
+/** 按 data-testid 找（mini-react 没有现成的） */
+function byTestId(tree, id) {
+  return MR.findAll(tree, (x) => x.props && x.props['data-testid'] === id)[0]
+}
+
+test('批量改标签：工具条入口 → 三个动作 → 一次请求改完整批', async () => {
+  const { host, fetchStub, view } = await bootWithItems(3)
+  await enterSel(view)
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  MR.fire(cardOf(view, '第2条'), 'click')
+  await settle(); view.rerender(); await settle()
+
+  const entry = MR.byText(view.tree, '🏷 改标签')[0]
+  assert.ok(entry, '多选工具条上要有批量改标签的入口')
+  assert.equal(entry.props.disabled, false, '勾了东西就该能点')
+  MR.fire(entry, 'click')
+  await settle(); view.rerender(); await settle()
+
+  const dlg = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dlg, '要弹对话框')
+  assert.ok(MR.textOf(dlg).includes('批量改标签'), '标题要说清这是什么')
+
+  // 默认是「加」—— 打标签最常见，而且它不会删掉任何东西
+  const modes = MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'bulkmode')
+  assert.equal(modes.length, 3, '加 / 去 / 统一改成 三档都在')
+  assert.equal(modes[0].props['data-on'], '1', '默认选「加上这些标签」')
+
+  MR.typeInto(byTestId(view.tree, 'bulk-tags-input'), '工作')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(byTestId(view.tree, 'bulk-tags-ok'), 'click')
+  await settle(); await settle()
+
+  const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/bulk')
+  assert.equal(calls.length, 1, '一次请求改完整批，不是循环改')
+  assert.deepEqual(calls[0].body.ids.length, 2)
+  assert.deepEqual(calls[0].body.tagsAdd, ['工作'], '默认档走 tagsAdd')
+
+  const after = (await host.call('state')).json
+  assert.deepEqual(after.items.filter((it) => (it.tags || []).includes('工作')).length, 2)
+  view.rerender(); await settle()
+  assert.ok(!MR.byClass(view.tree, 'rnv-dialog').length, '改完要关掉对话框')
+  view.unmount()
+})
+
+test('批量改标签：切到「统一改成」之后发的是 setTags，而且空输入也算数（= 全清掉）', async () => {
+  const { host, fetchStub, view } = await bootWithItems(2)
+  await enterSel(view)
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(MR.byText(view.tree, '🏷 改标签')[0], 'click')
+  await settle(); view.rerender(); await settle()
+
+  const modes = MR.byClass(view.tree, 'rnv-set-row').filter((r) => r.props['data-kind'] === 'bulkmode')
+  MR.fire(modes[2], 'click')
+  await settle(); view.rerender(); await settle()
+
+  // 「统一改成空」是合法操作，所以按钮不许禁
+  const ok = byTestId(view.tree, 'bulk-tags-ok')
+  assert.equal(ok.props.disabled, false, '统一改成空 = 清空标签，这是合法操作')
+  MR.fire(ok, 'click')
+  await settle(); await settle()
+
+  const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/bulk')
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].body.setTags, [], '空输入就是 setTags: []')
+  assert.equal(calls[0].body.tagsAdd, undefined)
+  const after = (await host.call('state')).json
+  assert.deepEqual(after.items[0].tags, [])
+  view.unmount()
+})
+
+test('批量移动：单选的树能选到任意层级，移完一次请求搞定', async () => {
+  // 分组要在 mount 之前建：客户端那份 state 是首帧拉的，
+  // 之后直接调 host 建组它不知道，对话框里的树会是空的。
+  const { Panel, host, fetchStub } = await boot()
+  const pid = (await host.call('node', { method: 'POST', body: { name: '收件箱' } })).json.createdId
+  const kid = (await host.call('node', { method: 'POST', body: { name: '子层', parentId: pid } })).json.createdId
+  for (let i = 0; i < 2; i++) {
+    await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://m' + i + '.com', title: '第' + i + '条' } })
+  }
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+
+  await enterSel(view)
+  MR.fire(cardOf(view, '第0条'), 'click')
+  await settle(); view.rerender(); await settle()
+  MR.fire(cardOf(view, '第1条'), 'click')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(MR.byText(view.tree, '📁 移到分组')[0], 'click')
+  await settle(); view.rerender(); await settle()
+  assert.ok(MR.byClass(view.tree, 'rnv-dialog-title').some((x) => MR.textOf(x).includes('移到哪个分组')), '对话框标题要说清是移动')
+
+  // 选到子分组（不是只到父分组就完事）
+  const target = MR.findAll(view.tree, (x) => x.props && String(x.props['data-depth']) === '1' && MR.textOf(x).includes('子层'))[0]
+  assert.ok(target, '单选树要能点到第二层')
+  MR.fire(target, 'click')
+  await settle(); view.rerender(); await settle()
+
+  MR.fire(byTestId(view.tree, 'bulk-move-ok'), 'click')
+  await settle(); await settle()
+
+  const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/item/bulk')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].body.ids.length, 2)
+  assert.equal(calls[0].body.nodeId, kid, '要落到我选的那一层，不是父层')
+  const after = (await host.call('state')).json
+  assert.equal(after.items.filter((it) => it.nodeId === kid).length, 2)
+  view.unmount()
+})
+
+test('批量按钮：一条都没勾时是禁用的', async () => {
+  const { view } = await bootWithItems(1)
+  await enterSel(view)
+  for (const label of ['🏷 改标签', '📁 移到分组']) {
+    const b = MR.byText(view.tree, label)[0]
+    assert.ok(b, label + ' 要在工具条上')
+    assert.equal(b.props.disabled, true, label + ' 没勾选时要禁用')
+  }
+  view.unmount()
+})
+
+test('右栏按子分组分段：段首写分组名，本层那段标「本层」', async () => {
+  const { Panel, host } = await boot()
+  const pid = (await host.call('node', { method: 'POST', body: { name: '父组' } })).json.createdId
+  const kid = (await host.call('node', { method: 'POST', body: { name: '子组', parentId: pid } })).json.createdId
+  // 第三层是故意的：只递归一层的写法在两层树上完全看不出区别
+  const grand = (await host.call('node', { method: 'POST', body: { name: '孙组', parentId: kid } })).json.createdId
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '父级里的', target: '父级正文', nodeId: pid } })
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '子级里的', target: '子级正文', nodeId: kid } })
+  await host.call('item', { method: 'POST', body: { type: 'text', title: '孙级里的', target: '孙级正文', nodeId: grand } })
+
+  // 建完再 mount：左栏那棵树用的是 useMemo，rerender 看不到刚建的组
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+
+  // 点左栏那一行。注意不能点 .rnv-node-name —— 那只是个 span，
+  // 选中态挂在祖先 .rnv-node 的 onClick 上（真机上点名字能选中是因为冒泡）。
+  const node = MR.findAll(view.tree, (x) => {
+    const c = x.props && x.props.className
+    return typeof c === 'string' && c.split(/\s+/).indexOf('rnv-node') >= 0 && MR.textOf(x).includes('父组')
+  })[0]
+  assert.ok(node, '左栏要有这个分组')
+  MR.fire(node, 'click')
+  await settle(); view.rerender(); await settle()
+
+  const heads = MR.byClass(view.tree, 'rnv-flowhead')
+  assert.equal(heads.length, 3, '父级 + 子级 + 孙级，三层都要各占一段')
+  const texts = heads.map((x) => MR.textOf(x).replace(/\s+/g, ''))
+  assert.ok(texts[0].includes('父组') && texts[0].includes('本层'), '父级那段要标「本层」：' + texts[0])
+  assert.ok(texts[1].includes('子组') && !texts[1].includes('本层'), '子级那段不标本层：' + texts[1])
+  assert.ok(texts[2].includes('孙组'), '孙级也要有自己的段')
+  assert.equal(heads[0].props['data-own'], '1')
+  assert.equal(heads[1].props['data-own'], '0')
+  // 层级要用缩进写出来，而不是全压在同一层
+  assert.deepEqual(heads.map((x) => String(x.props['data-depth'])), ['0', '1', '2'])
+
+  // 每段自己的卡片跟着自己的段走 —— 不能把几段混在同一个 board 里
+  const secs = MR.byClass(view.tree, 'rnv-flowsec')
+  assert.equal(secs.length, 3)
+  assert.ok(MR.textOf(secs[0]).includes('父级里的') && !MR.textOf(secs[0]).includes('子级里的'))
+  assert.ok(MR.textOf(secs[1]).includes('子级里的') && !MR.textOf(secs[1]).includes('父级里的'))
+  assert.ok(MR.textOf(secs[2]).includes('孙级里的'), '第三层的资源不能凭空消失')
+  view.unmount()
+})
+
+test('平铺视图不长分组标题：全部资源 / 搜索命中都不分段', async () => {
+  const { view } = await bootWithItems(2)
+  // 首帧就是「全部资源」
+  assert.equal(MR.byClass(view.tree, 'rnv-flowhead').length, 0, '全部资源不该出现段标题')
+  // 也不能套上分段那层 .rnv-flow 壳：套了之后间距层级都变了，
+  // 而且以后一旦手滑给「本层」加上标题，最常见那个视图就先变样了。
+  assert.equal(MR.byClass(view.tree, 'rnv-flow').length, 0, '平铺视图不该套分段的壳')
+  assert.ok(MR.byClass(view.tree, 'rnv-board').length > 0, '还是原来的网格')
+
+  MR.typeInto(MR.byClass(view.tree, 'rnv-input')[0], '第0')
+  await settle(); view.rerender(); await settle()
+  assert.equal(MR.byClass(view.tree, 'rnv-flowhead').length, 0, '搜索结果也不该出现段标题')
+  assert.equal(MR.byClass(view.tree, 'rnv-flow').length, 0, '搜索结果也不是分段视图')
+  view.unmount()
+})
+
 test('批量删除：确认后一次请求删干净，并退出多选', async () => {
   const { host, fetchStub, view } = await bootWithItems(3)
   await enterSel(view)
