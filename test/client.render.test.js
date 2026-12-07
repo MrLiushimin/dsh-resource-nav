@@ -48,8 +48,13 @@ async function boot(opt) {
   }
 
   // 客户端请求的是 'resource-nav/xxx'，host handler 收到的是去掉前缀后的 'xxx'
+  const staleRoutes = (opt && opt.staleRoutes) || null
   const fetchStub = makeFetch(async ({ url, method, body }) => {
     const sub = String(url).replace(/^resource-nav\/?/, '')
+    // 模拟「跑在 DSH 里的 host 还是旧版、没有这条路由」：真实的 404 长这样。
+    if (staleRoutes && staleRoutes.indexOf(sub) >= 0) {
+      return { status: 404, body: { error: '没有这个接口：' + sub, hint: '前缀是 /resource-nav' } }
+    }
     const r = await host.call(sub, { method, body })
     if (hideClipMode && r.json && r.json.settings) {
       const json = { ...r.json, settings: { ...r.json.settings } }
@@ -3701,6 +3706,37 @@ test('批量改标签：切到「统一改成」之后发的是 setTags，而且
   assert.equal(calls[0].body.tagsAdd, undefined)
   const after = (await host.call('state')).json
   assert.deepEqual(after.items[0].tags, [])
+  view.unmount()
+})
+
+test('旧宿主没有这条路由：说清楚「要退出 DSH 再打开」，别让人以为按钮坏了', async () => {
+  // 路由表在 DSH 启动时固定，客户端能热装载、host 不能 ——
+  // 所以「改标签失败：没有这个接口：item/bulk」会反复出现。
+  // 这句提示是给人看的，必须直接说怎么办。
+  const { Panel, host, fetchStub } = await boot({ staleRoutes: ['item/bulk'] })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://stale.com', title: '旧宿主' } })
+  const view = render(Panel)
+  await settle(); view.rerender(); await settle()
+
+  await enterSel(view)
+  MR.fire(cardOf(view, '旧宿主'), 'click')
+  await settle(); view.rerender(); await settle()
+  MR.fire(MR.byText(view.tree, '🏷 改标签')[0], 'click')
+  await settle(); view.rerender(); await settle()
+  MR.typeInto(byTestId(view.tree, 'bulk-tags-input'), '工作')
+  await settle(); view.rerender(); await settle()
+  MR.fire(byTestId(view.tree, 'bulk-tags-ok'), 'click')
+  await settle(); await settle()
+
+  const toast = MR.byClass(view.tree, 'rnv-toast')[0]
+  assert.ok(toast, '要有提示')
+  const text = MR.textOf(toast)
+  assert.ok(/退出 DSH/.test(text), '要告诉用户怎么解决：退出 DSH 再打开。实际：' + text)
+  assert.ok(!/没有这个接口/.test(text), '不要把后端那句中英混杂的错误原文顶到脸上。实际：' + text)
+
+  // 数据确实没动 —— 失败就是失败，不能假装成功
+  const after = (await host.call('state')).json
+  assert.deepEqual(after.items[0].tags, [], '没连上的时候一个字节都不该改')
   view.unmount()
 })
 

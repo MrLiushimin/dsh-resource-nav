@@ -257,9 +257,18 @@ window.__ModuleLoader__.load({
           var json = null
           try { json = text ? JSON.parse(text) : null } catch (e) { json = null }
           if (!r.ok) {
-            var err = new Error((json && json.error) || (T('请求失败 ') + r.status))
+            // 「没有这个接口」= 跑在 DSH 里的 host 还是旧版本，不是这次请求写错了。
+            // 路由表在 DSH 启动时就固定了，客户端能热装载、host 不能 —— 这件事
+            // 反复把用户和都坑了一遍（看到的是「改标签失败：没有这个接口：item/bulk」，
+            // 像是按钮坏了）。所以在这一层就把话说清楚，别让人去翻代码。
+            var stale = json && json.hint && r.status === 404
+            var msg = stale
+              ? T('这个功能要新版后端 —— 你自己完全退出 DSH（关窗口不算，旧进程还占着端口）再打开就好了')
+              : ((json && json.error) || (T('请求失败 ') + r.status))
+            var err = new Error(msg)
             err.status = r.status
             err.data = json
+            err.staleHost = Boolean(stale)
             throw err
           }
           return json

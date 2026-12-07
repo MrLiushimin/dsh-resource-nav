@@ -834,6 +834,7 @@ const DICT_EN = {
   '这一段的资源就放在「': 'These sit in "',
   '」这个分组里': '"',
   '本层': 'direct',
+  '这个功能要新版后端 —— 你自己完全退出 DSH（关窗口不算，旧进程还占着端口）再打开就好了': 'This needs a newer backend - fully quit DSH (closing the window does not count; the old process still holds the port), then open it again',
 }
 
 // ─── src/core/i18n.js ────────────────────────────────────────────
