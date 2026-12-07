@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url'
 
 import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
 import { bookmarksToDoc, parseBookmarksHtml } from './core/bookmarks.js'
+import { buildBookmarksHtml } from './core/browsers.js'
+import { readProfileBookmarks, scanBrowserProfiles } from './host/browser-bookmarks.js'
 import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGroups, tagStats, ITEM_TYPES } from './core/query.js'
 import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
@@ -1007,6 +1009,71 @@ export default {
           const { state: safe, repaired } = normalizeState(out.state)
           store.save(safe)
           return send(200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+        }
+
+        if (method === 'GET' && route === 'bookmarks/browsers') {
+          // 列出这台机器上能找到的浏览器 profile，让用户直接挑「Chrome 用户3」这种，
+          // 不必先去浏览器里导出 HTML 再回来选文件。
+          //
+          // 只读、只认已知位置（见 host/browser-bookmarks.js 头注释）：不递归搜盘 ——
+          // 搜出来的目录可能是旧备份或别的软件冒充的，导进去全是重复，而且搜盘会卡住面板。
+          //
+          // ?home= 是给测试用的：挂一个假 DSH_HOME 之后不该去扫真实的 C:\Users\xx。
+          const homeOverride = url.searchParams.get('home')
+          const home = homeOverride ? String(homeOverride) : os.homedir()
+          const out = scanBrowserProfiles({ platform: process.platform, home })
+          return send(200, out)
+        }
+
+        if (method === 'POST' && route === 'import/browser') {
+          // 直读某个 profile 的 Bookmarks。和 import/bookmarks 走同一条后路：
+          // 解析 → 同构 tree → bookmarksToDoc → planImport（只算不写）。
+          //
+          // file 只允许在扫描结果里点出来 —— 这里再挡一次任意路径：前端传上来的
+          // file 必须落在某个已知 profile 目录下，否则等于给了一个任意文件读取口。
+          const body = await readBody(req)
+          const homeOverride = url.searchParams.get('home') || body.home
+          const home = homeOverride ? String(homeOverride) : os.homedir()
+          const scan = scanBrowserProfiles({ platform: process.platform, home })
+          const want = String(body.file || '')
+          const hit = scan.profiles.find((p) => p.file === want)
+          if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「浏览器的书签」重新挑一次' })
+
+          const read = readProfileBookmarks(hit.file)
+          if (!read.ok) return send(400, { error: read.error })
+
+          const parsed = read.tree
+          const doc = bookmarksToDoc(parsed, {
+            prefix: body.prefix,
+            keepRootFolders: body.keepRootFolders !== false,
+          })
+          const cur = store.load()
+          const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
+          return send(200, {
+            parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
+            source: { browser: hit.browser, browserLabel: hit.browserLabel, profile: hit.profile, profileName: hit.profileName, from: read.from },
+            doc: body.withDoc ? doc : undefined,
+            plan,
+          })
+        }
+
+        if (method === 'POST' && route === 'export/html') {
+          // 导回浏览器用的 Netscape 书签 HTML。这是**逃生出口**，不是往返格式：
+          // 标签、备注、图标、每条选的打开程序、使用次数、置顶、以及 text/folder/app/cmd
+          // 四种类型全都带不走（浏览器只认「名字 + 网址 + 层级」）。
+          // 界面里必须把这句话说出来，否则用户会以为导出去再导回来就无损。
+          const body = await readBody(req)
+          const cur = store.load()
+          const out = buildBookmarksHtml(cur, {
+            nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds.map(String) : null,
+            rootName: body.rootName,
+          })
+          // 一律文件下载：内容可能上百 KB，塞进 JSON 里让前端再转一次没意义
+          res.statusCode = 200
+          res.setHeader('content-type', 'text/html; charset=utf-8')
+          res.setHeader('content-disposition', 'attachment; filename="resource-nav-bookmarks-' + Date.now() + '.html"')
+          res.setHeader('cache-control', 'no-store')
+          return res.end(out.html)
         }
 
         if (method === 'POST' && route === 'import/bookmarks') {

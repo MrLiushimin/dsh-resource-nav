@@ -283,6 +283,21 @@ window.__ModuleLoader__.load({
       return fetch(withLang(API + path), { cache: 'no-store' })
     }
 
+    /**
+     * 带请求体的 rawFetch（拿原始 response，不解析 JSON）。
+     *
+     * 为什么不能复用 `req()`：它一律 `r.json()`。导出的 HTML 是整段文本，
+     * 塞进 JSON 里让后端再转义一次纯属多此一举 —— 直接拿 text 就落盘。
+     */
+    function rawPost(path, body) {
+      return fetch(withLang(API + path), {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json; charset=utf-8' },
+        body: JSON.stringify(body || {}),
+      })
+    }
+
     /* ---------------- 样式 ---------------- */
 
     var CSS = [
@@ -603,9 +618,11 @@ window.__ModuleLoader__.load({
               },
               h('button', { onClick: function () { setOpen(false); props.onExport() } }, T('⬇ 导出成 JSON 文件（全量备份）')),
               h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, T('🎯 挑着导出…（只导一部分）')),
+              h('button', { onClick: function () { setOpen(false); props.onExportHtml() } }, T('🌐 导出成浏览器书签（HTML）')),
               h('hr'),
+              h('button', { onClick: function () { setOpen(false); props.onBookmarksRead() } }, T('🔖 从浏览器直接读书签…（不用先导出）')),
+              h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, T('📄 导入书签文件（HTML）…')),
               h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入…（逐条决定冲突）')),
-              h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, T('🔖 导入浏览器书签…')),
               h('hr'),
               h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, T('🔍 查重复…（同一个东西进了好几份）')),
               h('hr'),
@@ -2085,7 +2102,13 @@ window.__ModuleLoader__.load({
           ? h(
               'p',
               { className: 'rnv-hintline' },
-              T('从书签文件读出 ') + props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录') +
+              (props.source
+                ? T('从 ') + (props.source.browserLabel || props.source.browser) +
+                  (props.source.profileName ? T(' 的「') + props.source.profileName + T('」') : '') +
+                  (props.source.from === 'backup' ? T('（主文件读不了，用的是它旁边的备份）') : '') +
+                  T('读出 ')
+                : T('从书签文件读出 ')) +
+                props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录') +
                 (props.bookmarkSummary.skipped
                   ? T('；另有 ') + props.bookmarkSummary.skipped + T(' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过')
                   : ''),
@@ -2204,6 +2227,142 @@ window.__ModuleLoader__.load({
           { className: 'rnv-dialog-foot' },
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
           h('button', { className: 'rnv-btn', 'data-primary': '1', disabled: busy, onClick: apply }, busy ? T('导入中…') : T('开始导入')),
+        ),
+      )
+    }
+
+    /* ---------------- 浏览器书签：挑 profile 直读 ---------------- */
+
+    /**
+     * 挑一个浏览器 profile，直接从它的 `Bookmarks` 文件读。
+     *
+     * 为什么值得单独做一个对话框：走「浏览器里导出 HTML → 切回面板 → 选文件」
+     * 那条路，一个日常动作被拆成三次跨窗口。实测本机 Chrome Default 就有 404 条网址，
+     * 这种体量下没人会每次同步都去导一遍 HTML。
+     *
+     * 面板里只做「挑哪个」和「挂在哪儿」两件事；读到的东西照样进导入向导 ——
+     * 冲突同样逐条决定，不能因为来源是浏览器就绕过那一步。
+     */
+    function BrowserBookmarksDialog(props) {
+      var scanSt = useState(null)
+      var scan = scanSt[0]
+      var setScan = scanSt[1]
+      var pickSt = useState('')
+      var picked = pickSt[0]
+      var setPicked = pickSt[1]
+      var parentSt = useState('ROOT')
+      var parent = parentSt[0]
+      var setParent = parentSt[1]
+      var busySt = useState(false)
+      var busy = busySt[0]
+      var setBusy = busySt[1]
+      var errSt = useState('')
+      var err = errSt[0]
+      var setErr = errSt[1]
+
+      useEffect(function () {
+        req('bookmarks/browsers')
+          .then(function (r) {
+            setScan(r)
+            // 默认选第一个 —— 列表按文件大小降序，第一份几乎总是用户最常用的那个
+            if (r && r.profiles && r.profiles.length) setPicked(r.profiles[0].file)
+          })
+          .catch(function (e) { setErr(e.message) })
+        return undefined
+      }, [])
+
+      function go() {
+        if (!picked) return
+        setBusy(true)
+        setErr('')
+        req('import/browser', { method: 'POST', body: { file: picked, withDoc: true, parentId: parent === 'ROOT' ? null : parent } })
+          .then(function (r) {
+            setBusy(false)
+            if (!r.plan.counts.items) {
+              setErr(r.parsed.skipped
+                ? T('这份书签里有 ') + r.parsed.skipped + T(' 条，但都不是能打开的网址')
+                : T('这个书签文件是空的'))
+              return
+            }
+            props.onLoaded({
+              doc: r.doc,
+              plan: r.plan,
+              bookmarkSummary: r.parsed,
+              source: r.source,
+            })
+          })
+          .catch(function (e) { setBusy(false); setErr(e.message) })
+      }
+
+      var profiles = (scan && scan.profiles) || []
+      return h(
+        Dialog,
+        { title: T('从浏览器直接读书签'), label: T('从浏览器直接读书签'), onSubmit: busy ? undefined : go, onCancel: props.onCancel },
+        !scan
+          ? h('div', { className: 'rnv-imp-sum' }, err || T('正在找这台机器上的浏览器…'))
+          : profiles.length
+            ? h(
+                'div',
+                null,
+                h('div', { className: 'rnv-set-h' }, T('挑一个浏览器用户')),
+                h('div', { className: 'rnv-set-note' },
+                  T('直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。')),
+                h(
+                  'div',
+                  { className: 'rnv-set-list', 'data-kind': 'profile' },
+                  profiles.map(function (p) {
+                    var on = picked === p.file
+                    var who = p.profileName && p.profileName !== p.profile
+                      ? p.profileName + T('（') + p.profile + T('）')
+                      : p.profile
+                    var size = p.bytes > 1024 ? Math.round(p.bytes / 1024) + ' KB' : p.bytes + ' B'
+                    return h(
+                      'button',
+                      {
+                        key: 'bp' + p.file,
+                        className: 'rnv-set-row',
+                        'data-kind': 'profile',
+                        'data-on': on ? '1' : '0',
+                        title: p.file,
+                        onClick: function () { setPicked(p.file) },
+                      },
+                      h('span', { className: 'rnv-set-tick' }, on ? '●' : '○'),
+                      h('span', { className: 'rnv-set-name' }, p.profileName || p.profile),
+                      h('span', { className: 'rnv-set-hint' },
+                        p.browserLabel + ' · ' + who + ' · ' + size + (p.hasBackup ? T(' · 有备份') : '')),
+                    )
+                  }),
+                ),
+              )
+            : h('div', { className: 'rnv-imp-sum' },
+                err || T('这台机器上没找到浏览器的书签文件。Chromium 系（Chrome / Edge / Brave）的能直读；Firefox 请用「导入浏览器书签…」走 HTML。')),
+
+        profiles.length
+          ? h('div', { className: 'rnv-imp-opts' },
+              h('div', { className: 'rnv-set-h' }, T('挂到哪个分组下')),
+              h('div', { className: 'rnv-set-note' },
+                T('不选就放最外层。书签里的目录会变成左栏分组，层级保留。')),
+              h(GroupTreePicker, {
+                nodes: (props.state && props.state.nodes) || [],
+                items: (props.state && props.state.items) || [],
+                mode: 'single',
+                checked: parent,
+                onPick: function (v) { setParent(v) },
+              }),
+            )
+          : null,
+
+        err && profiles.length ? h('div', { className: 'rnv-hintline' }, err) : null,
+        h(
+          'div',
+          { className: 'rnv-dialog-foot' },
+          h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
+          h('button', {
+            className: 'rnv-btn',
+            'data-primary': '1',
+            disabled: busy || !picked,
+            onClick: go,
+          }, busy ? T('正在读…') : T('读进来看看')),
         ),
       )
     }
@@ -3726,7 +3885,13 @@ window.__ModuleLoader__.load({
         )
       }
 
-      // 浏览器书签：解析 → 预览（和 json 导入同一个向导，冲突同样逐条决定）
+      // 从浏览器直接读书签：弹一个对话框列 profile（不用先去浏览器里导出 HTML）。
+      // 读完照样进导入向导 —— 冲突要逐条决定这件事不因为来源是浏览器就免了。
+      function openBookmarksRead() {
+        setBookmarksRead(true)
+      }
+
+      // 导入书签文件（HTML）：Firefox 只有这条路，老 Chrome 导出的 HTML 也走这里。
       function openBookmarks() {
         pickFile(
           'text/html,.html,.htm',
@@ -3752,6 +3917,51 @@ window.__ModuleLoader__.load({
           },
           function (e) { flash(e.message) },
         )
+      }
+
+      // 从浏览器直接读进来的结果，交给同一个导入向导。
+      // source 只用于在向导顶部说清「这些是从 Chrome 的『用户1』读出来的」——
+      // 不然用户看到一堆条目，分不清是刚读的还是上一轮遗留的。
+      function onBookmarksLoaded(payload) {
+        setBookmarksRead(false)
+        setImportFlow({
+          doc: payload.doc,
+          plan: payload.plan,
+          bookmarkSummary: payload.bookmarkSummary,
+          source: payload.source,
+        })
+      }
+
+      /**
+       * 导出成浏览器书签（HTML）。
+       *
+       * 这是**逃生出口**，不是往返格式，所以要先说清损失再让人点：
+       * 浏览器只认「名字 + 网址 + 层级」，标签、备注、图标、每条选的打开程序、
+       * 使用次数、置顶，以及 text/folder/app/cmd 四种类型全都带不走。
+       * 不说清楚的话，用户会以为导出去再导回来就无损。
+       */
+      function exportHtml() {
+        askConfirm({
+          title: T('导出成浏览器书签（HTML）？'),
+          text:
+            T('导出的文件可以在 Chrome / Edge / Firefox 里「导入书签」用，层级会被保留。\n\n') +
+            T('但只有网址进得去：标签、备注、图标、每条选的打开程序、使用次数、置顶，') +
+            T('以及文件 / 文件夹 / 应用 / 文本 / 命令这几种条目，浏览器装不下，全都会丢。\n\n') +
+            T('所以它是「给浏览器用」的出口，不能当备份 —— 备份请用「导出成 JSON 文件」。'),
+          okText: T('就这么导'),
+          onOk: function () {
+            rawPost('export/html', {})
+              .then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status)
+                return r.text()
+              })
+              .then(function (text) {
+                downloadText('resource-nav-bookmarks-' + Date.now() + '.html', text)
+                flash(T('已导出浏览器书签 HTML'))
+              })
+              .catch(function (e) { flash(T('导出失败：') + e.message) })
+          },
+        })
       }
 
       function applyImportFlow(payload) {
@@ -3862,9 +4072,13 @@ window.__ModuleLoader__.load({
       var expPickSt = useState(false)
       var exportPick = expPickSt[0]
       var setExportPick = expPickSt[1]
-      var impFlowSt = useState(null) // {doc, plan, bookmarkSummary?}
+      var impFlowSt = useState(null) // {doc, plan, bookmarkSummary?, source?}
       var importFlow = impFlowSt[0]
       var setImportFlow = impFlowSt[1]
+      // 「从浏览器直接读书签」对话框。和上面两个一样必须在早退之前。
+      var bkReadSt = useState(false)
+      var bookmarksRead = bkReadSt[0]
+      var setBookmarksRead = bkReadSt[1]
       // 查重复对话框。放在这里（早退之前）是因为它自己也用 hook ——
       // 放到 `if (!s) return` 之后会让数据到达那帧 hook 数量 +1，React #310。
       var dupOpenSt = useState(false)
@@ -5124,8 +5338,10 @@ window.__ModuleLoader__.load({
             h(DataMenu, {
               onExport: exportAll,
               onExportPick: openExportPick,
+              onExportHtml: exportHtml,
               onImport: openImport,
               onBookmarks: openBookmarks,
+              onBookmarksRead: openBookmarksRead,
               onDuplicates: function () { setDupOpen(true) },
               onReplace: replaceAll,
             }),
@@ -5424,8 +5640,16 @@ window.__ModuleLoader__.load({
               state: s,
               plan: importFlow.plan,
               bookmarkSummary: importFlow.bookmarkSummary,
+              source: importFlow.source,
               onCancel: function () { setImportFlow(null) },
               onApply: applyImportFlow,
+            })
+          : null,
+        bookmarksRead
+          ? h(BrowserBookmarksDialog, {
+              state: s,
+              onCancel: function () { setBookmarksRead(false) },
+              onLoaded: onBookmarksLoaded,
             })
           : null,
         dupOpen

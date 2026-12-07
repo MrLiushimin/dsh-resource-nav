@@ -51,6 +51,10 @@ const ORDER = [
   'core/ids.js',
   'core/transfer.js',
   'core/bookmarks.js',
+  // 浏览器书签的两条路：纯函数在这（解析 Chrome 的 Bookmarks JSON、生成 Netscape
+  // HTML），碰 fs 的找 profile 那半在 host/browser-bookmarks.js。它 import
+  // bookmarks.js 的 isImportableUrl，所以必须排在 bookmarks.js 后面。
+  'core/browsers.js',
   // 必须排在 openers / picker / host.js 之前：它们三个都 import 它
   'host/spawn-env.js',
   'host/openers.js',
@@ -58,6 +62,8 @@ const ORDER = [
   'host/store-file.js',
   // 图片落盘/读取。host.js 的 asset 路由要用它，属于纯 IO 模块，没有别的依赖
   'host/assets.js',
+  // 找浏览器 profile、读它的 Bookmarks。依赖 core/browsers.js 与核心 IO。
+  'host/browser-bookmarks.js',
   // 依赖 store-file 的 writeTextAtomic（轮转要整份原子重写），必须排在它后面
   'host/audit-log.js',
   'host/self-guard.js',

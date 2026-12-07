@@ -98,10 +98,18 @@ test('§4.2.4 请求都带 no-store', () => {
   assert.ok(rawBody.length > 0, '找得到 rawFetch() 的函数体')
   assert.match(rawBody, /cache[\s\S]{0,40}?'no-store'/, 'rawFetch() 也带 no-store')
 
-  // 反向：剥掉注释后，只剩下这两处 fetch(API。第三处就是没人管的那条路
+  // 第三处是后来加的 rawPost()：拿原始 response 但不解析 JSON（导出 HTML 用）。
+  // 它跟 rawFetch 一样绕过了 req()，所以必须单独钉住 —— 否则「又多了一条没带
+  // no-store、也没带语言的请求」这种破坏，全量断言反而会回来。
+  const postBody = fnBody(BARE, 'function rawPost(path, body)')
+  assert.ok(postBody.length > 0, '找得到 rawPost() 的函数体')
+  assert.match(postBody, /cache[\s\S]{0,40}?'no-store'/, 'rawPost() 也带 no-store')
+  assert.match(postBody, /withLang\(API/, 'rawPost() 也要带语言')
+
+  // 反向：剥掉注释后，只剩这三处 fetch(API。第四处就是没人管的那条路
   // （既没带 no-store，也没带语言）。
   const bare = (BARE.match(/fetch\((?:withLang\()?API/g) || []).length
-  assert.equal(bare, 2, '剥注释后只剩下 req() 与 rawFetch() 两处裸 fetch')
+  assert.equal(bare, 3, '剥注释后只剩下 req() / rawFetch() / rawPost() 三处裸 fetch')
 
   // 产物里也要有 —— 只有源码改了、没重建，线上还是老行为。
   assert.ok(BUILT.includes('no-store'), 'dist/client.js 里也带着 no-store')

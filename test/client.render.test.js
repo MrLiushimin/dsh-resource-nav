@@ -49,8 +49,12 @@ async function boot(opt) {
 
   // 客户端请求的是 'resource-nav/xxx'，host handler 收到的是去掉前缀后的 'xxx'
   const staleRoutes = (opt && opt.staleRoutes) || null
+  // 直接把某几条路由的响应钉死。用于「真跑 host 会去扫本机浏览器目录」这类
+  // 有副作用 / 慢的接口 —— 用例要验的是面板怎么显示，不是那台机器上装了什么。
+  const canned = (opt && opt.canned) || null
   const fetchStub = makeFetch(async ({ url, method, body }) => {
     const sub = String(url).replace(/^resource-nav\/?/, '')
+    if (canned && Object.prototype.hasOwnProperty.call(canned, sub)) return canned[sub]
     // 模拟「跑在 DSH 里的 host 还是旧版、没有这条路由」：真实的 404 长这样。
     if (staleRoutes && staleRoutes.indexOf(sub) >= 0) {
       return { status: 404, body: { error: '没有这个接口：' + sub, hint: '前缀是 /resource-nav' } }
@@ -1832,7 +1836,7 @@ test('导入浏览器书签：书签里的文件夹变成分组，冲突同样�
     await settle()
     view.rerender()
     await settle()
-    MR.fire(MR.byText(view.tree, '🔖 导入浏览器书签…')[0], 'click')
+    MR.fire(MR.byText(view.tree, '📄 导入书签文件（HTML）…')[0], 'click')
     await settle()
 
     const input = inputs[inputs.length - 1]
@@ -1866,6 +1870,104 @@ test('导入浏览器书签：书签里的文件夹变成分组，冲突同样�
     doc.createElement = realCreate
     view.unmount()
   }
+})
+
+test('从浏览器直接读书签：列得出 profile，选一个就能读进导入向导', async () => {
+  // 有副作用的接口（真跑会去扫本机 chrome/edge 目录、读真人的书签文件）。
+  // 用例要验的是面板怎么显示、点完会不会真的进向导，所以这里把它钉死成两份假 profile。
+  // 「扫目录本身对不对」由 transfer.routes.test.js 拿假 home 验，那边才是它的正主。
+  const fakeProfiles = {
+    sources: [{ id: 'chrome', label: 'Chrome', found: true }],
+    profiles: [
+      {
+        browser: 'chrome', browserLabel: 'Chrome', profile: 'Default', profileName: '用户1',
+        file: 'C:/fake/Chrome/User Data/Default/Bookmarks', exists: true, bytes: 188323, hasBackup: true,
+      },
+      {
+        browser: 'chrome', browserLabel: 'Chrome', profile: 'Profile 2', profileName: '用户3',
+        file: 'C:/fake/Chrome/User Data/Profile 2/Bookmarks', exists: true, bytes: 256035, hasBackup: false,
+      },
+    ],
+  }
+  const fakeLoaded = {
+    parsed: { folders: 42, bookmarks: 404, skipped: 3, total: 407 },
+    source: { browser: 'chrome', browserLabel: 'Chrome', profile: 'Default', profileName: '用户1', from: 'main' },
+    plan: {
+      nodes: [{ docId: 'n1', name: '前端', resolvedId: null, attachTo: 'ROOT', merged: false }],
+      items: [{ docId: 'i1', title: 'MDN', type: 'url', target: 'https://mdn.dev', attachTo: 'n1', tags: [], conflict: null }],
+      counts: { nodes: 1, mergedNodes: 0, items: 1, conflicts: 0 },
+    },
+    doc: { kind: 'resource-nav-export', scope: 'all', nodes: [], items: [] },
+  }
+  const { Panel, fetchStub } = await boot({
+    canned: { 'bookmarks/browsers': { status: 200, body: fakeProfiles }, 'import/browser': { status: 200, body: fakeLoaded } },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  const entry = MR.byText(view.tree, '🔖 从浏览器直接读书签…（不用先导出）')[0]
+  assert.ok(entry, '菜单里要有「从浏览器直接读书签」这一项')
+  MR.fire(entry, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  assert.ok(fetchStub.calls.some((c) => c.url === 'resource-nav/bookmarks/browsers'), '打开对话框就该去问有哪些 profile')
+  const rows = MR.byClass(view.tree, 'rnv-set-row').filter((n) => n.props['data-kind'] === 'profile')
+  assert.equal(rows.length, 2, '两份 profile 都要列出来')
+  assert.match(MR.textOf(view.tree), /用户1/, '要显示浏览器里那个 profile 的名字，不是只有目录名')
+  assert.match(MR.textOf(view.tree), /Chrome/, '要能看出是哪家的')
+  assert.equal(rows[0].props['data-on'], '1', '第一份默认选中（按文件大小降序，最常用的在前）')
+
+  // 换一份再读：证明选中的那个 file 真的被发出去了
+  MR.fire(rows[1], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  const goBtn = MR.byText(view.tree, '读进来看看')[0]
+  assert.ok(goBtn, '要有「读进来看看」按钮')
+  MR.fire(goBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  const sent = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/browser')
+  assert.equal(sent.length, 1, '要真的发起直读请求')
+  assert.match(String(sent[0].body.file || ''), /Profile 2/, '发的是我选的那一份')
+
+  // 读完要进同一个导入向导，并且说清「这些是从哪读出来的」
+  view.rerender()
+  await settle()
+  assert.match(MR.textOf(view.tree), /从书签文件读出 404 条书签、42 个目录|从 Chrom/, '读到的量要说出来')
+  assert.match(MR.textOf(view.tree), /404/, '书签条数要对得上')
+  assert.match(MR.textOf(view.tree), /用户1/, '要交代是从哪个 profile 读的')
+  view.unmount()
+})
+
+test('从浏览器直接读书签：一台机器上找不到任何书签文件时，老实说明并指出 Firefox 走 HTML', async () => {
+  const { Panel } = await boot({
+    canned: { 'bookmarks/browsers': { status: 200, body: { sources: [], profiles: [] } } },
+  })
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '🔖 从浏览器直接读书签…（不用先导出）')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  assert.match(MR.textOf(view.tree), /没找到浏览器的书签文件/, '要说清楚什么都没找到')
+  assert.match(MR.textOf(view.tree), /Firefox/, 'Firefox 不吃这套，得让人知道改走 HTML')
+  view.unmount()
 })
 
 test('标签筛选条：有条目的标签才出现，点一下筛住', async () => {

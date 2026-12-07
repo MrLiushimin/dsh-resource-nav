@@ -1258,11 +1258,13 @@ try {
     check(left === 0, '拖回冒烟的临时分组清干净了')
   }
 
-  console.log('\n[19] 备份：下拉五项齐、导出真的下载了一个能解析的 json')
+  console.log('\n[19] 备份：下拉七项齐、导出真的下载了一个能解析的 json')
   {
     // 这一节验的是「数据在谁手上」：后端早就有 export/import，但界面上一直没入口。
     // 不点「导入」和「替换」—— 它们要选本地文件，而且会改数据；
-    // 这里只验五项都在、导出能落地。
+    // 也不点「从浏览器直接读书签」和「导出成浏览器书签」—— 前一个会真去扫本机
+    // Chrome/Edge 的目录（每台机器结果不同），后一个会弹确认框 + 下载 HTML。
+    // 这里只验它们都在、导出能落地。
     const openedOk = await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
       if (!btn) return false
@@ -1277,8 +1279,10 @@ try {
     )
     check(items.some((t) => t.includes('导出成 JSON')), '下拉里有「导出成 JSON 文件（全量备份）」', JSON.stringify(items))
     check(items.some((t) => t.includes('挑着导出')), '下拉里有「🎯 挑着导出…（只导一部分）」')
+    check(items.some((t) => t.includes('导出成浏览器书签')), '下拉里有「🌐 导出成浏览器书签（HTML）」')
     check(items.some((t) => t.includes('导入…')), '下拉里有「⬆ 导入…（逐条决定冲突）」')
-    check(items.some((t) => t.includes('浏览器书签')), '下拉里有「🔖 导入浏览器书签…」')
+    check(items.some((t) => t.includes('从浏览器直接读书签')), '下拉里有「🔖 从浏览器直接读书签…」')
+    check(items.some((t) => t.includes('导入书签文件')), '下拉里有「📄 导入书签文件（HTML）…」')
     check(items.some((t) => t.includes('替换全部')), '下拉里有「⇄ 用备份替换全部」')
 
     // 真的点下去，接住浏览器下载

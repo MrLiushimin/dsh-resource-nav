@@ -715,10 +715,43 @@ node scripts/alive-check.mjs
   连同前三条说明一起显示，而不是默默改完让你以为一切正常。
 - **新条目的 order 从目标层末尾接排**，不从头插 —— 导进来的东西排在后面，你原有的顺序不乱。
 
+### 浏览器书签：能直读就别让人先导出
+
+两种进法，菜单里是两条：
+
+| 入口 | 干什么 | 什么时候用 |
+|---|---|---|
+| `🔖 从浏览器直接读书签…` | 列出这台机器上的浏览器 profile，选一个直接读它的 `Bookmarks` | 日常增量同步（Chrome / Edge / Brave） |
+| `📄 导入书签文件（HTML）…` | 选一个 `bookmarks.html` | Firefox（它只有 `places.sqlite`）、别的机器导出的 HTML |
+
+**为什么直读值得单独做一条路**：走「浏览器里导出 → 切回面板 → 选文件」，一个日常动作被拆成三次跨窗口。
+实测本机 Chrome 的 `Default` 就有 404 条网址、`Profile 2` 有 573 条 —— 这个体量下没人会每次同步都去导一遍 HTML。
+
+直读这条路上有三条硬约束，都是刻意写死的：
+
+- **只读，永不写回。** `Bookmarks` 文件里有一个 `checksum` 字段，浏览器运行时会整份重写它。
+  替它维护内部格式，算错一次就是书签全没 —— 这个风险不值得冒。**要导回浏览器就导出 HTML**
+  （浏览器自己的「导入书签」会正确处理它）。
+- **只认已知位置，不搜盘。** 扫 `%LOCALAPPDATA%` 找所有叫 `Bookmarks` 的文件，搜出来的
+  可能是旧备份、或者是别的软件的冒牌货；导进去全是重复，还会把面板卡住。
+- **读失败要说人话。** 浏览器开着的时候文件可能被锁（`EBUSY`），这时给的是
+  「浏览器正锁着这个文件，先把浏览器完全关掉再试一次」，不是抛一个 `EPERM` 让人自己猜。
+  主文件读不出来会退到同目录的 `.bak`（浏览器自己留的上一版），并在界面上说明用的是备份。
+
+解析 JSON 的 `date_added` **必须原样保留成字符串**：它的量级是 `13237981664469037`，
+超过 `Number.MAX_SAFE_INTEGER`（9.0e15），`Number(...)` 会静默丢精度。
+
+菜单里还有第三项 `🌐 导出成浏览器书签（HTML）`。它是**逃生出口，不是往返格式**，
+点之前会先把损失摊开说：浏览器只认「名字 + 网址 + 层级」，标签、备注、图标、
+每条选的打开程序、使用次数、置顶，以及文件 / 文件夹 / 应用 / 文本 / 命令这几种条目，
+**全都带不走**。所以它只为「给浏览器用」存在，备份仍然只有 JSON 那一条路。
+（导出的 HTML 里文件夹和条目按各自的 `order` **混排**输出 —— 分开输出的话，
+导出去再导回来会发现组内顺序跟原来不一样。）
+
 ### 浏览器书签导入：目录直接变成左栏分组
 
 拿 Chrome 的「书签 → 导出书签」或 Edge 的「收藏夹 → 导出」得到一个 `bookmarks.html`，
-选它就行。解析是手写的标签扫描（`<H3>` 开文件夹、`<DL>` 进下一层、`<A>` 是书签），
+选它也行（上面那条直读路走不通时用这个）。解析是手写的标签扫描（`<H3>` 开文件夹、`<DL>` 进下一层、`<A>` 是书签），
 **不用 DOM**：这条逻辑要能在 node 里跑测试，而 host 侧的单文件产物里根本没有 `document`。
 
 - **只收能打开的协议**：`http` / `https` / `file` / `ftp`。`javascript:`、`chrome://`、
@@ -726,6 +759,8 @@ node scripts/alive-check.mjs
 - **书签里的文件夹就是左栏分组**，层级原样保留（这是用户明确要求的那条）。
 - **空文件夹也建**。空分组也是一种组织方式，你以为它会消失、结果没消失，比多一个空目录更奇怪。
 - 导入同样走那套「预览 + 逐条决策」：书签里某条网址库里已经有了，一样会让你选跳过/覆盖/改名。
+- 两条进路最后汇到同一个文档结构（`bookmarksJsonToTree` 产出与 `parseBookmarksHtml` 同构的
+  `{folders, bookmarks, roots, skipped, total}`），所以「书签目录变分组」这套逻辑只写了一遍。
 
 顺带记一个被真机抓出来的时序 bug：拖拽时**落点必须在 `drop` 事件里现算**，
 不能读 `dragover` 阶段写进 state 的那个 `zone`。`dragover` 里 `setState` 要等一次重渲才生效，
@@ -789,6 +824,9 @@ node scripts/smoke-import.mjs
 | POST | `import/preview` | **只算不写**：返回冲突清单和分组计划，供界面逐条决策 |
 | POST | `import/apply` | 按 `decisions` 落库（`skip` / `overwrite` / `rename`，默认 skip） |
 | POST | `import/bookmarks` | 解析 `bookmarks.html`，返回解析结果 + 计划（`withDoc` 时带上同构文档） |
+| GET | `bookmarks/browsers` | 扫这台机器上的浏览器 profile（Chrome / Edge / Brave / Vivaldi / Chromium），按大小降序 |
+| POST | `import/browser` | **直读**某个 profile 的 `Bookmarks`：`{file, parentId?, prefix?, withDoc?}`，`file` 必须是上面扫出来的那几个之一 |
+| POST | `export/html` | 导出成浏览器认的 HTML（`{nodeIds?}`，只带名字 + 网址 + 层级，前面会先确认损失） |
 | POST | `import` | 老接口，保留兼容（`mode:'replace'` 覆盖，默认按 id 合并） |
 | POST | `open` | 打开一条（`{id, openerIndex?, dryRun?}`，目标只从库里取） |
 | POST | `filter` | 按关键词 / 标签 / 分组 / 类型筛（GET 会 404，只收 POST） |
@@ -821,7 +859,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 477 个用例
+node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 502 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -957,7 +995,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 477）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 502）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：
@@ -1143,10 +1181,12 @@ resource-nav/
 │   │   ├── openplan.js     # 纯函数：算出「要执行什么程序 + 什么参数」，不做 IO
 │   │   ├── transfer.js     # 挑着导出 / 导入预览 / 逐条决策落库（全靠纯函数，可单测）
 │   │   ├── bookmarks.js    # 解析 bookmarks.html，文件夹转分组（手写扫描，不依赖 DOM）
+│   │   ├── browsers.js     # 读浏览器自己的 Bookmarks JSON；导出成浏览器认的 HTML
 │   │   └── store.js        # schema 版本、脏数据修复、条目/分组的构造与校验
 │   └── host/
 │       ├── openers.js      # 注册表 / /Applications 里扒候选程序（解析部分是纯函数）
 │       ├── assets.js       # 图片存取：data URL 落盘、按 hash 命名、只收光栅图
+│       ├── browser-bookmarks.js  # 扫浏览器 profile 目录、读 Bookmarks（只读，永不写回）
 │       ├── picker.js       # 系统文件对话框：PowerShell / osascript 两套脚本 + 结果解析
 │       ├── store-file.js   # 单文件 JSON，原子写，按 mtime 缓存
 │       └── self-guard.js   # 拦住本插件逃出来的异步异常，别让它拖垮 DSH（见下）

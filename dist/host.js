@@ -835,6 +835,34 @@ const DICT_EN = {
   '」这个分组里': '"',
   '本层': 'direct',
   '这个功能要新版后端 —— 你自己完全退出 DSH（关窗口不算，旧进程还占着端口）再打开就好了': 'This needs a newer backend - fully quit DSH (closing the window does not count; the old process still holds the port), then open it again',
+
+  // —— 浏览器书签直读 / HTML 导出 ——
+  '🌐 导出成浏览器书签（HTML）': '🌐 Export as browser bookmarks (HTML)',
+  '🔖 从浏览器直接读书签…（不用先导出）': '🔖 Read bookmarks straight from the browser… (no export needed)',
+  '📄 导入书签文件（HTML）…': '📄 Import a bookmarks file (HTML)…',
+  '从 ': 'From ',
+  ' 的「': ' — “',
+  '（主文件读不了，用的是它旁边的备份）': ' (main file unreadable, used the backup beside it)',
+  '这份书签里有 ': 'This bookmark file has ',
+  ' 条，但都不是能打开的网址': ' entries, but none is an openable URL',
+  '这个书签文件是空的': 'This bookmark file is empty',
+  '从浏览器直接读书签': 'Read bookmarks from the browser',
+  '正在找这台机器上的浏览器…': 'Looking for browsers on this machine…',
+  '挑一个浏览器用户': 'Pick a browser profile',
+  '直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。': 'Reads its own bookmark file directly — no export step needed. The file is read-only for us.',
+  ' · 有备份': ' · backup available',
+  '这台机器上没找到浏览器的书签文件。Chromium 系（Chrome / Edge / Brave）的能直读；Firefox 请用「导入浏览器书签…」走 HTML。': 'No browser bookmark file found on this machine. Chromium-based ones (Chrome / Edge / Brave) can be read directly; for Firefox, use “Import a bookmarks file (HTML)”.',
+  '挂到哪个分组下': 'Attach under which group',
+  '不选就放最外层。书签里的目录会变成左栏分组，层级保留。': 'Leave it unselected to put them at the top level. Folders in the bookmarks become groups in the sidebar, with their nesting kept.',
+  '正在读…': 'Reading…',
+  '读进来看看': 'Read it and show me',
+  '导出成浏览器书签（HTML）？': 'Export as browser bookmarks (HTML)?',
+  '导出的文件可以在 Chrome / Edge / Firefox 里「导入书签」用，层级会被保留。\n\n': 'The exported file can be brought back through “Import bookmarks” in Chrome / Edge / Firefox, and the nesting is kept.\n\n',
+  '但只有网址进得去：标签、备注、图标、每条选的打开程序、使用次数、置顶，': 'But only URLs make it in: tags, notes, icons, the opener you chose per entry, open counts and pins',
+  '以及文件 / 文件夹 / 应用 / 文本 / 命令这几种条目，浏览器装不下，全都会丢。\n\n': ' and the file / folder / app / text / command entry types have no place in the format — they are all lost.\n\n',
+  '所以它是「给浏览器用」的出口，不能当备份 —— 备份请用「导出成 JSON 文件」。': 'So this is an exit ramp for browsers, not a backup — for backups use “Export as a JSON file”.',
+  '就这么导': 'Export it',
+  '已导出浏览器书签 HTML': 'Exported browser bookmarks HTML',
 }
 
 // ─── src/core/i18n.js ────────────────────────────────────────────
@@ -2648,6 +2676,365 @@ function bookmarksToDoc(parsed, opt = {}) {
   }
 }
 
+// ─── src/core/browsers.js ────────────────────────────────────────
+/**
+ * 浏览器书签的两条路：
+ *
+ *   A. 直读浏览器自己的 `Bookmarks` 文件（Chrome / Edge / Brave 都是明文 JSON）
+ *   B. 导出成 Netscape Bookmark HTML，交给浏览器自己的「导入书签」去读
+ *
+ * 为什么直读值得单独做一块：走 HTML 那条路，用户得先「回浏览器里找到导出菜单 →
+ * 选个位置存文件 → 再切回面板 → 再选一次文件」，一个日常动作被拆成三次跨窗口。
+ * 直读把它压成「点一下、选哪个 profile」。实测本机 Chrome Default 就有 404 条网址，
+ * 这种体量下「每次同步都去导一遍 HTML」是不会有人做的。
+ *
+ * 一条硬规矩：**只读，绝不写回 `Bookmarks`**。
+ * 那文件里带 `checksum` 字段，浏览器运行时还会整份重写它。替它维护内部格式，
+ * 等于往别人的数据库里写私有字段，一次算错就是书签全没。所以「导回浏览器」
+ * 永远走 HTML —— 让浏览器自己的导入功能去写它自己的文件。
+ *
+ * 另一条：**不猜路径**。只在 Windows / macOS / Linux 各自的已知 User Data 位置找，
+ * 找不到就老实说「这台机器上没找到」，而不是全盘搜 —— 搜出来的 profile 目录
+ * 可能是旧备份、可能是别的软件冒充的，导入进去全是重复。
+ */
+
+/**
+ * 各家浏览器的 User Data 根目录（相对用户主目录）。
+ *
+ * 同一家可能装了好几份（Chrome 稳定版 / Beta / Canary 是三个完全独立的 profile 集合），
+ * 所以每个浏览器给的是一组目录，逐个找。
+ *
+ * 只列 Chromium 系的：它们的书签是同一套明文 JSON，一份解析器全吃。
+ * Firefox 用的是 `places.sqlite`（要读 SQLite），不吃这套 —— 它仍然走 HTML 导入。
+ */
+const BROWSER_SOURCES = [
+  {
+    id: 'chrome',
+    label: 'Google Chrome',
+    dirs: {
+      win32: [
+        'AppData/Local/Google/Chrome/User Data',
+        'AppData/Local/Google/Chrome Beta/User Data',
+        'AppData/Local/Google/Chrome SxS/User Data',
+      ],
+      darwin: ['Library/Application Support/Google/Chrome'],
+      linux: ['.config/google-chrome', '.config/google-chrome-beta'],
+    },
+  },
+  {
+    id: 'edge',
+    label: 'Microsoft Edge',
+    dirs: {
+      win32: ['AppData/Local/Microsoft/Edge/User Data'],
+      darwin: ['Library/Application Support/Microsoft Edge'],
+      linux: ['.config/microsoft-edge'],
+    },
+  },
+  {
+    id: 'brave',
+    label: 'Brave',
+    dirs: {
+      win32: ['AppData/Local/BraveSoftware/Brave-Browser/User Data'],
+      darwin: ['Library/Application Support/BraveSoftware/Brave-Browser'],
+      linux: ['.config/BraveSoftware/Brave-Browser'],
+    },
+  },
+  {
+    id: 'vivaldi',
+    label: 'Vivaldi',
+    dirs: {
+      win32: ['AppData/Local/Vivaldi/User Data'],
+      darwin: ['Library/Application Support/Vivaldi'],
+      linux: ['.config/vivaldi'],
+    },
+  },
+  {
+    id: 'chromium',
+    label: 'Chromium',
+    dirs: {
+      win32: ['AppData/Local/Chromium/User Data'],
+      darwin: ['Library/Application Support/Chromium'],
+      linux: ['.config/chromium'],
+    },
+  },
+]
+
+/** 这台机器上「理论上该在哪里找」——把相对目录按平台拼成绝对路径 */
+function sourceDirs(source, platform, home) {
+  const p = String(platform || '')
+  const key = p === 'win32' || p === 'darwin' || p === 'linux' ? p : 'linux'
+  const list = (source && source.dirs && source.dirs[key]) || []
+  return list.map((rel) => joinPath(home, rel))
+}
+
+function joinPath(a, b) {
+  const left = String(a == null ? '' : a).replace(/[\\/]+$/, '')
+  const right = String(b == null ? '' : b)
+  if (!left) return right
+  return left + (left.indexOf('\\') >= 0 ? '\\' : '/') + right
+}
+
+/** 去掉 BOM 再 JSON.parse —— Chrome 的 Bookmarks 偶尔带 BOM，直接 parse 会炸 */
+function parseBookmarksJsonText(text) {
+  const raw = String(text == null ? '' : text).replace(/^\uFEFF/, '')
+  if (!raw.trim()) return { ok: false, error: 'empty' }
+  try {
+    const j = JSON.parse(raw)
+    if (!j || typeof j !== 'object' || !j.roots || typeof j.roots !== 'object') {
+      return { ok: false, error: 'shape' }
+    }
+    return { ok: true, json: j }
+  } catch (e) {
+    return { ok: false, error: 'json' }
+  }
+}
+
+/**
+ * 把 Chrome 系的书签 JSON 转成和 `parseBookmarksHtml` 一模一样的形状。
+ *
+ * 之所以要同构：`bookmarksToDoc` 已经在用了，两条入口（HTML / 直读）
+ * 共用同一套「转成导入文档 → 预览 → 逐条决定冲突」的路，功能不用写两遍。
+ *
+ * @returns {{ folders: Array<{path: string[], name: string, parentPath: string[]}>,
+ *             bookmarks: Array<{title: string, url: string, folderPath: string[], addDate?: string}>,
+ *             roots: Array<{key: string, name: string, urls: number, folders: number}>,
+ *             skipped: number, total: number }}
+ */
+function bookmarksJsonToTree(json) {
+  const folders = []
+  const bookmarks = []
+  const roots = []
+  let skipped = 0
+  let total = 0
+
+  const src = json && typeof json === 'object' ? json : {}
+  const rootMap = src.roots && typeof src.roots === 'object' ? src.roots : {}
+
+  // 先数一遍 root 的规模：一个是给界面显示「书签栏 404 条 / 其他书签 空」，
+  // 另一个是决定空 root 要不要建分组 —— 用户看到左栏凭空多出一个空「移动设备书签」
+  // 会以为是插件乱建东西。
+  const measure = (node) => {
+    let urls = 0
+    let dirs = 0
+    const walk = (n, depth) => {
+      if (!n || typeof n !== 'object' || depth > 200) return
+      if (n.type === 'url') {
+        urls += 1
+        return
+      }
+      if (depth > 0) dirs += 1
+      for (const c of Array.isArray(n.children) ? n.children : []) walk(c, depth + 1)
+    }
+    walk(node, 0)
+    return { urls, dirs }
+  }
+
+  for (const key of Object.keys(rootMap)) {
+    const node = rootMap[key]
+    if (!node || typeof node !== 'object') continue
+    const size = measure(node)
+    const name = String(node.name == null ? '' : node.name).trim() || key
+    roots.push({ key, name, urls: size.urls, folders: size.dirs })
+    // 空 root 不建（见上），但留在 roots 里让界面能说「这里本来就是空的」
+    if (size.urls === 0 && size.dirs === 0) continue
+
+    const walk = (n, path, depth) => {
+      if (!n || typeof n !== 'object' || depth > 200) return
+      const rawName = String(n.name == null ? '' : n.name)
+      if (n.type === 'url') {
+        total += 1
+        const url = String(n.url == null ? '' : n.url).trim()
+        if (!isImportableUrl(url)) {
+          skipped += 1
+          return
+        }
+        bookmarks.push({
+          title: rawName.trim() || url,
+          url,
+          folderPath: path.slice(),
+          // date_added 在 Chrome 里是「自 1601 年起的微秒数」，字符串形式有 1.3e16，
+          // 超过 Number 的安全整数范围（9.0e15），转成数字会静默丢精度。
+          // 本插件不消费这个值，原样保留字符串，将来要用也不用重新解析。
+          addDate: n.date_added ? String(n.date_added) : null,
+        })
+        return
+      }
+      const segs = rawName.trim() ? path.concat(rawName.trim()) : path
+      if (rawName.trim()) {
+        folders.push({ name: rawName.trim(), path: segs.slice(), parentPath: path.slice() })
+      }
+      for (const c of Array.isArray(n.children) ? n.children : []) walk(c, segs, depth + 1)
+    }
+
+    walk(node, [], 0)
+  }
+
+  return { folders, bookmarks, roots, skipped, total }
+}
+
+/* ---------------------------------------------------------------- 导出 HTML */
+
+const ESC = [
+  [/&/g, '&amp;'],
+  [/</g, '&lt;'],
+  [/>/g, '&gt;'],
+  [/"/g, '&quot;'],
+]
+
+/** HTML 转义。`&` 必须第一个换，否则会把后面换出来的 `&amp;` 再换一次 */
+function escHtml(text) {
+  let out = String(text == null ? '' : text)
+  for (const [re, to] of ESC) out = out.replace(re, to)
+  return out
+}
+
+const byOrderThen = (a, b) => {
+  const ao = Number.isFinite(a.order) ? a.order : 0
+  const bo = Number.isFinite(b.order) ? b.order : 0
+  if (ao !== bo) return ao - bo
+  const ac = String(a.createdAt || '')
+  const bc = String(b.createdAt || '')
+  if (ac !== bc) return ac < bc ? -1 : 1
+  return String(a.id || '') < String(b.id || '') ? -1 : 1
+}
+
+/**
+ * 导出成 Netscape Bookmark HTML —— 这是浏览器「导入书签」吃的格式，
+ * 二十多年没变过，Chrome / Edge / Brave / Firefox 全都认。
+ *
+ * 是有损的，而且损失要说清：
+ *   · 只有 url 条目进得去。file / folder / app / text / cmd 这些类型浏览器装不下。
+ *   · 标签、备注、图标、打开程序、使用次数、置顶 —— 全都不进。
+ *   · 层级保留。所以「导出去给浏览器用」丢的主要是「你亲手整理的那些附加信息」，
+ *     这正是这个插件最值钱的部分，也正因如此它只能当「逃生出口」，不能当备份。
+ *
+ * @param {{nodes: any[], items: any[]}} state
+ * @param {{nodeIds?: string[]|null, rootName?: string}} [opt]
+ * @returns {{ html: string, counts: { folders: number, bookmarks: number, skipped: number } }}
+ */
+function buildBookmarksHtml(state, opt = {}) {
+  const nodes = Array.isArray(state && state.nodes) ? state.nodes : []
+  const items = Array.isArray(state && state.items) ? state.items : []
+  const rootName = String((opt && opt.rootName) || '书签').trim() || '书签'
+
+  // 勾了分组就只出那一块，和 buildExportDoc 一个口径：**自动带上整棵子树**。
+  // 勾父分组的意思是「这底下全要」；只导它自己那一层，用户会以为子分组丢了。
+  const picked = Array.isArray(opt && opt.nodeIds) ? opt.nodeIds.map(String) : null
+  let allow = null // null = 不筛选
+  if (picked) {
+    allow = new Set(picked)
+    const kids = new Map()
+    for (const n of nodes) {
+      const p = n.parentId == null ? 'ROOT' : String(n.parentId)
+      if (!kids.has(p)) kids.set(p, [])
+      kids.get(p).push(String(n.id))
+    }
+    const stack = picked.slice()
+    let guard = 0
+    while (stack.length && guard < 20000) {
+      guard += 1
+      const id = stack.pop()
+      for (const c of kids.get(id) || []) {
+        if (allow.has(c)) continue
+        allow.add(c)
+        stack.push(c)
+      }
+    }
+  }
+
+  // 只导「看得见的 url」：target 为空的条目浏览器会当成坏链接跳过，
+  // 与其让它到那边才消失，不如在这里就计数说明。
+  let skipped = 0
+  const urlItems = []
+  for (const it of items) {
+    if (!it || it.type !== 'url') {
+      skipped += 1
+      continue
+    }
+    if (!isImportableUrl(String(it.target || ''))) {
+      skipped += 1
+      continue
+    }
+    // 勾了分组时，不属于那块（含子树）的条目一条都不进
+    if (allow && !(it.nodeId != null && allow.has(String(it.nodeId)))) continue
+    urlItems.push(it)
+  }
+
+  const kidsOf = new Map() // parentKey → node[]
+  const itemsOf = new Map() // parentKey → item[]
+  for (const n of nodes) {
+    if (allow && !allow.has(String(n.id))) continue
+    // 父分组没被勾中时自己升到最外层（和导出 JSON 的 parentId 归 ROOT 同一个理由：
+    // 留在树中间会挂着一条永远走不到的路）
+    const raw = n.parentId == null ? 'ROOT' : String(n.parentId)
+    const p = allow && !allow.has(raw) ? 'ROOT' : raw
+    if (!kidsOf.has(p)) kidsOf.set(p, [])
+    kidsOf.get(p).push(n)
+  }
+  for (const it of urlItems) {
+    const p = it.nodeId == null ? 'ROOT' : String(it.nodeId)
+    if (!itemsOf.has(p)) itemsOf.set(p, [])
+    itemsOf.get(p).push(it)
+  }
+  for (const list of kidsOf.values()) list.sort(byOrderThen)
+  for (const list of itemsOf.values()) list.sort(byOrderThen)
+
+  const lines = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<!-- 由 dsh-resource-nav 导出。这个格式浏览器认，但不是备份：标签/备注/打开程序都不在里面 -->',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>' + escHtml(rootName) + '</TITLE>',
+    '<H1>' + escHtml(rootName) + '</H1>',
+    '<DL><p>',
+  ]
+
+  let folderCount = 0
+  const seen = new Set()
+  const emit = (parentKey, indent, depth) => {
+    if (depth > 200) return
+    // 文件夹和条目在浏览器里是混排的，各自有 order。这里也按 order 混着输出，
+    // 否则导出去再导回来会发现组内顺序跟原来不一样。
+    const mixed = []
+    for (const n of kidsOf.get(parentKey) || []) mixed.push({ kind: 'n', at: n })
+    for (const it of itemsOf.get(parentKey) || []) {
+      // 目录不在这一层（勾选范围过滤掉了父分组）时，条目挂上来这里也不该漏
+      mixed.push({ kind: 'i', at: it })
+    }
+    mixed.sort((a, b) => byOrderThen(a.at, b.at))
+
+    for (const m of mixed) {
+      if (m.kind === 'n') {
+        const n = m.at
+        if (seen.has(String(n.id))) continue
+        seen.add(String(n.id))
+        folderCount += 1
+        lines.push(indent + '<DT><H3>' + escHtml(n.name) + '</H3>')
+        lines.push(indent + '<DL><p>')
+        emit(String(n.id), indent + '    ', depth + 1)
+        lines.push(indent + '</DL><p>')
+      } else {
+        const it = m.at
+        lines.push(
+          indent +
+            '<DT><A HREF="' +
+            escHtml(it.target) +
+            '">' +
+            escHtml(String(it.title || '').trim() || String(it.target)) +
+            '</A>',
+        )
+      }
+    }
+  }
+
+  emit('ROOT', '    ', 0)
+  lines.push('</DL><p>', '')
+
+  return {
+    html: lines.join('\n'),
+    counts: { folders: folderCount, bookmarks: urlItems.length, skipped },
+  }
+}
+
 // ─── src/host/spawn-env.js ───────────────────────────────────────
 /**
  * 子进程只该看见它需要的东西（STANDARD §3.6.4）。
@@ -3879,6 +4266,179 @@ function assetStats(dataDir) {
     try { bytes += fs.statSync(path.join(dir, name)).size } catch { /* 忽略 */ }
   }
   return { count: names.length, bytes }
+}
+
+// ─── src/host/browser-bookmarks.js ───────────────────────────────
+/**
+ * 浏览器书签的磁盘那一半：找 profile、读书签、以及「这个文件是不是浏览器的书签文件」。
+ *
+ * 和 `core/browsers.js` 的分工：那边是纯函数（解析 JSON、生成 HTML，能在 node 里
+ * 直接测），这边所有碰 `fs` 的事都收在这里，方便单独看「它到底会碰哪些路径」。
+ *
+ * 三条硬约束，写在最前面免得后面忘：
+ *
+ *   1. **只读**。`Bookmarks` 里有 `checksum`，浏览器运行时还会整份重写；
+ *      替它维护内部格式，一次算错就是用户书签全没。导回浏览器只走 HTML。
+ *   2. **只认已知位置**。不递归搜盘 —— 搜出来的 profile 目录可能是旧备份、
+ *      可能是别的软件冒充的，导进去全是重复，而且搜盘本身会卡住面板。
+ *   3. **读失败要能说人话**。浏览器正在跑时文件可能是共享读（能读），也可能
+ *      真的被锁住（EBUSY/EPERM）。这时候要告诉用户「先关掉浏览器再试」，
+ *      而不是甩一个 `EBUSY`。
+ */
+
+const BOOKMARKS_FILE = 'Bookmarks'
+const MAX_BYTES = 64 * 1024 * 1024 // 573 条网址的文件才 256 KB；64 MB 已经远超正常，防呆
+
+const exists = (p) => {
+  try {
+    return fs.existsSync(p)
+  } catch {
+    return false
+  }
+}
+
+const statOf = (p) => {
+  try {
+    return fs.statSync(p)
+  } catch {
+    return null
+  }
+}
+
+const readDir = (p) => {
+  try {
+    return fs.readdirSync(p)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 从 `Local State` 里取 profile 的显示名。
+ *
+ * 为什么要这个：`Profile 1` / `Profile 2` 这种编号，用户根本不知道哪个是自己常用的
+ * 那个。`Local State` 的 `profile.info_cache[<dir>].name` 就是浏览器界面上显示的名字
+ * （本机实测是「用户1 / 用户2 / 用户3」）。取不到就回落到目录名，不能因此报错。
+ */
+function readProfileNames(userDataDir) {
+  const file = path.join(userDataDir, 'Local State')
+  const out = {}
+  if (!exists(file)) return out
+  const st = statOf(file)
+  if (!st || st.size > MAX_BYTES) return out
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    const cache = j && j.profile && j.profile.info_cache
+    if (!cache || typeof cache !== 'object') return out
+    for (const key of Object.keys(cache)) {
+      const name = cache[key] && typeof cache[key].name === 'string' ? cache[key].name.trim() : ''
+      if (name) out[key] = name
+    }
+  } catch {
+    /* Local State 坏了不该影响找 profile —— 名字只是锦上添花 */
+  }
+  return out
+}
+
+/**
+ * 扫一遍这台机器上所有能找到的 Chromium 系 profile。
+ *
+ * @param {{ platform: string, home: string, sources?: any[] }} opt
+ */
+function scanBrowserProfiles(opt) {
+  const platform = String(opt.platform || process.platform)
+  // home 能显式传进来：测试里挂一个假的 DSH_HOME 更安全，
+  // 也更方便验「我们造的那几个 profile 到底找没找到」。
+  const home = String(opt.home || os.homedir() || '')
+  const sources = Array.isArray(opt.sources) && opt.sources.length ? opt.sources : BROWSER_SOURCES
+
+  const sourceRows = []
+  const profiles = []
+
+  for (const src of sources) {
+    const dirs = sourceDirs(src, platform, home)
+    let found = false
+    for (const dir of dirs) {
+      if (!exists(dir)) continue
+      found = true
+      const names = readProfileNames(dir)
+      for (const sub of readDir(dir)) {
+        const file = path.join(dir, sub, BOOKMARKS_FILE)
+        if (!exists(file)) continue
+        const st = statOf(file)
+        if (!st) continue
+        profiles.push({
+          browser: src.id,
+          browserLabel: src.label,
+          // 目录名是稳定的（浏览器自己认这个），显示名只用于给人看
+          profile: sub,
+          profileName: names[sub] || '',
+          file,
+          exists: true,
+          bytes: st.size,
+          mtimeMs: st.mtimeMs,
+          // 同目录的 `.bak` 是浏览器自己留的上一版。主文件读不出来时的唯一退路。
+          hasBackup: exists(file + '.bak'),
+        })
+      }
+    }
+    sourceRows.push({ id: src.id, label: src.label, dirs, found })
+  }
+
+  // 条目多的排前面 —— 用户点这个入口，几乎总是想导最常用的那个 profile
+  profiles.sort((a, b) => b.bytes - a.bytes || (a.profile < b.profile ? -1 : 1))
+  return { sources: sourceRows, profiles }
+}
+
+/**
+ * 读一个 profile 的书签。返回解析结果 + 是否退到了 `.bak`。
+ *
+ * 主文件读不出来 / 解析不了时才试 `.bak`：那是浏览器自己留的上一版，
+ * 可能是几分钟前的状态，但总比什么都没有强 —— 而且会明确告诉用户用的是哪份。
+ */
+function readProfileBookmarks(file) {
+  const target = String(file || '')
+  if (!target) return { ok: false, error: '没有指定要读哪个文件' }
+
+  const attempts = [
+    { p: target, from: 'main' },
+    { p: target + '.bak', from: 'backup' },
+  ]
+  let lastError = null
+  let locked = false
+
+  for (const a of attempts) {
+    const st = statOf(a.p)
+    if (!st) continue
+    if (st.size > MAX_BYTES) {
+      lastError = '这个书签文件大得不像话（' + Math.round(st.size / 1024 / 1024) + ' MB），没敢读'
+      continue
+    }
+    let text = ''
+    try {
+      text = fs.readFileSync(a.p, 'utf8')
+    } catch (e) {
+      const code = e && e.code ? String(e.code) : ''
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+        locked = true
+        lastError = '浏览器正锁着这个文件，先把浏览器完全关掉再试一次'
+      } else {
+        lastError = '读不了这个文件：' + (e && e.message ? e.message : code)
+      }
+      continue
+    }
+    const parsed = parseBookmarksJsonText(text)
+    if (!parsed.ok) {
+      // 主文件不像是书签 JSON（可能正在被写到一半）→ 交给下一轮的 .bak
+      lastError = parsed.error === 'empty' ? '这个书签文件是空的' : '这个文件不像是浏览器的书签文件'
+      continue
+    }
+    const tree = bookmarksJsonToTree(parsed.json)
+    return { ok: true, from: a.from, tree, bytes: st.size }
+  }
+
+  if (locked && !lastError) lastError = '浏览器正锁着这个文件，先把浏览器完全关掉再试一次'
+  return { ok: false, error: lastError || '这个位置没有书签文件（可能浏览器还没建过书签）' }
 }
 
 // ─── src/host/audit-log.js ───────────────────────────────────────
@@ -5270,6 +5830,71 @@ const __default__ = {
           const { state: safe, repaired } = normalizeState(out.state)
           store.save(safe)
           return send(200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+        }
+
+        if (method === 'GET' && route === 'bookmarks/browsers') {
+          // 列出这台机器上能找到的浏览器 profile，让用户直接挑「Chrome 用户3」这种，
+          // 不必先去浏览器里导出 HTML 再回来选文件。
+          //
+          // 只读、只认已知位置（见 host/browser-bookmarks.js 头注释）：不递归搜盘 ——
+          // 搜出来的目录可能是旧备份或别的软件冒充的，导进去全是重复，而且搜盘会卡住面板。
+          //
+          // ?home= 是给测试用的：挂一个假 DSH_HOME 之后不该去扫真实的 C:\Users\xx。
+          const homeOverride = url.searchParams.get('home')
+          const home = homeOverride ? String(homeOverride) : os.homedir()
+          const out = scanBrowserProfiles({ platform: process.platform, home })
+          return send(200, out)
+        }
+
+        if (method === 'POST' && route === 'import/browser') {
+          // 直读某个 profile 的 Bookmarks。和 import/bookmarks 走同一条后路：
+          // 解析 → 同构 tree → bookmarksToDoc → planImport（只算不写）。
+          //
+          // file 只允许在扫描结果里点出来 —— 这里再挡一次任意路径：前端传上来的
+          // file 必须落在某个已知 profile 目录下，否则等于给了一个任意文件读取口。
+          const body = await readBody(req)
+          const homeOverride = url.searchParams.get('home') || body.home
+          const home = homeOverride ? String(homeOverride) : os.homedir()
+          const scan = scanBrowserProfiles({ platform: process.platform, home })
+          const want = String(body.file || '')
+          const hit = scan.profiles.find((p) => p.file === want)
+          if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「浏览器的书签」重新挑一次' })
+
+          const read = readProfileBookmarks(hit.file)
+          if (!read.ok) return send(400, { error: read.error })
+
+          const parsed = read.tree
+          const doc = bookmarksToDoc(parsed, {
+            prefix: body.prefix,
+            keepRootFolders: body.keepRootFolders !== false,
+          })
+          const cur = store.load()
+          const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
+          return send(200, {
+            parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
+            source: { browser: hit.browser, browserLabel: hit.browserLabel, profile: hit.profile, profileName: hit.profileName, from: read.from },
+            doc: body.withDoc ? doc : undefined,
+            plan,
+          })
+        }
+
+        if (method === 'POST' && route === 'export/html') {
+          // 导回浏览器用的 Netscape 书签 HTML。这是**逃生出口**，不是往返格式：
+          // 标签、备注、图标、每条选的打开程序、使用次数、置顶、以及 text/folder/app/cmd
+          // 四种类型全都带不走（浏览器只认「名字 + 网址 + 层级」）。
+          // 界面里必须把这句话说出来，否则用户会以为导出去再导回来就无损。
+          const body = await readBody(req)
+          const cur = store.load()
+          const out = buildBookmarksHtml(cur, {
+            nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds.map(String) : null,
+            rootName: body.rootName,
+          })
+          // 一律文件下载：内容可能上百 KB，塞进 JSON 里让前端再转一次没意义
+          res.statusCode = 200
+          res.setHeader('content-type', 'text/html; charset=utf-8')
+          res.setHeader('content-disposition', 'attachment; filename="resource-nav-bookmarks-' + Date.now() + '.html"')
+          res.setHeader('cache-control', 'no-store')
+          return res.end(out.html)
         }
 
         if (method === 'POST' && route === 'import/bookmarks') {

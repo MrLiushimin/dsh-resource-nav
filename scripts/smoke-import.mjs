@@ -303,12 +303,14 @@ try {
   await openBackupMenu()
   let bkPopped = false
   try {
-    await pickViaMenu('浏览器书签', bkPath)
+    // 必须写全「导入书签文件」：菜单里现在还有「🌐 导出成浏览器书签」，
+    // 只匹配「浏览器书签」会先命中那一条，点下去弹的是确认框不是文件选择框。
+    await pickViaMenu('导入书签文件', bkPath)
     bkPopped = true
   } catch (e) {
     check(false, '书签入口要弹出文件选择框', String(e.message).slice(0, 100))
   }
-  check(bkPopped, '点「🔖 导入浏览器书签…」弹出了文件选择框')
+  check(bkPopped, '点「📄 导入书签文件（HTML）…」弹出了文件选择框')
 
   if (bkPopped) {
     await page.waitForTimeout(2000)

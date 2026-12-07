@@ -137,15 +137,26 @@ test('#7 文件读取工具共享敏感名单：不适用（没有对外读文�
   // 先把 Round190 那句假话钉死在判据里：realpath 一次都没有
   assert.equal(nHits(/realpath/), 0, 'realpath 出现了 —— 那么对照表 #7 的措辞要跟着改')
   const reads = grep(/readFileSync/)
-  // 3 处 = 读审计 / 读 state.json / 读一张图。
+  // 5 处 = 读审计 / 读 state.json / 读一张图 / 读浏览器的 Local State / 读 Bookmarks。
   // 图那条是富文本插图之后才有的：路由拿到的文件名是**外部输入**，
   // 所以它比前两处更需要被盯着 —— 下面单独断言它必须先过白名单。
-  assert.equal(reads.length, 3, 'readFileSync 应恰好 3 处（审计 / state.json / 图），实际：' + where(reads, 5))
-  const ALLOWED = ['src/host/audit-log.js', 'src/host/store-file.js', 'src/host/assets.js']
+  // 浏览器那两处也是外部输入（前端传来一个 file 路径），判据在 host.js 里：
+  // 只接受扫描结果里点出来的那个，等于回答「凭什么是这个路径」。下面也单独钉了。
+  assert.equal(reads.length, 5, 'readFileSync 应恰好 5 处（审计 / state.json / 图 / Local State / Bookmarks），实际：' + where(reads, 6))
+  const ALLOWED = ['src/host/audit-log.js', 'src/host/store-file.js', 'src/host/assets.js', 'src/host/browser-bookmarks.js']
   for (const r of reads) {
     assert.ok(ALLOWED.includes(r.file),
       'readFileSync 出现在意料之外的文件：' + r.file + ':' + r.line)
   }
+  // 浏览器的书签文件路径来自前端，必须先在扫描结果里命中，不能直接拿 body.file 去读。
+  // 这条是 browser-bookmarks 唯一的入口防线，钉死它 —— 改宽了等于开一个任意文件读取。
+  const host = SRC.get('src/host.js') || ''
+  assert.match(host, /const hit = scan\.profiles\.find\(\(p\) => p\.file === want\)/,
+    'import/browser 必须先拿 body.file 去扫描结果里找，找不到就拒')
+  assert.match(host, /if \(!hit\) return send\(400, \{ error: '[^']*' \}\)/, '没命中要 400 拒掉，不能放行')
+  // 只读：绝不能出现对 Bookmarks 的写
+  const brw = SRC.get('src/host/browser-bookmarks.js') || ''
+  assert.doesNotMatch(brw, /writeFileSync|writeTextAtomic|appendFileSync/, '浏览器书签只许读，不许写回')
   // 图的文件名来自 URL，必须先是白名单形状（16 位十六进制 + 扩展名），
   // 这样 `../` / `..\\` / 绝对路径进不来。这条是 assets.js 唯一的防线，钉死它。
   const assets = SRC.get('src/host/assets.js') || ''
