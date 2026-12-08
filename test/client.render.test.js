@@ -201,7 +201,7 @@ test('点「＋ 添加」弹出编辑器，且表单字段齐全', async () => {
   view.unmount()
 })
 
-test('「从已安装应用里选」：点一下就把路径和名字填好，不用手抄 exe 路径', async () => {
+test('下排「挑应用」：点一下这条资源就变成那个应用，不用手抄 exe 路径', async () => {
   const { Panel, host } = await boot()
   const view = render(Panel)
   await settle()
@@ -222,15 +222,10 @@ test('「从已安装应用里选」：点一下就把路径和名字填好，�
   view.rerender()
   await settle()
 
-  // 先把类型切到「应用」——「挑一个 exe 当这条明细」只对应用类型成立，
-  // 别的类型下同一条路是「用这个程序打开它」（见下面那条用例）。
-  MR.fire(MR.byTag(view.tree, 'select')[0], 'change', { value: 'app' })
-  await settle()
-  view.rerender()
-  await settle()
-
-  const pickBtn = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-apps')[0]
-  assert.ok(pickBtn, '编辑器里要有一个「从已安装应用里选」的入口')
+  // 不用先切类型：下排这个按钮的含义就是「这条资源本身是那个程序」，
+  // 原先是什么类型都会被换成「应用」。
+  const pickBtn = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-app-target')[0]
+  assert.ok(pickBtn, '下排要有一个「挑应用」的入口')
   MR.fire(pickBtn, 'click')
   await settle()
   view.rerender()
@@ -321,6 +316,123 @@ test('文件类型下「用已安装的应用打开」：只改打开程序，�
   )
   assert.match(MR.textOf(dialog), /Typora/, '打开方式那一行要显示出来')
 
+  view.unmount()
+})
+
+test('上排「指定程序目录打开」：只当打开方式，绝不改类型和目标', async () => {
+  // 这个按钮和右键菜单那条是同一个后果（落库后每次打开都用它），
+  // 但它在**上排** —— 上排三个按钮的语言全是「用谁打开这条」。
+  // 之前它停在下排，和「挑文件/挑文件夹/挑应用」混在一起，读起来像
+  // 「挑一个程序当这条资源」；用户原话：「上面下面都要,上面的用来打开这个
+  // 资源的应用…下面是表示挑选了哪个程序,那这个程序就表示这个资源」。
+  //
+  // 钉住两点：①挑来的 exe 落到「打开方式」，②类型和目标一字不动。
+  const { Panel, host } = await boot()
+  const realCall = host.call.bind(host)
+  host.call = async (route, req) => {
+    if (route === 'pick') {
+      return { status: 200, json: { status: 'picked', path: 'C:\\Tools\\mdsedge.exe', type: 'app' } }
+    }
+    return realCall(route, req)
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 默认是「网址」类型，目标空着 —— 拿它当「绝不该被改成应用」的基准
+  const before = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.equal(MR.byTag(before, 'select')[0].props.value, 'url', '一开始是网址')
+
+  const btn = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-browse-opener')[0]
+  assert.ok(btn, '上排有「指定程序目录打开」')
+  assert.match(MR.textOf(btn), /指定程序目录打开/, '上排第 3 个的文案是「指定程序目录打开」')
+  MR.fire(btn, 'click')
+  await settle()
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 这条路会先问一句（落库级别的决定），不会点一下就算数
+  const ok = MR.byText(view.tree, '就用它')[0]
+  assert.ok(ok, '挑完要问一句')
+  MR.fire(ok, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const after = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.equal(MR.byTag(after, 'select')[0].props.value, 'url', '类型必须还是网址 —— 指定打开程序不等于把它变成应用')
+  const targets = MR.byTag(after, 'input').map((n) => String(n.props.value))
+  assert.ok(targets.every((v) => !/mdsedge\.exe$/.test(v)), 'exe 路径不许填进「目标」框：' + targets.join(' | '))
+  assert.match(MR.textOf(after), /mdsedge/, '「将用 X 打开」那一行要显示出来')
+
+  host.call = realCall
+  view.unmount()
+})
+
+test('已安装应用清单的两排用法：上排说「用它打开」，下排说「这条资源变成它」', async () => {
+  // 同一份清单，点下去的后果有两种。表头那句话是唯一的分辨线索 ——
+  // 它要是不跟着入口走（永远是「用它打开这条」），下排挑应用的人
+  // 会以为只是换了个打开方式，于是点完发现整条资源被换掉。
+  const { Panel, host } = await boot()
+  const realCall = host.call.bind(host)
+  host.call = async (route, req) => {
+    if (String(route).startsWith('opener-candidates')) {
+      return { status: 200, json: { scope: 'apps', candidates: [{ label: 'Typora', cmd: 'D:\\Typora\\Typora.exe' }] } }
+    }
+    return realCall(route, req)
+  }
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 上排入口
+  MR.fire(MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-apps')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  let list = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'applist')[0]
+  assert.ok(list, '上排唤出了清单')
+  assert.equal(list.props['data-mode'], 'opener', '上排的清单标成 opener')
+  assert.match(MR.textOf(list), /用它打开这条/, '上排的表头说「用它打开」')
+
+  // 下排入口
+  MR.fire(MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-app-target')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  list = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'applist')[0]
+  assert.ok(list, '下排也唤出了清单')
+  assert.equal(list.props['data-mode'], 'target', '下排的清单标成 target')
+  assert.match(MR.textOf(list), /变成它/, '下排的表头说「这条资源变成它」')
+
+  // 下排点一个：类型变应用、目标变 exe，且不弹确认（这里不是「用谁打开」）
+  const chip = MR.findAll(list, (n) => n.type === 'button' && /Typora/.test(MR.textOf(n)))[0]
+  MR.fire(chip, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.equal(MR.byTag(dialog, 'select')[0].props.value, 'app', '下排挑应用：类型变「应用」')
+  assert.ok(
+    MR.byTag(dialog, 'input').some((n) => /Typora\.exe$/.test(String(n.props.value))),
+    '下排挑应用：目标就是那个 exe',
+  )
+
+  host.call = realCall
   view.unmount()
 })
 
@@ -3457,10 +3569,26 @@ test('挑文件按钮在（但测试里不真弹对话框 —— 那要真人点
   const labels = MR.findAll(mask, (n) => n.type === 'button').map((b) => MR.textOf(b))
   assert.ok(labels.some((t) => /挑文件/.test(t)), '有「挑文件」')
   assert.ok(labels.some((t) => /挑文件夹/.test(t)), '有「挑文件夹」')
-  // 「这条明细是个应用」和「这条明细用某个应用打开」是两件事，必须分成两个按钮 ——
-  // 用户原话「功能有点定义不明确」，根因就是原来这两个合成一个「挑程序」。
-  assert.ok(labels.some((t) => /挑应用/.test(t)), '有「挑应用」（把明细本身设成应用）')
-  assert.ok(labels.some((t) => /挑打开程序/.test(t)), '有「挑打开程序」（用某个程序打开它）')
+  // 「这条资源是个应用」和「这条资源用某个应用打开」是两件事，必须分排 ——
+  // 用户原话「下面一排挑选的话,应该是指我选择一个具体的文件/文件夹/应用/
+  // 打开程序作为这条资源」，根因就是原来这两个混在一排。
+  assert.ok(labels.some((t) => /挑应用/.test(t)), '有「挑应用」（这条资源本身是应用）')
+  assert.ok(labels.some((t) => /挑打开程序/.test(t)), '有「挑打开程序」（这条资源本身是那个 exe）')
+
+  // 上排 = 用哪个程序打开它（3 个），下排 = 这条资源是什么（4 个）。
+  const rowOpener = MR.findAll(mask, (n) => n.props && n.props['data-testid'] === 'row-opener')[0]
+  const rowTarget = MR.findAll(mask, (n) => n.props && n.props['data-testid'] === 'row-target')[0]
+  assert.ok(rowOpener, '有两排按钮的上排')
+  assert.ok(rowTarget, '有两排按钮的下排')
+  const openerBtns = MR.findAll(rowOpener, (n) => n.type === 'button').map((b) => MR.textOf(b))
+  const targetBtns = MR.findAll(rowTarget, (n) => n.type === 'button').map((b) => MR.textOf(b))
+  assert.equal(openerBtns.length, 3, '上排 3 个：可选打开程序 / 用已安装的应用打开 / 指定程序目录打开：' + openerBtns.join(' | '))
+  assert.ok(openerBtns.some((t) => /可选打开程序/.test(t)), '上排有「可选打开程序」')
+  assert.ok(openerBtns.some((t) => /用已安装的应用打开/.test(t)), '上排有「用已安装的应用打开」')
+  assert.ok(openerBtns.some((t) => /指定程序目录打开/.test(t)), '上排第 3 个是「指定程序目录打开」')
+  assert.equal(targetBtns.length, 4, '下排 4 个：挑文件 / 挑文件夹 / 挑应用 / 挑打开程序：' + targetBtns.join(' | '))
+  // 「挑打开程序」是下排的，绝不能又跑回上排 —— 那一混就是这次修的根因。
+  assert.ok(!openerBtns.some((t) => /挑打开程序/.test(t)), '「挑打开程序」不许出现在上排')
   view.unmount()
 })
 
@@ -3518,7 +3646,9 @@ test('挑到文件夹后类型变成「文件夹」，挑到 exe 变成「应用
   const { Panel, host } = await boot()
   const cases = [
     { kind: 'folder', path: 'D:\\workspace', type: 'folder', btn: '📁 挑文件夹', expect: 'folder' },
-    { kind: 'app', path: 'C:\\Windows\\System32\\notepad.exe', type: 'app', btn: '🚀 挑应用', expect: 'app' },
+    // 「挑应用」已经改成从已安装应用清单点选，不再弹文件对话框；
+    // 「自己找 exe」这条路留给了下排的「挑打开程序」。
+    { kind: 'app', path: 'C:\\Windows\\System32\\notepad.exe', type: 'app', btn: '🔧 挑打开程序', expect: 'app' },
   ]
   for (const c of cases) {
     let want = c

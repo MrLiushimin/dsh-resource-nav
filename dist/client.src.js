@@ -340,7 +340,12 @@ window.__ModuleLoader__.load({
       '.rnv-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.04))}',
       '.rnv-btn[data-primary="1"]{background:var(--dsw-alias-brand-primary,#6b5cff);border-color:transparent;color:#fff}',
       '.rnv-chip{padding:2px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));cursor:pointer;font-size:11px;background:transparent;color:inherit}',
-      '.rnv-applist{display:flex;flex-wrap:wrap;gap:4px;max-height:110px;overflow:auto;padding:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:6px}',
+      // 两排工具按钮：上排「用哪个程序打开它」、下排「这条资源本身是什么」。
+      // 分排 + 各带一行小标题，是因为之前混成一排时「挑打开程序」落在下排，
+      // 读起来就是「挑一个程序当资源」，而它实际只改打开方式。
+      '.rnv-row-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:6px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
+      '.rnv-row-tools-h{flex:0 0 100%;font-size:10px;font-weight:600;opacity:.6;letter-spacing:.4px;margin-bottom:2px}',
+      '.rnv-applist{display:flex;flex-wrap:wrap;gap:4px;max-height:170px;overflow:auto;padding:6px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:6px}',
       '.rnv-applist-h{width:100%;font-size:10px;opacity:.6;margin-bottom:2px}',
       '.rnv-chip[data-on="1"]{background:var(--dsw-alias-brand-primary,#6b5cff);border-color:transparent;color:#fff}',
       '.rnv-tags{display:flex;gap:4px;flex-wrap:wrap;padding:5px 10px;border-bottom:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}',
@@ -3153,19 +3158,34 @@ window.__ModuleLoader__.load({
       // 所以请求里带 apps=1（问「本机装了哪些应用」），而不是按类型要候选 ——
       // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
       // 而「我知道要用哪个，让我自己挑」正好需要全部列出来。
-      function loadApps() {
-        setApps({ loading: true, list: [] })
+      // mode 决定「挑中的程序」是拿去干什么的：
+      //   opener -> 只当打开方式（上排「用已安装的应用打开」）
+      //   target -> 这条资源本身就是那个程序（下排「挑应用」）
+      // 两张清单长得一模一样，所以必须在状态里记住是从哪一行打开的，
+      // 否则同一个点选动作会按「上排挑的」去解释「下排挑的」。
+      function loadApps(mode) {
+        var m = mode === 'target' ? 'target' : 'opener'
+        setApps({ loading: true, list: [], mode: m })
         rawFetch('opener-candidates?apps=1')
           .then(function (r) { return r.json() })
-          .then(function (j) { setApps({ loading: false, list: (j && j.candidates) || [] }) })
-          .catch(function () { setApps({ loading: false, list: [] }) })
+          .then(function (j) { setApps({ loading: false, list: (j && j.candidates) || [], mode: m }) })
+          .catch(function () { setApps({ loading: false, list: [], mode: m }) })
       }
 
       function pickApp(c) {
-        // 应用类型：挑的就是这条明细本身（沿用原来的语义）。
-        if (form.type === 'app') {
-          setForm(Object.assign({}, form, { type: 'app', target: c.cmd, title: form.title || c.label }))
-          setApps({ loading: false, list: [] })
+        // 下排「挑应用」：挑中的程序**就是这条资源本身** —— 类型变应用、路径变它。
+        // 判据是「从哪个入口拿的清单」（appList.mode），不是 form.type：
+        // 同一个清单，上排是从文件资源点「用已安装的应用打开」-> 选打开方式；
+        // 下排是从「挑应用」点进来 -> 换掉这条资源本身。
+        if (appList.mode === 'target') {
+          setForm(Object.assign({}, form, {
+            type: 'app',
+            target: c.cmd,
+            title: String(form.title || '').trim() ? form.title : c.label,
+            // 资源本身就是程序了，再挂一个「用别的程序打开它」没有意义
+            opener: null,
+          }))
+          setApps({ loading: false, list: [], mode: 'opener' })
           return
         }
         // 其它类型：挑的是「用它打开这条明细」。**绝不能顺手把 type 改成 app** ——
@@ -3175,7 +3195,7 @@ window.__ModuleLoader__.load({
           setCands({ loading: false, list: [c].concat(candList.list.filter(function (x) { return x.cmd !== c.cmd })) })
           req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: c.cmd, label: c.label } }).catch(function () {})
         })
-        setApps({ loading: false, list: [] })
+        setApps({ loading: false, list: [], mode: 'opener' })
       }
 
       // 弹系统文件对话框自己挑。枚举清单一定不全（绿色版、刚装还没进
@@ -3341,25 +3361,6 @@ window.__ModuleLoader__.load({
           recent: recentIcons.map(function (x) { return x.icon }),
           onPick: function (v) { setIcon(v) },
         })),
-        appList.list.length
-          ? h(
-              'div',
-              { className: 'rnv-applist', 'data-testid': 'applist' },
-              // 两种用途的说明必须分开写：同一个清单点下去，应用类型是「把它设成这条明细」，
-              // 其它类型是「用它打开这条明细」。只说「点一个就用它」的话，用户给 .md
-              // 挑 Typora 时会以为文件内容被换掉了。
-              h(
-                'div',
-                { className: 'rnv-applist-h' },
-                form.type === 'app'
-                  ? T('点一个就用它（共 ') + appList.list.length + T(' 个已安装应用）')
-                  : T('点一个就用它打开这条（共 ') + appList.list.length + T(' 个已安装应用，会先问你一句）'),
-              ),
-              appList.list.map(function (c, i) {
-                return h('button', { key: c.cmd + i, className: 'rnv-chip', onClick: function () { pickApp(c) }, title: c.cmd }, c.label)
-              }),
-            )
-          : null,
         // 标签：能直接打（逗号分隔），也能从「库里已经用过的」里点一下加进来。
         // 和图标/打开程序同一套思路 —— 用户自己的东西应该能点，不该背拼写。
         h(Field, { label: T('标签（逗号分隔，也可以点下面已用过的）') },
@@ -3382,35 +3383,52 @@ window.__ModuleLoader__.load({
           })(),
         ),
         h(Field, { label: T('备注') }, h('textarea', { value: form.note, onChange: function (e) { upd('note', e.target.value) } })),
+        h('label', { style: { fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 } },
+          h('input', { type: 'checkbox', checked: form.pinned, onChange: function (e) { upd('pinned', e.target.checked) } }),
+          T('置顶')),
+        // 两排按钮语义完全不同，**必须分排**（用户原话：「下面一排挑选的话,应该是
+        // 指我选择一个具体的文件/文件夹/应用/打开程序作为这条资源」）：
+        //   上排 3 个 = 用哪个程序打开它 —— 类型和路径都不动
+        //   下排 4 个 = 这条资源本身是什么 —— 类型和路径一起换
+        // 混在一排时「挑打开程序」落在下排，读起来就是「挑一个程序当资源」，
+        // 而它实际只改打开方式，这正是那次「逻辑有点混乱」的根因。
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('label', { style: { fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 } },
-            h('input', { type: 'checkbox', checked: form.pinned, onChange: function (e) { upd('pinned', e.target.checked) } }),
-            T('置顶')),
+          { className: 'rnv-row-tools', 'data-testid': 'row-opener' },
+          h('span', { className: 'rnv-row-tools-h' }, T('用哪个程序打开它')),
           h('button', { className: 'rnv-btn', onClick: loadCands }, candList.loading ? T('查找中…') : T('可选打开程序')),
           // 「从已安装应用里选」对任何类型都要在（用户原话：「我要所有可以选应用
-          // 的地方,都要可以从已安装应用里选」）。label 按用途说清楚：应用类型是
-          // 「把这条设成它」，其它类型是「用它打开这条」。
+          // 的地方,都要可以从已安装应用里选」）。这一排只选「用谁打开」。
           h(
             'button',
-            { className: 'rnv-btn', onClick: loadApps, 'data-testid': 'btn-apps' },
-            appList.loading
-              ? T('读取中…')
-              : (form.type === 'app' ? T('从已安装应用里选') : T('用已安装的应用打开')),
+            { className: 'rnv-btn', onClick: function () { loadApps('opener') }, 'data-testid': 'btn-apps' },
+            appList.loading && appList.mode === 'opener' ? T('读取中…') : T('用已安装的应用打开'),
           ),
           // 「自己找」：枚举清单一定不全。挑完会顺手记进 learned，
           // 下次同一类型的候选里就能直接点到。
           browseBusy
             ? h('span', { style: { fontSize: 11, opacity: 0.6 } }, T('等对话框…'))
             : h(
-                'span',
-                { style: { display: 'inline-flex', gap: 4 } },
-                h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, title: T('打开系统文件对话框挑一个文件，类型自动变成「文件」') }, T('📂 挑文件')),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, title: T('打开系统对话框挑一个文件夹，类型自动变成「文件夹」') }, T('📁 挑文件夹')),
-                h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, title: T('挑一个程序/exe 当作这条明细（类型自动变成「应用」）') }, T('🚀 挑应用')),
-                h('button', { className: 'rnv-btn', onClick: browseOpener, title: T('挑一个程序来「打开」这条明细（不是把明细本身设成应用）') }, T('🔧 挑打开程序')),
+                'button',
+                { className: 'rnv-btn', onClick: browseOpener, 'data-testid': 'btn-browse-opener', title: T('弹出系统对话框自己找一个程序，只作这条资源的打开方式') },
+                T('指定程序目录打开'),
               ),
+        ),
+        h(
+          'div',
+          { className: 'rnv-row-tools', 'data-testid': 'row-target' },
+          h('span', { className: 'rnv-row-tools-h' }, T('这条资源本身是什么')),
+          h('button', { className: 'rnv-btn', onClick: function () { browse('file') }, 'data-testid': 'btn-target-file', title: T('打开系统文件对话框挑一个文件，这条资源就变成它') }, T('📂 挑文件')),
+          h('button', { className: 'rnv-btn', onClick: function () { browse('folder') }, 'data-testid': 'btn-target-folder', title: T('打开系统对话框挑一个文件夹，这条资源就变成它') }, T('📁 挑文件夹')),
+          // 下排「挑应用」走已安装应用清单（用户原话：「挑应用需要调整一下,选择
+          // 之后动作和用已安装应用打开的动作一样,是选已经安装的应用」），
+          // 但挑中的那个**就是这条资源本身** —— 与上排那个按钮同一份清单、两种后果。
+          h(
+            'button',
+            { className: 'rnv-btn', onClick: function () { loadApps('target') }, 'data-testid': 'btn-app-target' },
+            appList.loading && appList.mode === 'target' ? T('读取中…') : T('🚀 挑应用'),
+          ),
+          h('button', { className: 'rnv-btn', onClick: function () { browse('app') }, 'data-testid': 'btn-app-path', title: T('自己找一个程序/exe，这条资源就变成它（类型变成「应用」）') }, T('🔧 挑打开程序')),
         ),
         candList.list.length
           ? h(
@@ -3433,6 +3451,25 @@ window.__ModuleLoader__.load({
                   },
                   c.label,
                 )
+              }),
+            )
+          : null,
+        appList.list.length
+          ? h(
+              'div',
+              { className: 'rnv-applist', 'data-testid': 'applist', 'data-mode': appList.mode || 'opener' },
+              // 两种用途的说明必须分开写：同一个清单点下去，上排是「用它打开这条」，
+              // 下排是「这条资源就是它」。只说「点一个就用它」的话，用户给 .md
+              // 挑 Typora 时会以为文件内容被换掉了。
+              h(
+                'div',
+                { className: 'rnv-applist-h' },
+                appList.mode === 'target'
+                  ? T('点一个，这条资源就变成它（共 ') + appList.list.length + T(' 个已安装应用）')
+                  : T('点一个就用它打开这条（共 ') + appList.list.length + T(' 个已安装应用，会先问你一句）'),
+              ),
+              appList.list.map(function (c, i) {
+                return h('button', { key: c.cmd + i, className: 'rnv-chip', onClick: function () { pickApp(c) }, title: c.cmd }, c.label)
               }),
             )
           : null,

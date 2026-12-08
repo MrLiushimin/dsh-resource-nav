@@ -923,6 +923,17 @@ const DICT_EN = {
    * （有倾向），这份是本机装了什么的全部。文案成对出现，别只加一半 ——
    * 半句英文夹半句中文比全中文更难看。
    */
+  // 下排「挑应用」：同一份清单、不同的后果（这条资源本身就是那个程序）。
+  '点一个，这条资源就变成它（共 ': 'Click one and this item becomes it (',
+  // 编辑器两排工具按钮的小标题。这两句话是分开两排的全部理由 ——
+  // 混在一起时用户读成「挑一个程序当资源」。
+  '用哪个程序打开它': 'Which program opens it',
+  '这条资源本身是什么': 'What this item actually is',
+  '指定程序目录打开': 'Choose a program by path',
+  '弹出系统对话框自己找一个程序，只作这条资源的打开方式': 'Browse for a program; it only becomes the opener of this item',
+  '打开系统文件对话框挑一个文件，这条资源就变成它': 'Browse for a file; this item becomes it',
+  '打开系统对话框挑一个文件夹，这条资源就变成它': 'Browse for a folder; this item becomes it',
+  '自己找一个程序/exe，这条资源就变成它（类型变成「应用」）': 'Browse for a program/exe; this item becomes it (type becomes “app”)',
   '点一个就用它打开这条（共 ': 'Click one to open this item (',
   ' 个已安装应用，会先问你一句）': ' installed apps — you will be asked first)',
   '用已安装的应用打开': 'Open with an installed app',
