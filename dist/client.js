@@ -342,6 +342,8 @@ window.__ModuleLoader__.load({
 
       '.rnv-dialog{background:var(--dsw-alias-bg-base,#fff);border-radius:11px;padding:13px;width:min(430px,92%);max-height:88%;overflow:auto;box-shadow:0 12px 38px rgba(0,0,0,.24);display:flex;flex-direction:column;gap:8px}',
       '.rnv-dialog-wide{width:min(720px,94%)}',
+
+      '.rnv-dialog>*{flex:0 0 auto}',
       '.rnv-dialog h4{margin:0 0 2px;font-size:13px}',
       '.rnv-field{display:flex;flex-direction:column;gap:3px}',
       '.rnv-field label{font-size:11px;color:var(--dsw-alias-label-secondary,#666)}',

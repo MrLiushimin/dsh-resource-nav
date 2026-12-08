@@ -439,6 +439,13 @@ window.__ModuleLoader__.load({
       // 用户说的「展示框非常短，根本看不到内容」。所以给一个 wide 变体。
       '.rnv-dialog{background:var(--dsw-alias-bg-base,#fff);border-radius:11px;padding:13px;width:min(430px,92%);max-height:88%;overflow:auto;box-shadow:0 12px 38px rgba(0,0,0,.24);display:flex;flex-direction:column;gap:8px}',
       '.rnv-dialog-wide{width:min(720px,94%)}',
+      // 直接子项一律不压缩。.rnv-dialog 是 flex 列 + max-height:88%，flex 子项默认
+      // flex-shrink:1 —— 内容一多，带 max-height+overflow:auto 的那几个清单会被压成
+      // 几像素高的细条，**它自己的滚动条也就跟着没了**（用户看到的「有内容、没滚动条、
+      // 看不到」）。我们自己那几条说明文字（.rnv-hintline 之类）没有 overflow，
+      // 被压扁就是直接截断。改成谁都不许缩：对话框自己滚（它本来就有 overflow:auto），
+      // 里面的清单照样保有自己的 max-height 和自己的滚动条。
+      '.rnv-dialog>*{flex:0 0 auto}',
       '.rnv-dialog h4{margin:0 0 2px;font-size:13px}',
       '.rnv-field{display:flex;flex-direction:column;gap:3px}',
       '.rnv-field label{font-size:11px;color:var(--dsw-alias-label-secondary,#666)}',

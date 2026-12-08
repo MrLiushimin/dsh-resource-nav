@@ -364,6 +364,49 @@ Type text/rtf not supported on write.`（`application/rtf` 一样）。而 `Clip
 `FEEDS = [TYPES, CLIP_MODE_ITEMS, LANG_ITEMS]`，「清单只写一处」：以后再加一份清单，
 写进这张表就自动跟着切。
 
+### 对话框里的清单「有内容、没滚动条、看不到」
+
+用户截图里的现象很具体：导入向导顶部那行「从 Chrome 的「用户3」…读出 1135 条书签、
+119 个目录…」只露了半行，底下「会新建 / 合并这些分组」那块只有一条虚线细缝，
+可里面明明有几百行。而且**滚不动** —— 既看不全，也没处滚。
+
+根因是 CSS 的 flex 挤压，不是内容没渲染。`.rnv-dialog` 是
+
+```
+display:flex; flex-direction:column; max-height:88%; overflow:auto
+```
+
+flex 列的子项默认 `flex-shrink:1`。总内容一超过 88%，浏览器就开始压缩子项：带
+`max-height + overflow:auto` 的那几个清单被压到几十像素，**它自己的滚动条也就跟着消失**
+（滚动条属于那个盒子，盒子被压扁，滚动条没地方露头）；没有 `overflow` 的说明文字
+（`.rnv-hintline`）更直接，压扁等于截断，连滚动条都没有。
+
+真机上量到的对比（1280×700 视口）：
+
+| 元素 | 修前 | 修后 |
+|---|---|---|
+| `.rnv-hintline` | `ch=17 / sh=35`（被裁一半） | `ch=35 / sh=35` 完整 |
+| `.rnv-imp-conflicts` | `ch=340 / sh=79401`，`shrink=1` | `shrink=0`，保留自己的滚动条 |
+| `.rnv-grouptree` | `ch=298 / sh=1408`，`shrink=1` | `shrink=0` |
+
+修法就一行：
+
+```css
+.rnv-dialog>*{flex:0 0 auto}
+```
+
+直接子项一律不压缩。对话框自己滚（它本来就有 `overflow:auto`），里面的清单照样保有自己的
+`max-height` 和自己的滚动条。
+
+**为什么不干脆把那几个 `max-height` 删掉**：删了内容确实「看得到」，代价是对话框被撑成
+几屏高，分组树把底下的按钮顶出屏幕。必须是「不压缩 + 各自滚」，不是「干脆不限高」。
+
+**为什么单独立一条测试**：布局在单测里量不出来（`mini-react` 没有真布局），这行删掉以后
+500 多条断言没有一条会红，只有真人打开对话框才看得见。所以 `test/dialog-layout.test.js`
+从产物里把那几条 CSS 规则抠出来，同时钉住三件事：`flex:0 0 auto` 在、`.rnv-dialog` 仍是
+那个 flex 列 + 限高 + 自己滚的形态（改成 block 布局的话，第一条就成了废话）、那六个清单
+仍然有自己的 `max-height` 与 `overflow:auto`。变异 4/4 全抓。
+
 ### 对话框可以换一个，但下拉不能停在上一份
 
 `ItemEditor` 的分组下拉曾经有一个只在真机上出现的怪状态：`props.nodeId` 明明白白是
@@ -923,7 +966,7 @@ max+1 会无限增长。一次提交整层顺序，既是一次原子写盘，�
 而绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，这两层根本用不到浏览器。
 
 ```powershell
-node scripts/dev.mjs          # 全绿 10 秒左右：静态契约 + 521 个用例
+node scripts/dev.mjs          # 全绿 15 秒左右：静态契约 + 523 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测（要求插件已装并启用）
 node scripts/build-client.mjs # dist/client.src.js → dist/client.js（含语法与契约检查）
@@ -1059,7 +1102,7 @@ await chromium.launch({ channel: 'msedge', headless: true })
 
 > 键盘支持的 `useEffect` 一开始写在 `if (!s) return …` 早退之后。数据从 `null` 变成有值
 > 那一帧 hook 数量突然多 1 个，真 React 直接抛 #310，**整个 main 槽位崩掉、面板根本不出现**，
-> 而当时 310 个用例全绿（现在是 521）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
+> 而当时 310 个用例全绿（现在是 523）。原因是迷你 React 只按序号取/建 hook，多调一个就默默多建一个，
 > 从来不校验。真机冒烟才抓到（`console.error` 里那句 `Minified React error #310`）。
 > 现在 mini-react 会抛「hook 数量变了：上次 N 个，这次 M 个」，并且
 > `test/client.render.test.js` 里有一条专门**逆向验证这个校验器本身**的用例：
