@@ -42,7 +42,7 @@ async function boot(opt) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-ui-'))
   const host = await mountPlugin({ dshHome: home })
   if (empty) {
-    for (const k of ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare']) {
+    for (const k of ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare']) {
       await host.call('node', { method: 'POST', body: { id: 'nd_preset_' + k, delete: true } })
     }
   }
@@ -222,7 +222,14 @@ test('「从已安装应用里选」：点一下就把路径和名字填好，�
   view.rerender()
   await settle()
 
-  const pickBtn = MR.byText(view.tree, '从已安装应用里选')[0]
+  // 先把类型切到「应用」——「挑一个 exe 当这条明细」只对应用类型成立，
+  // 别的类型下同一条路是「用这个程序打开它」（见下面那条用例）。
+  MR.fire(MR.byTag(view.tree, 'select')[0], 'change', { value: 'app' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const pickBtn = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-apps')[0]
   assert.ok(pickBtn, '编辑器里要有一个「从已安装应用里选」的入口')
   MR.fire(pickBtn, 'click')
   await settle()
@@ -245,6 +252,74 @@ test('「从已安装应用里选」：点一下就把路径和名字填好，�
   assert.match(String(target.props.value), /Code\.exe$/, '点一下就把 exe 路径填进目标框')
   const select = MR.byTag(dialog2, 'select')[0]
   assert.equal(select.props.value, 'app', '类型要顺手切成「应用」')
+
+  view.unmount()
+})
+
+test('文件类型下「用已安装的应用打开」：只改打开程序，绝不把这条明细变成「应用」', async () => {
+  // 用户原话：「目前只有应用类型的明细,才可以从已安装应用里选;我要所有可以选应用
+  // 的地方,都要可以从已安装应用里选,或者挑打开程序」。
+  //
+  // 之前的 bug：这条路只服务应用类型，调用点顺手把 type 改成了 'app' ——
+  // 想给一个 .md 指定 Typora，结果文件变成了「应用」，点开就执行那个 exe。
+  const { Panel, host } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const realCall = host.call.bind(host)
+  host.call = async (route, req) => {
+    if (String(route).startsWith('opener-candidates')) {
+      return { status: 200, json: { scope: 'apps', candidates: [{ label: 'Typora', cmd: 'D:\\Typora\\Typora.exe' }] } }
+    }
+    return realCall(route, req)
+  }
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 类型切到「文件」
+  MR.fire(MR.byTag(view.tree, 'select')[0], 'change', { value: 'file' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const pickBtn = MR.findAll(view.tree, (n) => n.props && n.props['data-testid'] === 'btn-apps')[0]
+  assert.ok(pickBtn, '文件类型的编辑器里也要有这条路')
+  assert.match(MR.textOf(pickBtn), /用已安装的应用打开/, '文案要说清是「用它打开」，不是「它是什么」')
+  MR.fire(pickBtn, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const chip = MR.byClass(MR.byClass(view.tree, 'rnv-dialog')[0], 'rnv-chip').filter((c) => /Typora/.test(MR.textOf(c)))[0]
+  assert.ok(chip, '要列出可选的应用')
+  MR.fire(chip, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  // 这里会弹一个「以后都用 Typora 打开这类资源？」的确认框 —— 挑打开程序是
+  // 落库级别的决定，不能点一下就算数（和右键菜单那条同一个后果）。
+  const ok = MR.byText(view.tree, '就用它')[0]
+  assert.ok(ok, '挑完要问一句，不能点一下就记死')
+  MR.fire(ok, 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  const dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  const select = MR.byTag(dialog, 'select')[0]
+  assert.equal(select.props.value, 'file', '类型必须还是文件 —— 挑了打开程序不等于把它变成应用')
+  const targets = MR.byTag(dialog, 'input').map((n) => String(n.props.value))
+  assert.ok(
+    targets.every((v) => !/Typora\.exe$/.test(v)),
+    'exe 路径不许填进「目标」框，那是这条资源自己的地址：' + targets.join(' | '),
+  )
+  assert.match(MR.textOf(dialog), /Typora/, '打开方式那一行要显示出来')
 
   view.unmount()
 })

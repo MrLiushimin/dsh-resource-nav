@@ -917,6 +917,21 @@ const DICT_EN = {
   ' 条（可勾掉不要的）': ' items (uncheck the ones you do not want)',
   '全要': 'Take all',
   '全不要': 'Take none',
+
+  /* ---------------- 客户端 · 已安装应用清单（编辑器 + 右键菜单） ----------------
+   * 「从已安装应用里挑打开程序」这条路和「候选程序」是两份数据：候选按类型算
+   * （有倾向），这份是本机装了什么的全部。文案成对出现，别只加一半 ——
+   * 半句英文夹半句中文比全中文更难看。
+   */
+  '点一个就用它打开这条（共 ': 'Click one to open this item (',
+  ' 个已安装应用，会先问你一句）': ' installed apps — you will be asked first)',
+  '用已安装的应用打开': 'Open with an installed app',
+  '读取已安装的应用…': 'Reading installed apps…',
+  '🔍 从已安装应用里挑': '🔍 Pick from installed apps',
+  '正在列本机装了哪些应用…': 'Listing the apps installed on this machine…',
+  '没读到已安装的应用（可能是这台机器没登记 App Paths）': 'No installed apps found (this machine may not register App Paths)',
+  ' · 你挑过的': ' · picked by you',
+
 }
 
 // ─── src/core/i18n.js ────────────────────────────────────────────
@@ -1119,22 +1134,30 @@ function langFromRequest(req, body, fallback) {
 const ID_PREFIX = 'nd_preset_'
 
 /**
- * 七个一级分组。
+ * 八个一级分组。
  *
- * 为什么是这七个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
- * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文本 / 常用网站 / 备用），
+ * 为什么是这八个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
+ * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文件 / 文本 / 常用网站 / 备用），
  * 覆盖了资源导航的六种类型 —— 项目=文件夹、工具=应用、书签栏=网址、
- * 目录=文件夹、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
+ * 目录=文件夹、文件=文档、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
  * 顺序按「一天里点得最多的排在前面」。
+ *
+ * 「文件」是后来补的：一开始「目录」什么都放（文件夹也放、单个文档也放），
+ * 用了两周之后作者自己要一层「这个组里只有单个文档」的区分。补的时候
+ * 顺带把 order 从 0..6 重排成 0..7、让它紧跟「目录」—— 追加到最末尾
+ * 也能跑，但左栏顺序会变成「目录 / 文本 / … / 文件」，读起来像漏了一个。
  */
 const PRESET_GROUPS = [
   { key: 'project', icon: '🚀', order: 0, name: { zh: '项目', en: 'Projects' } },
   { key: 'tool', icon: '🛠', order: 1, name: { zh: '工具', en: 'Tools' } },
   { key: 'bookmark', icon: '🌐', order: 2, name: { zh: '书签栏', en: 'Bookmarks' } },
   { key: 'folder', icon: '📁', order: 3, name: { zh: '目录', en: 'Folders' } },
-  { key: 'text', icon: '📝', order: 4, name: { zh: '文本', en: 'Snippets' } },
-  { key: 'site', icon: '⭐', order: 5, name: { zh: '常用网站', en: 'Sites' } },
-  { key: 'spare', icon: '📦', order: 6, name: { zh: '备用', en: 'Spare' } },
+  // 「文件」和「目录」是一对，挨着放。用户自己补上这个分组、并要求它进默认清单，
+  // 说明「目录」只放文件夹、「文件」放单个文档这种分法是有人真在用的。
+  { key: 'file', icon: '📖', order: 4, name: { zh: '文件', en: 'Files' } },
+  { key: 'text', icon: '📝', order: 5, name: { zh: '文本', en: 'Snippets' } },
+  { key: 'site', icon: '⭐', order: 6, name: { zh: '常用网站', en: 'Sites' } },
+  { key: 'spare', icon: '📦', order: 7, name: { zh: '备用', en: 'Spare' } },
 ]
 
 function presetNodeId(key) {
@@ -3516,7 +3539,7 @@ function prettyLabel(cmd, fallback) {
 }
 
 /** 只留「像个可执行文件」的项，并按类型排个序 */
-function rankCandidates(list, type) {
+function rankCandidates(list, type, limit = 40) {
   const seen = new Set()
   const out = []
   for (const c of list || []) {
@@ -3535,7 +3558,7 @@ function rankCandidates(list, type) {
   if (type === 'app') {
     out.sort((a, b) => (/\.exe$/i.test(b.cmd) ? 1 : 0) - (/\.exe$/i.test(a.cmd) ? 1 : 0))
   }
-  return out.slice(0, 40)
+  return out.slice(0, limit)
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -3782,6 +3805,47 @@ function candidatesFor({ platform, type, target, learned }) {
 
   for (const a of listMacApps()) found.push(a)
   return mergeLearned(rankCandidates(found, type), learned, type)
+}
+
+/**
+ * 本机装了哪些应用 —— 不限资源类型。
+ *
+ * 和 candidatesFor 的区别：那个回答「这条资源按类型该用哪些程序打开」，
+ * 网址只给浏览器、文件夹只给编辑器，是有倾向的。这一个回答的是「这台机器上
+ * 有哪些 exe」，因为它服务的是另一种意图：「我知道要用哪个程序打开，让我自己挑」。
+ *
+ * 为什么单独留一条口子（用户原话：「目前只有应用类型的明细,才可以从已安装应用
+ * 里选;我要所有可以选应用的地方,都要可以从已安装应用里选」）：之前的
+ * 「从已安装应用里选」走的是 candidatesFor({type:'app'})，而它的副作用是
+ * 调用点把这条明细的 type 改成了 'app' —— 想给一个 .md 文件指定用 Typora 打开，
+ * 结果文件变成了「应用」。这两个意图必须分开。
+ *
+ * learned 里用户手挑过的照样并进来并排在最前（和 candidatesFor 同一套理由：
+ * 枚举一定不全，挑过一次的必须留在可选项里）。
+ */
+function installedApps({ platform, learned } = {}) {
+  const found = []
+  for (const a of listKnownApps(platform)) found.push(a)
+  for (const a of listMacApps()) found.push(a)
+  // 手挑过的记录是按资源类型分桶的（file / folder / app …）。这里没有「这条资源
+  // 是什么类型」可言，所以把**所有桶**并进来——用户在给 .md 指定过 Typora 之后，
+  // 下一次给 .txt 也能直接选到它。不能图省事传 type='*'：mergeLearned 里
+  // `bucketOf(type).concat(bucketOf('*'))` 会让 '*' 桶出现两遍、候选里重复两条。
+  //
+  // 但合并之后必须挂在**一个叫 'apps' 的桶**上交回去：mergeLearned 是按
+  // `mem[type]` 取桶的，直接把 { file:[…], folder:[…] } 原样传进去，它找
+  // `mem['apps']` 什么也找不到 → 整段手挑记录静默丢掉（这条是补测试时抓到的：
+  // 用户挑过的 Typora 在「从已安装应用里挑」里根本不出现）。
+  let all = null
+  if (learned && typeof learned === 'object') {
+    const flat = []
+    for (const k of Object.keys(learned)) {
+      if (!Array.isArray(learned[k])) continue
+      for (const m of learned[k]) flat.push(m)
+    }
+    if (flat.length) all = { apps: flat }
+  }
+  return mergeLearned(rankCandidates(found, 'apps', 120), all, 'apps')
 }
 
 function clearOpenerCache() {
@@ -5365,9 +5429,15 @@ const __default__ = {
           // 把用户自己挑过的程序并进来（挑过的排前面），
           // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
           const learned = store.load().settings?.learned?.openers || {}
-          const list = candidatesFor({ platform, type, target, learned })
+          // apps=1：要的是「这台机器上装了哪些应用」，不是「这个类型该用谁打开」。
+          // 两者不能混（用户原话：「我要所有可以选应用的地方,都要可以从已安装应用里选」）——
+          // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
+          // 而「我知道要用哪个，让我自己挑」正好需要反过来：全部列出来。
+          const wantApps = q.get('apps') === '1' || q.get('apps') === 'true'
+          const list = wantApps ? installedApps({ platform, learned }) : candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
+            scope: wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',

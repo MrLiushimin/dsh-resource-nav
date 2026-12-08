@@ -10,7 +10,7 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps } from '../src/host/openers.js'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps } from '../src/host/openers.js'
 
 /* ---------------- parseRegQuery ---------------- */
 
@@ -155,6 +155,49 @@ test('rankCandidates：没给 label 时用 prettyLabel 补', () => {
 test('rankCandidates：最多 40 项', () => {
   const many = Array.from({ length: 60 }, (_, i) => ({ cmd: 'C:\\p' + i + '.exe' }))
   assert.equal(rankCandidates(many, 'file').length, 40)
+})
+
+test('rankCandidates：limit 可以放宽（「自己挑一个」要列全，40 条不够）', () => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ cmd: 'C:\\p' + i + '.exe' }))
+  assert.equal(rankCandidates(many, 'apps', 120).length, 120)
+  assert.equal(rankCandidates(many, 'apps').length, 40, '不传还是老口径')
+})
+
+/* ---------------- installedApps：不限资源类型的「本机有哪些程序」 ---------------- */
+
+test('installedApps：手挑过的记录按条数排在最前（桶是按资源类型分的，要全部并进来）', () => {
+  // 这是补测试时抓到的一个真 bug：合并 learned 时把 { file:[…], folder:[…] } 原样
+  // 传回 mergeLearned，而它是按 mem[type] 取桶的（type='apps'），于是所有手挑记录
+  // 静默消失 —— 用户明明挑过 Typora，「从已安装应用里挑」里却一个都看不到。
+  const out = installedApps({
+    platform: 'linux', // 不读注册表：这台机器没装什么也不影响断言
+    learned: {
+      file: [{ label: 'Typora', cmd: 'D:\\Typora.exe', count: 3 }],
+      folder: [{ label: 'VS Code', cmd: 'C:\\Code.exe', count: 1 }],
+    },
+  })
+  const labels = out.map((c) => c.label)
+  assert.ok(labels.indexOf('Typora') === 0, '挑得最多的排第一，实际：' + labels.join(', '))
+  assert.ok(labels.includes('VS Code'), '别的类型的桶也要并进来')
+  assert.equal(out.filter((c) => /typora/i.test(c.cmd)).length, 1, '不许出两条')
+  assert.equal(out[0].learned, true)
+})
+
+test('installedApps：同一个 exe 在多个桶里也只出一条', () => {
+  const out = installedApps({
+    platform: 'linux',
+    learned: {
+      file: [{ label: 'Typora', cmd: 'D:\\Typora.exe', count: 2 }],
+      folder: [{ label: 'Typora', cmd: 'd:\\typora.EXE', count: 1 }],
+    },
+  })
+  assert.equal(out.filter((c) => /typora/i.test(c.cmd)).length, 1)
+})
+
+test('installedApps：什么都不给也不炸', () => {
+  assert.ok(Array.isArray(installedApps()))
+  assert.ok(Array.isArray(installedApps({})))
+  assert.ok(Array.isArray(installedApps({ platform: 'linux', learned: null })))
 })
 
 /* ---------------- isLikelyApp / prettyLabel 的补充 ---------------- */

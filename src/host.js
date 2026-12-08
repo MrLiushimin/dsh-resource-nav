@@ -25,7 +25,7 @@ import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf,
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { mergePresetGroups } from './core/presets.js'
 import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
-import { candidatesFor } from './host/openers.js'
+import { candidatesFor, installedApps } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
@@ -392,9 +392,15 @@ export default {
           // 把用户自己挑过的程序并进来（挑过的排前面），
           // 枚举清单一定不全——绿色版软件、刚装还没进 App Paths 的都会漏。
           const learned = store.load().settings?.learned?.openers || {}
-          const list = candidatesFor({ platform, type, target, learned })
+          // apps=1：要的是「这台机器上装了哪些应用」，不是「这个类型该用谁打开」。
+          // 两者不能混（用户原话：「我要所有可以选应用的地方,都要可以从已安装应用里选」）——
+          // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
+          // 而「我知道要用哪个，让我自己挑」正好需要反过来：全部列出来。
+          const wantApps = q.get('apps') === '1' || q.get('apps') === 'true'
+          const list = wantApps ? installedApps({ platform, learned }) : candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
+            scope: wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',

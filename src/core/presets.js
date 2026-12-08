@@ -24,22 +24,30 @@
 const ID_PREFIX = 'nd_preset_'
 
 /**
- * 七个一级分组。
+ * 八个一级分组。
  *
- * 为什么是这七个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
- * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文本 / 常用网站 / 备用），
+ * 为什么是这八个、为什么这个顺序：这正好是作者自己用了一年之后稳定下来的
+ * 顶层结构（项目 / 工具 / 书签栏 / 目录 / 文件 / 文本 / 常用网站 / 备用），
  * 覆盖了资源导航的六种类型 —— 项目=文件夹、工具=应用、书签栏=网址、
- * 目录=文件夹、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
+ * 目录=文件夹、文件=文档、文本=片段、常用网站=网址、备用=不想归类但又不想删的。
  * 顺序按「一天里点得最多的排在前面」。
+ *
+ * 「文件」是后来补的：一开始「目录」什么都放（文件夹也放、单个文档也放），
+ * 用了两周之后作者自己要一层「这个组里只有单个文档」的区分。补的时候
+ * 顺带把 order 从 0..6 重排成 0..7、让它紧跟「目录」—— 追加到最末尾
+ * 也能跑，但左栏顺序会变成「目录 / 文本 / … / 文件」，读起来像漏了一个。
  */
 export const PRESET_GROUPS = [
   { key: 'project', icon: '🚀', order: 0, name: { zh: '项目', en: 'Projects' } },
   { key: 'tool', icon: '🛠', order: 1, name: { zh: '工具', en: 'Tools' } },
   { key: 'bookmark', icon: '🌐', order: 2, name: { zh: '书签栏', en: 'Bookmarks' } },
   { key: 'folder', icon: '📁', order: 3, name: { zh: '目录', en: 'Folders' } },
-  { key: 'text', icon: '📝', order: 4, name: { zh: '文本', en: 'Snippets' } },
-  { key: 'site', icon: '⭐', order: 5, name: { zh: '常用网站', en: 'Sites' } },
-  { key: 'spare', icon: '📦', order: 6, name: { zh: '备用', en: 'Spare' } },
+  // 「文件」和「目录」是一对，挨着放。用户自己补上这个分组、并要求它进默认清单，
+  // 说明「目录」只放文件夹、「文件」放单个文档这种分法是有人真在用的。
+  { key: 'file', icon: '📖', order: 4, name: { zh: '文件', en: 'Files' } },
+  { key: 'text', icon: '📝', order: 5, name: { zh: '文本', en: 'Snippets' } },
+  { key: 'site', icon: '⭐', order: 6, name: { zh: '常用网站', en: 'Sites' } },
+  { key: 'spare', icon: '📦', order: 7, name: { zh: '备用', en: 'Spare' } },
 ]
 
 export function presetNodeId(key) {

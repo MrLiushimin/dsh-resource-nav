@@ -3143,17 +3143,38 @@ window.__ModuleLoader__.load({
       }
 
       // 「应用」类型不该让人手抄 exe 路径。本机已经枚举好了（App Paths），
-      // 这里直接给一份可点的清单，点一下把路径和名字填进来。
+      // 这里直接给一份可点的清单。
+      //
+      // 但清单的**用途要分清**（用户原话：「目前只有应用类型的明细,才可以从
+      // 已安装应用里选;我要所有可以选应用的地方,都要可以从已安装应用里选,
+      // 或者挑打开程序」）：同一个清单，点下去的后果有两种 ——
+      //   · 这条明细本身就是应用     → 挑的是「它是什么」，会改 target 和 type
+      //   · 这条明细是文件/文件夹/网址 → 挑的是「用谁来打开」，只改打开程序
+      // 所以请求里带 apps=1（问「本机装了哪些应用」），而不是按类型要候选 ——
+      // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
+      // 而「我知道要用哪个，让我自己挑」正好需要全部列出来。
       function loadApps() {
         setApps({ loading: true, list: [] })
-        rawFetch('opener-candidates?type=app&target=')
+        rawFetch('opener-candidates?apps=1')
           .then(function (r) { return r.json() })
           .then(function (j) { setApps({ loading: false, list: (j && j.candidates) || [] }) })
           .catch(function () { setApps({ loading: false, list: [] }) })
       }
 
       function pickApp(c) {
-        setForm(Object.assign({}, form, { type: 'app', target: c.cmd, title: form.title || c.label }))
+        // 应用类型：挑的就是这条明细本身（沿用原来的语义）。
+        if (form.type === 'app') {
+          setForm(Object.assign({}, form, { type: 'app', target: c.cmd, title: form.title || c.label }))
+          setApps({ loading: false, list: [] })
+          return
+        }
+        // 其它类型：挑的是「用它打开这条明细」。**绝不能顺手把 type 改成 app** ——
+        // 那正是之前的 bug：想给一个 .md 指定 Typora，结果文件变成了「应用」。
+        confirmOpener(c, function () {
+          setOpener(c)
+          setCands({ loading: false, list: [c].concat(candList.list.filter(function (x) { return x.cmd !== c.cmd })) })
+          req('learn', { method: 'POST', body: { kind: 'opener', type: form.type, cmd: c.cmd, label: c.label } }).catch(function () {})
+        })
         setApps({ loading: false, list: [] })
       }
 
@@ -3323,8 +3344,17 @@ window.__ModuleLoader__.load({
         appList.list.length
           ? h(
               'div',
-              { className: 'rnv-applist' },
-              h('div', { className: 'rnv-applist-h' }, T('点一个就用它（共 ') + appList.list.length + T(' 个已安装应用）')),
+              { className: 'rnv-applist', 'data-testid': 'applist' },
+              // 两种用途的说明必须分开写：同一个清单点下去，应用类型是「把它设成这条明细」，
+              // 其它类型是「用它打开这条明细」。只说「点一个就用它」的话，用户给 .md
+              // 挑 Typora 时会以为文件内容被换掉了。
+              h(
+                'div',
+                { className: 'rnv-applist-h' },
+                form.type === 'app'
+                  ? T('点一个就用它（共 ') + appList.list.length + T(' 个已安装应用）')
+                  : T('点一个就用它打开这条（共 ') + appList.list.length + T(' 个已安装应用，会先问你一句）'),
+              ),
               appList.list.map(function (c, i) {
                 return h('button', { key: c.cmd + i, className: 'rnv-chip', onClick: function () { pickApp(c) }, title: c.cmd }, c.label)
               }),
@@ -3359,7 +3389,16 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: form.pinned, onChange: function (e) { upd('pinned', e.target.checked) } }),
             T('置顶')),
           h('button', { className: 'rnv-btn', onClick: loadCands }, candList.loading ? T('查找中…') : T('可选打开程序')),
-          h('button', { className: 'rnv-btn', onClick: loadApps }, appList.loading ? T('读取中…') : T('从已安装应用里选')),
+          // 「从已安装应用里选」对任何类型都要在（用户原话：「我要所有可以选应用
+          // 的地方,都要可以从已安装应用里选」）。label 按用途说清楚：应用类型是
+          // 「把这条设成它」，其它类型是「用它打开这条」。
+          h(
+            'button',
+            { className: 'rnv-btn', onClick: loadApps, 'data-testid': 'btn-apps' },
+            appList.loading
+              ? T('读取中…')
+              : (form.type === 'app' ? T('从已安装应用里选') : T('用已安装的应用打开')),
+          ),
           // 「自己找」：枚举清单一定不全。挑完会顺手记进 learned，
           // 下次同一类型的候选里就能直接点到。
           browseBusy
@@ -3777,6 +3816,39 @@ window.__ModuleLoader__.load({
 
       // 条目菜单要异步问「这个类型能用哪些程序打开」。卡片和列表行共用这一处：
       // 之前列表行是内联写的、漏了 fetch，菜单永远停在「查找可用程序…」。
+      //
+      // 同理，「从已安装应用里挑」也要异步问，而且和上面那份候选**分开取**：
+      // 一份是按类型算的（有倾向），一份是本机装了什么的全部（没倾向）。
+      function toggleInstalledApps(item) {
+        var mm = menu
+        var already = Boolean(mm && mm.showApps)
+        if (already) {
+          setMenu(function (mm) { return mm ? Object.assign({}, mm, { showApps: false }) : mm })
+          return
+        }
+        setMenu(function (mm) {
+          return mm && mm.kind === 'item' && mm.item && mm.item.id === item.id
+            ? Object.assign({}, mm, { showApps: true, appsLoading: true, apps: mm.apps || [] })
+            : mm
+        })
+        rawFetch('opener-candidates?apps=1')
+          .then(function (r) { return r.json() })
+          .then(function (j) {
+            setMenu(function (mm) {
+              return mm && mm.kind === 'item' && mm.item && mm.item.id === item.id
+                ? Object.assign({}, mm, { showApps: true, appsLoading: false, apps: (j && j.candidates) || [] })
+                : mm
+            })
+          })
+          .catch(function () {
+            setMenu(function (mm) {
+              return mm && mm.kind === 'item' && mm.item && mm.item.id === item.id
+                ? Object.assign({}, mm, { showApps: true, appsLoading: false, apps: [] })
+                : mm
+            })
+          })
+      }
+
       function openItemMenu(item, x, y) {
         if (item.type === 'cmd' || item.type === 'text') {
           openMenu({ x: x, y: y, kind: 'item', item: item })
@@ -5381,6 +5453,32 @@ window.__ModuleLoader__.load({
             }
             if (item.openers && item.openers.length) {
               kidsOut.push(menuBtn(T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }, { sub: true }))
+            }
+          }
+          // 「从已安装应用里挑」—— 主动挑，不是等人从候选里认。
+          //
+          // 为什么单列一项而不是并进上面的子菜单（用户原话：「我要所有可以选应用
+          // 的地方,都要可以从已安装应用里选,或者挑打开程序」）：上面那份是按类型算的
+          // 候选（网址只给浏览器、文件夹只给编辑器），有倾向；而「我知道要用哪个」
+          // 需要的正是反过来 —— 本机装了什么都列出来。两者的取数不同，混一起会互相削弱。
+          kidsOut.push(menuBtn((m.showApps ? '▾ ' : '▸ ') + (m.appsLoading ? T('读取已安装的应用…') : T('🔍 从已安装应用里挑')), function () {
+            toggleInstalledApps(item)
+          }))
+          if (m.showApps) {
+            if (m.appsLoading) {
+              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('正在列本机装了哪些应用…')))
+            } else if (!(m.apps || []).length) {
+              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('没读到已安装的应用（可能是这台机器没登记 App Paths）')))
+            } else {
+              var appBox = (m.apps || []).map(function (c, i) {
+                var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
+                return menuBtn(
+                  (current ? '✓ ' : '') + c.label + (c.learned ? T(' · 你挑过的') : ''),
+                  function () { saveAsOpener(item, c, 0, [c]) },
+                  { key: 'a' + i, current: current, sub: true },
+                )
+              })
+              kidsOut.push(h('div', { className: 'rnv-menu-cands', 'data-testid': 'menu-apps' }, appBox))
             }
           }
         }

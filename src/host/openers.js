@@ -205,7 +205,7 @@ export function prettyLabel(cmd, fallback) {
 }
 
 /** 只留「像个可执行文件」的项，并按类型排个序 */
-export function rankCandidates(list, type) {
+export function rankCandidates(list, type, limit = 40) {
   const seen = new Set()
   const out = []
   for (const c of list || []) {
@@ -224,7 +224,7 @@ export function rankCandidates(list, type) {
   if (type === 'app') {
     out.sort((a, b) => (/\.exe$/i.test(b.cmd) ? 1 : 0) - (/\.exe$/i.test(a.cmd) ? 1 : 0))
   }
-  return out.slice(0, 40)
+  return out.slice(0, limit)
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -471,6 +471,47 @@ export function candidatesFor({ platform, type, target, learned }) {
 
   for (const a of listMacApps()) found.push(a)
   return mergeLearned(rankCandidates(found, type), learned, type)
+}
+
+/**
+ * 本机装了哪些应用 —— 不限资源类型。
+ *
+ * 和 candidatesFor 的区别：那个回答「这条资源按类型该用哪些程序打开」，
+ * 网址只给浏览器、文件夹只给编辑器，是有倾向的。这一个回答的是「这台机器上
+ * 有哪些 exe」，因为它服务的是另一种意图：「我知道要用哪个程序打开，让我自己挑」。
+ *
+ * 为什么单独留一条口子（用户原话：「目前只有应用类型的明细,才可以从已安装应用
+ * 里选;我要所有可以选应用的地方,都要可以从已安装应用里选」）：之前的
+ * 「从已安装应用里选」走的是 candidatesFor({type:'app'})，而它的副作用是
+ * 调用点把这条明细的 type 改成了 'app' —— 想给一个 .md 文件指定用 Typora 打开，
+ * 结果文件变成了「应用」。这两个意图必须分开。
+ *
+ * learned 里用户手挑过的照样并进来并排在最前（和 candidatesFor 同一套理由：
+ * 枚举一定不全，挑过一次的必须留在可选项里）。
+ */
+export function installedApps({ platform, learned } = {}) {
+  const found = []
+  for (const a of listKnownApps(platform)) found.push(a)
+  for (const a of listMacApps()) found.push(a)
+  // 手挑过的记录是按资源类型分桶的（file / folder / app …）。这里没有「这条资源
+  // 是什么类型」可言，所以把**所有桶**并进来——用户在给 .md 指定过 Typora 之后，
+  // 下一次给 .txt 也能直接选到它。不能图省事传 type='*'：mergeLearned 里
+  // `bucketOf(type).concat(bucketOf('*'))` 会让 '*' 桶出现两遍、候选里重复两条。
+  //
+  // 但合并之后必须挂在**一个叫 'apps' 的桶**上交回去：mergeLearned 是按
+  // `mem[type]` 取桶的，直接把 { file:[…], folder:[…] } 原样传进去，它找
+  // `mem['apps']` 什么也找不到 → 整段手挑记录静默丢掉（这条是补测试时抓到的：
+  // 用户挑过的 Typora 在「从已安装应用里挑」里根本不出现）。
+  let all = null
+  if (learned && typeof learned === 'object') {
+    const flat = []
+    for (const k of Object.keys(learned)) {
+      if (!Array.isArray(learned[k])) continue
+      for (const m of learned[k]) flat.push(m)
+    }
+    if (flat.length) all = { apps: flat }
+  }
+  return mergeLearned(rankCandidates(found, 'apps', 120), all, 'apps')
 }
 
 export function clearOpenerCache() {

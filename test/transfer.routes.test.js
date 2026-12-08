@@ -19,7 +19,7 @@ function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
 }
 
-const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
 
 async function fresh(opts = {}) {
   const home = tmpHome()

@@ -708,4 +708,19 @@ export const DICT_EN = {
   ' 条（可勾掉不要的）': ' items (uncheck the ones you do not want)',
   '全要': 'Take all',
   '全不要': 'Take none',
+
+  /* ---------------- 客户端 · 已安装应用清单（编辑器 + 右键菜单） ----------------
+   * 「从已安装应用里挑打开程序」这条路和「候选程序」是两份数据：候选按类型算
+   * （有倾向），这份是本机装了什么的全部。文案成对出现，别只加一半 ——
+   * 半句英文夹半句中文比全中文更难看。
+   */
+  '点一个就用它打开这条（共 ': 'Click one to open this item (',
+  ' 个已安装应用，会先问你一句）': ' installed apps — you will be asked first)',
+  '用已安装的应用打开': 'Open with an installed app',
+  '读取已安装的应用…': 'Reading installed apps…',
+  '🔍 从已安装应用里挑': '🔍 Pick from installed apps',
+  '正在列本机装了哪些应用…': 'Listing the apps installed on this machine…',
+  '没读到已安装的应用（可能是这台机器没登记 App Paths）': 'No installed apps found (this machine may not register App Paths)',
+  ' · 你挑过的': ' · picked by you',
+
 }

@@ -20,19 +20,21 @@ function tmpHome() {
   return d
 }
 
-/** 新库里自带的那七个默认分组（见 src/core/presets.js） */
-const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+/** 新库里自带的那八个默认分组（见 src/core/presets.js） */
+const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare'].map(
+  (k) => 'nd_preset_' + k,
+)
 
 async function fresh(opts = {}) {
   const home = tmpHome()
   const p = await mountPlugin({ dshHome: home, ...opts })
-  // 要不要清空那七个默认分组，取决于这条用例在验什么：
+  // 要不要清空那八个默认分组，取决于这条用例在验什么：
   //
   //   · 验「我自己建的分组/条目的形状」—— 必须 empty:true。不清的话
-  //     底下永远多着七个，`nodes.length === 1` 这种断言会莫名其妙红，
+  //     底下永远多着八个，`nodes.length === 1` 这种断言会莫名其妙红，
   //     而红的原因和它想验的东西一点关系都没有。
   //   · 验「新库长什么样」「删掉会不会自己长回来」—— 不能 empty，
-  //     那七个正是被测对象。
+  //     那八个正是被测对象。
   if (opts.empty) {
     for (const id of PRESET_IDS) await p.call('node', { method: 'POST', body: { id, delete: true } })
   }
@@ -61,7 +63,7 @@ test('preset/restore：删光了能补回来，补的是缺的几个，不是整
   const r = await call('preset/restore', { method: 'POST', body: {} })
   assert.equal(r.status, 200, JSON.stringify(r.json))
   assert.deepEqual(r.json.added.map((x) => x.id).sort(), ['nd_preset_bookmark', 'nd_preset_project', 'nd_preset_tool'])
-  assert.equal(r.json.skipped, 4, '四个都还在：folder(改过名的) + text + site + spare')
+  assert.equal(r.json.skipped, 5, '五个都还在：folder(改过名的) + file + text + site + spare')
 
   const folder = r.json.nodes.find((n) => n.id === 'nd_preset_folder')
   assert.equal(folder.name, '目录·我改的', '已有分组的一个字段都不能动 —— 名字被还原冲掉，这按钮就没人敢点了')
@@ -71,7 +73,7 @@ test('preset/restore：删光了能补回来，补的是缺的几个，不是整
   const again = await call('preset/restore', { method: 'POST', body: {} })
   assert.equal(again.status, 200)
   assert.deepEqual(again.json.added, [], '连点两次不该长出第二批')
-  assert.equal(again.json.skipped, 7)
+  assert.equal(again.json.skipped, 8)
 })
 
 test('preset/restore：我自己就有个叫「项目」的分组，就不再给我补一个同名的', async () => {
@@ -88,6 +90,34 @@ test('preset/restore：我自己就有个叫「项目」的分组，就不再给
     '按名字判重：两个都叫「项目」会让人不知道该点哪个',
   )
   assert.ok(!r.json.added.some((x) => x.id === 'nd_preset_project'))
+})
+
+test('preset/restore：我自己就有个叫「文件」的分组，就不再给我补一个同名的', async () => {
+  // 「文件」是后来补进默认清单的（用户自己先建了一个叫「文件」的分组，然后要求
+  // 它也成为默认分组之一）。所以这条要专门验一次：还原之后左栏里只能有一个
+  // 「文件」—— 一个是他自己的（图标/顺序/里面的东西都在），一个是预设的，
+  // 两个并存会让人不知道该点哪个。
+  const { call } = await fresh()
+  await call('node', { method: 'POST', body: { id: 'nd_preset_file', delete: true } })
+  const mine = await call('node', { method: 'POST', body: { name: '文件', icon: '📖' } })
+  assert.equal(mine.status, 200)
+
+  const r = await call('preset/restore', { method: 'POST', body: {} })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.nodes.filter((n) => n.name === '文件').length, 1)
+  assert.ok(!r.json.added.some((x) => x.id === 'nd_preset_file'))
+  // 我那个分组一个字段都没被改
+  const kept = r.json.nodes.find((n) => n.name === '文件')
+  assert.equal(kept.icon, '📖')
+})
+
+test('新库自带的分组里也有「文件」——它和「目录」是一对', async () => {
+  const { call } = await fresh()
+  const r = await call('state')
+  const names = r.json.nodes.filter((n) => n.parentId == null).map((n) => n.name)
+  assert.ok(names.includes('文件'), '八个默认分组里要有「文件」，实际：' + names.join(', '))
+  assert.ok(names.includes('目录'))
+  assert.equal(names.length, 8)
 })
 
 test('语言：带 ?lang=en，报错就是英文；不带就是中文', async () => {
@@ -170,10 +200,10 @@ test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）'
   assert.equal(r.status, 200)
   assert.equal(r.json.schemaVersion, 1)
   assert.deepEqual(r.json.items, [])
-  assert.equal(r.json.nodes.length, 7, '新库自带七个默认分组')
-  assert.equal(r.json.stats.nodes, 7)
+  assert.equal(r.json.nodes.length, 8, '新库自带八个默认分组')
+  assert.equal(r.json.stats.nodes, 8)
   assert.equal(r.json.stats.items, 0)
-  assert.equal(r.json.flatNodes.length, 7)
+  assert.equal(r.json.flatNodes.length, 8)
   assert.deepEqual(r.json.stats.byType, {})
   assert.deepEqual(r.json.tags, [])
   assert.ok(['win32', 'darwin', 'linux'].includes(r.json.platform))
@@ -182,18 +212,18 @@ test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）'
 test('新库的默认分组：能改名、能删、删光了也不会自己长回来', async () => {
   const { call } = await fresh()
   const first = (await call('state')).json.nodes
-  assert.equal(first.length, 7)
+  assert.equal(first.length, 8)
 
   // 手动删掉一个（不带 cascade 也不会报错：它底下本来就没有东西）
   const del = await call('node', { method: 'POST', body: { id: 'nd_preset_text', delete: true } })
   assert.equal(del.status, 200)
-  assert.equal(del.json.nodes.length, 6)
+  assert.equal(del.json.nodes.length, 7)
   assert.ok(!del.json.nodes.some((n) => n.id === 'nd_preset_text'))
 
-  // 关键：读回来还是 6 个。normalizeState 里不能有「缺了就补」的逻辑 ——
+  // 关键：读回来还是 7 个。normalizeState 里不能有「缺了就补」的逻辑 ——
   // 那样这个分组永远删不掉，用户会以为按钮坏了。
   const again = await call('state')
-  assert.equal(again.json.nodes.length, 6)
+  assert.equal(again.json.nodes.length, 7)
 })
 
 test('路径空串与 state 等价（集合代理可能不带尾段）', async () => {
@@ -517,6 +547,18 @@ test('opener-candidates 返回候选列表与平台默认说明', async () => {
   assert.equal(r.status, 200)
   assert.ok(r.json.defaults.folder)
   assert.ok(Array.isArray(r.json.candidates))
+})
+
+test('opener-candidates?apps=1：问的是「本机装了哪些应用」，跟资源是什么类型无关', async () => {
+  const { call } = await fresh()
+  const r = await call('opener-candidates?apps=1')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.scope, 'apps', '要能分辨这是「全部应用」还是「按类型算的候选」')
+  assert.ok(Array.isArray(r.json.candidates))
+  // 按类型那条老路还在，且没有被 apps=1 影响
+  const t = await call('opener-candidates?type=folder&target=D%3A%5Cworkspace')
+  assert.equal(t.json.scope, 'type')
+  assert.ok(t.json.defaults.folder)
 })
 
 test('import replace 模式覆盖，并回报修了什么', async () => {
