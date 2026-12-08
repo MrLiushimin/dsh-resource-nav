@@ -104,6 +104,9 @@ test('dist 下的每张图都被某个文件引用（没人引用的图会白占
     try { texts.push(fs.readFileSync(p, 'utf8')) } catch { /* 读不到就跳过 */ }
   }
   collect(path.join(root, 'README.md'))
+  // 中文版 README 同样是交付物，它引的图也算被引用（否则多语言 README 各自
+  // 提不同的图时会误报孤儿）。
+  collect(path.join(root, 'README_ZH.md'))
   collect(path.join(root, 'package.json'))
   for (const dir of ['docs', 'src', 'scripts', 'test']) {
     const abs = path.join(root, dir)

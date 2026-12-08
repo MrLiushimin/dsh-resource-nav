@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 300" width="640" height="300" role="img" aria-label="Resource navigation: a group tree on the left, resources on the right">
   <rect width="640" height="300" fill="#f6f8fa"/>
 
-  <!-- 面板外框 -->
+  <!-- panel frame -->
   <rect x="24" y="20" width="592" height="260" rx="10" fill="#ffffff" stroke="#d8dee6"/>
 
-  <!-- 顶栏 -->
+  <!-- top bar -->
   <rect x="24" y="20" width="592" height="40" rx="10" fill="#eef2f7"/>
   <rect x="24" y="50" width="592" height="10" fill="#eef2f7"/>
   <rect x="40" y="32" width="86" height="14" rx="7" fill="#1f5f8b"/>
@@ -12,7 +12,7 @@
   <circle cx="164" cy="39" r="4" fill="#9aa8b8"/>
   <rect x="540" y="32" width="60" height="14" rx="7" fill="#cfd8e3"/>
 
-  <!-- 左栏分组树（三级缩进，表示可无限嵌套） -->
+  <!-- left column: group tree, three levels deep (nesting is unlimited) -->
   <rect x="24" y="60" width="196" height="220" fill="#fbfcfd"/>
   <rect x="219" y="60" width="1" height="220" fill="#e6ebf1"/>
 
@@ -37,7 +37,7 @@
   <rect x="40" y="228" width="12" height="12" rx="3" fill="#1f5f8b"/>
   <rect x="60" y="231" width="70" height="7" rx="3.5" fill="#33475b"/>
 
-  <!-- 右栏：资源卡片网格 -->
+  <!-- right column: resource card grid -->
   <rect x="240" y="76" width="172" height="86" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
   <circle cx="264" cy="100" r="11" fill="#ffd166"/>
   <rect x="256" y="120" width="120" height="7" rx="3.5" fill="#33475b"/>

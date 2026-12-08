@@ -2,9 +2,14 @@
   "name": "dsh-resource-nav",
   "version": "0.1.0",
   "license": "MIT",
+  "author": "MrLiushimin",
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@47.106.136.163:10022/liushimin/dsh-resource-nav.git"
+    "url": "git+https://github.com/MrLiushimin/dsh-resource-nav.git"
+  },
+  "homepage": "https://github.com/MrLiushimin/dsh-resource-nav#readme",
+  "bugs": {
+    "url": "https://github.com/MrLiushimin/dsh-resource-nav/issues"
   },
   "publishConfig": {
     "access": "public"
@@ -29,6 +34,7 @@
     "cordis.patch.yml",
     "icon.svg",
     "README.md",
+    "README_ZH.md",
     "LICENSE"
   ],
   "scripts": {
@@ -78,7 +84,11 @@
     "dsh",
     "deepseek-harness",
     "dsh-plugin",
-    "workbench"
+    "workbench",
+    "bookmarks",
+    "resource-manager",
+    "launcher",
+    "open-with"
   ],
   "icon": "./icon.svg"
 }

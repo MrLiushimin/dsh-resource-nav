@@ -66,9 +66,9 @@ if (clear) {
 const projects = await makeNode('项目', null, '🚀')
 const deepseek = await makeNode('DeepSeek 相关', projects, '📦')
 
-await makeItem({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek', title: '工作区根目录', tags: ['工作区'], note: '所有本地项目的父目录' }, projects)
-await makeItem({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek\\workbench-hub', title: 'workbench-hub 集合插件', tags: ['插件', '工作区'] }, projects)
-await makeItem({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek\\resource-nav', title: '资源导航（本插件）', tags: ['插件'], pinned: true }, deepseek)
+await makeItem({ type: 'folder', target: 'D:\\work', title: '工作区根目录', tags: ['工作区'], note: '所有本地项目的父目录' }, projects)
+await makeItem({ type: 'folder', target: 'D:\\work\\workbench-hub', title: 'workbench-hub 集合插件', tags: ['插件', '工作区'] }, projects)
+await makeItem({ type: 'folder', target: 'D:\\work\\dsh-resource-nav', title: '资源导航（本插件）', tags: ['插件'], pinned: true }, deepseek)
 await makeItem({ type: 'url', target: 'https://github.com/deepseek-ai', title: 'DeepSeek GitHub', tags: ['参考', '开发'] }, deepseek)
 
 const sites = await makeNode('常用网站', null, '🌐')

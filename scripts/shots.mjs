@@ -56,8 +56,8 @@ async function seed() {
   const web = await node('常用网站', '🌐')
   const tool = await node('系统工具', '🛠')
 
-  await item({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek\\resource-nav', title: '资源导航（本插件）', nodeId: proj, tags: ['插件'], pinned: true })
-  await item({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek\\workbench-hub', title: 'workbench-hub 集合插件', nodeId: proj, tags: ['插件', '工作区'] })
+  await item({ type: 'folder', target: 'D:\\work\\dsh-resource-nav', title: '资源导航（本插件）', nodeId: proj, tags: ['插件'], pinned: true })
+  await item({ type: 'folder', target: 'D:\\work\\workbench-hub', title: 'workbench-hub 集合插件', nodeId: proj, tags: ['插件', '工作区'] })
   await item({ type: 'url', target: 'https://github.com/deepseek-ai', title: 'DeepSeek GitHub', nodeId: ds, tags: ['参考', '开发'], pinned: true })
   await item({ type: 'url', target: 'https://github.com', title: 'GitHub', nodeId: web, tags: ['开发'] })
   await item({ type: 'url', target: 'https://stackoverflow.com', title: 'Stack Overflow', nodeId: web, tags: ['开发', '参考'] })
@@ -66,7 +66,7 @@ async function seed() {
   await item({ type: 'folder', target: 'C:\\Windows\\System32', title: 'System32', nodeId: tool, tags: ['系统'] })
   await item({ type: 'cmd', target: 'dir', title: '列当前目录（命令示例）', nodeId: tool, tags: ['命令'] })
   await item({ type: 'text', target: '这是一条纯文本片段：点一下会复制到剪贴板。', title: '文本片段示例', nodeId: tool, tags: ['示例'] })
-  await item({ type: 'folder', target: 'D:\\workspace-exercise\\deepseek', title: '工作区根目录', nodeId: null, tags: ['工作区'] })
+  await item({ type: 'folder', target: 'D:\\work', title: '工作区根目录', nodeId: null, tags: ['工作区'] })
   await item({ type: 'url', target: 'https://www.deepseek.com', title: 'DeepSeek 官网', nodeId: null, tags: ['参考'] })
   return { proj, ds, web, tool }
 }

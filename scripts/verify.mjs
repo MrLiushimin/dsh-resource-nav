@@ -41,7 +41,7 @@ check(!!(pkg.engines && pkg.engines.node), '声明了 engines.node')
 
 // §6.6 / §2.1.10：`private: true` 会直接挡掉 npm publish（插件中心抓不到），
 // 而 repository 是插件中心认「这东西从哪来的」的唯一字段。
-// 这两条以前只写在 docs/规范符合性对照表.md 里 —— 一句没有人执行的承诺。
+// 这两条以前只写在开发笔记里 —— 一句没有人执行的承诺。
 // 判据放在这里才有人执行：删掉字段，`npm run verify` 立刻红。
 check(pkg.private !== true, 'package.json 不是 private（§6.6：private 会挡掉 npm publish）')
 check(
@@ -218,6 +218,10 @@ const collectRef = (abs) => {
   try { refTexts.push(fs.readFileSync(abs, 'utf8')) } catch { /* 读不到跳过 */ }
 }
 collectRef(path.join(ROOT, 'README.md'))
+// README_ZH.md 是 README.md 的中文版，也是交付物（`files` 里会带出去）。
+// 它引的图同样算「被引用」—— 否则中文版写了一句英文版没提的图名,
+// 那张图就会被判成孤儿，明明有人在用。
+collectRef(path.join(ROOT, 'README_ZH.md'))
 collectRef(path.join(ROOT, 'package.json'))
 for (const dir of ['docs', 'src', 'scripts', 'test']) {
   const abs = path.join(ROOT, dir)
