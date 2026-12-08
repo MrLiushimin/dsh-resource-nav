@@ -84,6 +84,52 @@ export function makeT(lang) {
 }
 
 /**
+ * 翻一条「拼出来的」文案。
+ *
+ * 有些报错是 `'目标分组不存在：' + id` 这样拼的 —— 整句在字典里查不到（id 是变量），
+ * 但**前缀**查得到。`t()` 只认整句，这些句子就会原样吐中文，英文界面里正好是最该
+ * 看懂的那句成了方块字（真在探针里抓到过）。
+ *
+ * 规则：先当整句查；查不到就找**最长的、在字典里的前缀**翻掉，剩下的原样接上；
+ * 再不行找最长后缀；两个方向各来几轮（`这个平台（linux）还没接…` 就是
+ * 「前缀 + 变量 + 后缀」三段，一轮只能翻一头）。
+ *
+ * 为什么按「最长前缀」而不是「随便一个前缀」：`'没有这张图：'` 与 `'没有这个分组：'`
+ * 共享开头两个字，按短前缀切会切在词中间，翻出来是半句英文加半句中文。
+ */
+export function phrase(lang, text) {
+  const src = String(text == null ? '' : text)
+  if (lang !== 'en' || !src) return src
+  if (DICT_EN[src]) return DICT_EN[src]
+
+  const keys = Object.keys(DICT_EN)
+  let out = src
+  for (let round = 0; round < 4; round += 1) {
+    let best = ''
+    for (const k of keys) {
+      if (!k || k.length <= best.length) continue
+      if (out.startsWith(k)) best = k
+    }
+    let changed = false
+    if (best) {
+      out = DICT_EN[best] + out.slice(best.length)
+      changed = true
+    }
+    let tail = ''
+    for (const k of keys) {
+      if (!k || k.length <= tail.length) continue
+      if (out.endsWith(k)) tail = k
+    }
+    if (tail && !(best && tail === best)) {
+      out = out.slice(0, out.length - tail.length) + DICT_EN[tail]
+      changed = true
+    }
+    if (!changed) break
+  }
+  return out
+}
+
+/**
  * 从 HTTP 请求里猜语言。
  *
  * 优先级：`?lang=en` > body.lang > `accept-language` 头 > 存档设置 > 默认。

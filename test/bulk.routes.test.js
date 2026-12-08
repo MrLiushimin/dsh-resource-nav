@@ -168,6 +168,17 @@ test('批量移动：目标分组不存在 → 404，别静默挪到根上', asy
   assert.match(r.json.error, /目标分组不存在/)
 })
 
+test('批量移动：拼出来的报错在英文界面里也不许露中文（id 是变量，整句查不到字典）', async () => {
+  const { call } = await fresh()
+  const a = await mkItem(call, '甲')
+  const en = await call('item/bulk?lang=en', { method: 'POST', body: { ids: [a], nodeId: 'nd_nope' } })
+  assert.equal(en.status, 404)
+  // `'目标分组不存在：' + id` —— 整句不在字典里，只有前缀查得到。
+  // 不走 phrase() 的话这里会是中文，而英文界面上最该看懂的就是这一句。
+  assert.match(String(en.json.error || ''), /^Target group not found: nd_nope$/)
+  assert.doesNotMatch(String(en.json.error || ''), /[\u4e00-\u9fa5]/)
+})
+
 test('一半 id 已经不存在：不报错，但如实回 missing', async () => {
   const { call } = await fresh()
   const a = await mkItem(call, '甲')

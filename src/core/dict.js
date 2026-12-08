@@ -17,15 +17,15 @@
 
 export const DICT_EN = {
   /* ---------------- host · 通用 ---------------- */
-  未授权: 'Not authorized',
-  内部错误: 'Internal error',
-  请求体过大: 'Request body too large',
+  '未授权': 'Not authorized',
+  '内部错误': 'Internal error',
+  '请求体过大': 'Request body too large',
   '请求体不是合法 JSON': 'Request body is not valid JSON',
 
   /* ---------------- host · 条目 / 分组 ---------------- */
-  条目不存在: 'Item not found',
+  '条目不存在': 'Item not found',
   '分组不存在：': 'Group not found: ',
-  没有这个分组: 'No such group',
+  '没有这个分组': 'No such group',
   '没有这个分组：': 'No such group: ',
   '没有这个条目：': 'No such item: ',
   '没有这个接口：': 'No such endpoint: ',
@@ -43,9 +43,9 @@ export const DICT_EN = {
   '分组「{0}」的父分组 {1} 不存在，已挂到根': 'Group "{0}" had a missing parent ({1}); moved to root',
   '分组「{0}」的父分组是自己，已挂到根': 'Group "{0}" was its own parent; moved to root',
   '分组「{0}」的父分组链成环，已挂到根': 'Group "{0}" had a cyclic parent chain; moved to root',
-  未命名分组: 'Untitled group',
-  未命名: 'Untitled',
-  未命名文件夹: 'Untitled folder',
+  '未命名分组': 'Untitled group',
+  // （已删重复的裸键 未命名：引用版已有，值以引用版为准）
+  '未命名文件夹': 'Untitled folder',
 
   /* ---------------- host · 移动 / 排序 ---------------- */
   '这些分组不在目标层：': 'These groups are not in that level: ',
@@ -75,38 +75,38 @@ export const DICT_EN = {
   '选择一个文件': 'Choose a file',
   '选择一个文件夹': 'Choose a folder',
   '对话框退出码 ': 'Dialog exit code ',
-  启动对话框失败: 'Failed to start the dialog',
+  '启动对话框失败': 'Failed to start the dialog',
   '对话框被中断了（': 'The dialog was interrupted (',
-  对话框没返回路径: 'The dialog returned no path',
+  '对话框没返回路径': 'The dialog returned no path',
   '对话框等太久了，已取消。要重试就再点一次。': 'The dialog timed out and was cancelled. Click again to retry.',
   '）还没接系统对话框，先手动把路径填进来': ') has no system dialog wired up here — type the path in by hand',
   '这个平台（': 'This platform (',
-  打开失败: 'Failed to open',
-  无法打开: 'Cannot open',
-  直接运行: 'Runs directly',
-  系统关联程序: 'System default program',
-  系统默认浏览器: 'Default browser',
-  程序: 'Program',
-  资源管理器: 'File Explorer',
-  命令提示符: 'Command Prompt',
-  记事本: 'Notepad',
-  画图: 'Paint',
-  截图工具: 'Snipping Tool',
-  印象笔记: 'Evernote',
-  印象笔记剪藏: 'Evernote Web Clipper',
-  网易云音乐: 'NetEase Cloud Music',
-  微信: 'WeChat',
-  钉钉: 'DingTalk',
+  '打开失败': 'Failed to open',
+  '无法打开': 'Cannot open',
+  '直接运行': 'Runs directly',
+  '系统关联程序': 'System default program',
+  '系统默认浏览器': 'Default browser',
+  '程序': 'Program',
+  '资源管理器': 'File Explorer',
+  '命令提示符': 'Command Prompt',
+  '记事本': 'Notepad',
+  '画图': 'Paint',
+  '截图工具': 'Snipping Tool',
+  '印象笔记': 'Evernote',
+  '印象笔记剪藏': 'Evernote Web Clipper',
+  '网易云音乐': 'NetEase Cloud Music',
+  '微信': 'WeChat',
+  '钉钉': 'DingTalk',
   'QQ 浏览器': 'QQ Browser',
   '360 压缩': '360 Zip',
   '360 安全浏览器': '360 Safe Browser',
   '360 极速浏览器': '360 Speed Browser',
-  文件夹: 'Folder',
-  图片: 'Image',
+  // （已删重复的裸键 文件夹：引用版已有，值以引用版为准）
+  '图片': 'Image',
 
   /* ---------------- host · 图片 ---------------- */
   '没有这张图：': 'No such image: ',
-  图片是空的: 'The image is empty',
+  '图片是空的': 'The image is empty',
   '图片太大（{0} KB，上限 {1} KB）': 'Image too large ({0} KB, limit {1} KB)',
   '不支持的图片格式：{0}': 'Unsupported image format: {0}',
   '图片数据不是合法的 base64': 'Image data is not valid base64',
@@ -195,69 +195,68 @@ export const DICT_EN = {
   '\n参数：': '\nArguments: ',
 
   /* ---------------- 客户端 · 短词 ---------------- */
-  网址: 'URL',
-  文件: 'File',
-  文件夹: 'Folder',
-  应用: 'App',
-  文本: 'Text',
-  命令: 'Command',
-  图片: 'Image',
-  分组: 'Group',
-  标签: 'Tags',
-  类型: 'Type',
-  路径: 'Path',
-  备注: 'Note',
-  图标: 'Icon',
-  设置: 'Settings',
-  保存: 'Save',
+  // （已删重复的裸键 网址：引用版已有，值以引用版为准）
+  // （已删重复的裸键 文件：引用版已有，值以引用版为准）
+  // （已删重复的裸键 文件夹：引用版已有，值以引用版为准）
+  // （已删重复的裸键 应用：引用版已有，值以引用版为准）
+  // （已删重复的裸键 文本：引用版已有，值以引用版为准）
+  // （已删重复的裸键 命令：引用版已有，值以引用版为准）
+  // （已删重复的裸键 分组：引用版已有，值以引用版为准）
+  // （已删重复的裸键 标签：引用版已有，值以引用版为准）
+  // （已删重复的裸键 类型：引用版已有，值以引用版为准）
+  // （已删重复的裸键 路径：引用版已有，值以引用版为准）
+  // （已删重复的裸键 备注：引用版已有，值以引用版为准）
+  // （已删重复的裸键 图标：引用版已有，值以引用版为准）
+  // （已删重复的裸键 设置：引用版已有，值以引用版为准）
+  // （已删重复的裸键 保存：引用版已有，值以引用版为准）
   '保存中…': 'Saving…',
-  编辑: 'Edit',
+  // （已删重复的裸键 编辑：引用版已有，值以引用版为准）
   '编辑资源': 'Edit item',
-  新增资源: 'New item',
+  // （已删重复的裸键 新增资源：引用版已有，值以引用版为准）
   '新建分组': 'New group',
   '新建分组（建在当前选中的分组里面）': 'New group (inside the selected group)',
   '重命名分组': 'Rename group',
   '删除分组': 'Delete group',
   '删除分组「': 'Delete group "',
   '取消置顶': 'Unpin',
-  置顶: 'Pin',
-  取消: 'Cancel',
-  关闭: 'Close',
-  确定: 'OK',
-  好了: 'Done',
-  删除: 'Delete',
+  // （已删重复的裸键 置顶：引用版已有，值以引用版为准）
+  // （已删重复的裸键 取消：引用版已有，值以引用版为准）
+  // （已删重复的裸键 关闭：引用版已有，值以引用版为准）
+  // （已删重复的裸键 确定：引用版已有，值以引用版为准）
+  // （已删重复的裸键 好了：引用版已有，值以引用版为准）
+  // （已删重复的裸键 删除：引用版已有，值以引用版为准）
   '删除中…': 'Deleting…',
   '删除这条资源？': 'Delete this item?',
   '删除勾选的 ': 'Delete selected ',
   '删除这 ': 'Delete ',
-  删: 'Del',
+  // （已删重复的裸键 删：引用版已有，值以引用版为准）
   '多选：勾几条一起删': 'Multi-select: tick several to delete together',
   '改': 'Edit',
-  改回系统默认程序: 'Reset to system default',
+  // （已删重复的裸键 改回系统默认程序：引用版已有，值以引用版为准）
   '↺ 改回系统默认程序': '↺ Reset to system default',
-  清除: 'Clear',
+  // （已删重复的裸键 清除：引用版已有，值以引用版为准）
   '清除全部筛选': 'Clear all filters',
-  清掉图标: 'Clear icon',
-  收起: 'Collapse',
+  // （已删重复的裸键 清掉图标：引用版已有，值以引用版为准）
+  // （已删重复的裸键 收起：引用版已有，值以引用版为准）
   '收起': 'Collapse',
   '😀 收起': '😀 Collapse',
-  更多: 'More',
-  跳过: 'Skip',
+  // （已删重复的裸键 更多：引用版已有，值以引用版为准）
+  // （已删重复的裸键 跳过：引用版已有，值以引用版为准）
   '跳过 ': 'Skip ',
-  覆盖: 'Overwrite',
+  // （已删重复的裸键 覆盖：引用版已有，值以引用版为准）
   '覆盖 ': 'Overwrite ',
   '改名新增': 'Rename & add',
   '改名新增 ': 'Rename & add ',
-  全跳过: 'Skip all',
-  全覆盖: 'Overwrite all',
-  全改名: 'Rename all',
+  // （已删重复的裸键 全跳过：引用版已有，值以引用版为准）
+  // （已删重复的裸键 全覆盖：引用版已有，值以引用版为准）
+  // （已删重复的裸键 全改名：引用版已有，值以引用版为准）
   '全选当前 ': 'Select all ',
-  全不选: 'Select none',
+  // （已删重复的裸键 全不选：引用版已有，值以引用版为准）
   '全部展开': 'Expand all',
   '全部折叠': 'Collapse all',
   '全部资源': 'All items',
-  未分组: 'Ungrouped',
-  最外层: 'Top level',
+  // （已删重复的裸键 未分组：引用版已有，值以引用版为准）
+  // （已删重复的裸键 最外层：引用版已有，值以引用版为准）
   '最近用过': 'Recently used',
   '已保存': 'Saved',
   '已复制': 'Copied',
@@ -673,4 +672,40 @@ export const DICT_EN = {
   '）': ')',
   '「': '“',
   '」？': '”?',
+
+  // —— 宿主侧真缺的几处。都不在前端，是直接发给界面的 error / hint 原文。 ——
+  // `dictgap3.mjs` 那种全量扫描能一次找出来；这里只补「真发到界面上的」，
+  // 分组名（项目/工具/书签栏…）与程序显示名（微信/钉钉…）**故意不补**：
+  // 那是用户数据与系统名字，翻了反而错（「项目」变 Projects、「微信」变 WeChat）。
+  '没有要改的内容': 'Nothing to change',
+  '标签的三种改法只能选一种': 'Pick only one way to change tags',
+  '没说要读哪个书签文件': 'No bookmark file was specified',
+  '这个书签文件不在浏览器目录里，先点「从浏览器直接读书签」重新挑一次':
+    'That file is not inside a browser profile folder — open “Read from the browser” and pick it again',
+  '前缀是 ': 'Prefix is ',
+  '选择文件夹': 'Choose a folder',
+  '(无)': '(none)',
+  '父分组不存在': 'Parent group does not exist',
+  '书签': 'Bookmarks',
+  '由 dsh-resource-nav 导出。这个格式浏览器认，但不是备份：标签/备注/打开程序都不在里面':
+    'Exported by dsh-resource-nav. Browsers can read this format, but it is not a backup: tags, notes and opener choices are not included',
+
+  /* ---------------- 客户端 · 挑着导出 / 导入的批量勾选 ----------------
+   * 这几条是「一键全选」那套工具的文案。**必须写在引号段里**：
+   * build-client.mjs 只认 `'中文': 'English',` 这种形状，裸标识符键进不了客户端字典，
+   * 表现就是英文界面里这一块静静留着中文（本轮就是这么漏的）。
+   */
+  '全选分组': 'Select all groups',
+  '清空分组勾选': 'Clear group selection',
+  ' / ': ' / ',
+  '搜标题 / 地址 / 标签…': 'Search title / address / tags…',
+  '搜标题 / 地址…': 'Search title / address…',
+  '全选': 'Select all',
+  '（这些）': ' (these)',
+  '没搜到「': 'Nothing matches “',
+  ' 条库里没有，默认全都会加进来。': ' items are not in the library yet; all will be added by default.',
+  '会新增 ': 'Will add ',
+  ' 条（可勾掉不要的）': ' items (uncheck the ones you do not want)',
+  '全要': 'Take all',
+  '全不要': 'Take none',
 }

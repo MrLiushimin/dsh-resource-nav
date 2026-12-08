@@ -128,6 +128,42 @@ test('语言：存档里是 auto（默认），没有 ?lang= 时仍然是中文'
   assert.match(String(r.json.error || ''), /条目不存在/, 'auto 不能归成 en —— toLang 会把非中文都算英文')
 })
 
+test('语言：404 的 hint 也跟着语言走（英文界面里夹一句中文像插件坏了）', async () => {
+  const { call } = await fresh()
+  const zh = await call('nope/route')
+  assert.equal(zh.status, 404)
+  assert.match(String(zh.json.error || ''), /没有这个接口/)
+  assert.match(String(zh.json.hint || ''), /前缀是/)
+
+  const en = await call('nope/route?lang=en')
+  assert.equal(en.status, 404)
+  assert.match(String(en.json.error || ''), /No such endpoint/)
+  assert.match(String(en.json.hint || ''), /^Prefix is /)
+  assert.doesNotMatch(String(en.json.hint || ''), /[\u4e00-\u9fa5]/)
+})
+
+test('语言：500 里的 e.message 也翻（throw 出来的既有原生错误也有我们自己的中文）', async () => {
+  const { call } = await fresh({ empty: true })
+  // 中文库：抛出来的中文原样返回（用户一直在用的就是这套）
+  const zh = await call('node', { method: 'POST', body: { name: 'A' } })
+  const aid = zh.json.createdId
+  const bid = (await call('node', { method: 'POST', body: { name: 'B', parentId: aid } })).json.createdId
+  const cycle = await call('node/move', { method: 'POST', body: { id: aid, parentId: bid } })
+  assert.equal(cycle.status, 500)
+  assert.match(String(cycle.json.error || ''), /子分组/, '缺省中文库该是中文')
+
+  // 英文库：同一句话换成英文 —— 不给它翻，英文界面上会突然掉一句方块字，
+  // 而那恰恰是最需要看懂的一句。
+  const { call: call2 } = await fresh({ empty: true })
+  await call2('settings', { method: 'POST', body: { lang: 'en' } })
+  const a2 = (await call2('node', { method: 'POST', body: { name: 'A' } })).json.createdId
+  const b2 = (await call2('node', { method: 'POST', body: { name: 'B', parentId: a2 } })).json.createdId
+  const en = await call2('node/move', { method: 'POST', body: { id: a2, parentId: b2 } })
+  assert.equal(en.status, 500)
+  assert.match(String(en.json.error || ''), /descendant/, '英文库该是英文')
+  assert.doesNotMatch(String(en.json.error || ''), /[\u4e00-\u9fa5]/)
+})
+
 test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）', async () => {
   const { call } = await fresh()
   const r = await call('state')

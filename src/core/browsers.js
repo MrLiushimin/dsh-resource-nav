@@ -20,6 +20,7 @@
  */
 
 import { isImportableUrl } from './bookmarks.js'
+import { makeT } from './i18n.js'
 
 /**
  * 各家浏览器的 User Data 根目录（相对用户主目录）。
@@ -238,7 +239,12 @@ const byOrderThen = (a, b) => {
 export function buildBookmarksHtml(state, opt = {}) {
   const nodes = Array.isArray(state && state.nodes) ? state.nodes : []
   const items = Array.isArray(state && state.items) ? state.items : []
-  const rootName = String((opt && opt.rootName) || '书签').trim() || '书签'
+  // 处理语言：这两个字会**写进用户导出的文件**（`<H1>书签</H1>` 与开头注释），
+  // 拿中文塞进一个英文用户要交给英文浏览器读的文件里，看着像乱码。
+  // 走 opt.lang 而不是去读存档：导出这一路手里只有 state，多传一个可选参数最省事。
+  const tr = makeT(opt && opt.lang === 'en' ? 'en' : 'zh')
+  const fallbackRoot = tr('书签')
+  const rootName = String((opt && opt.rootName) || fallbackRoot).trim() || fallbackRoot
 
   // 勾了分组就只出那一块，和 buildExportDoc 一个口径：**自动带上整棵子树**。
   // 勾父分组的意思是「这底下全要」；只导它自己那一层，用户会以为子分组丢了。
@@ -304,7 +310,7 @@ export function buildBookmarksHtml(state, opt = {}) {
 
   const lines = [
     '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
-    '<!-- 由 dsh-resource-nav 导出。这个格式浏览器认，但不是备份：标签/备注/打开程序都不在里面 -->',
+    '<!-- ' + tr('由 dsh-resource-nav 导出。这个格式浏览器认，但不是备份：标签/备注/打开程序都不在里面') + ' -->',
     '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
     '<TITLE>' + escHtml(rootName) + '</TITLE>',
     '<H1>' + escHtml(rootName) + '</H1>',

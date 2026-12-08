@@ -24,7 +24,7 @@ import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { mergePresetGroups } from './core/presets.js'
-import { langFromRequest, makeT, toLang } from './core/i18n.js'
+import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
 import { candidatesFor } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
@@ -256,12 +256,22 @@ export default {
       //   · 漏包的那些只会显出中文，不会显出 '#error.xxx' 这种键名；
       //   · 光 host.js 就有 40 多条要包，手改四十处必有漏，边界一处不漏。
       //
-      // 只翻 `error` 这一格是有意的：别处（分组名、条目标题）是用户数据，
+      // 只翻 `error` 与 `hint` 这两格是有意的：别处（分组名、条目标题）是用户数据，
       // 拿去查字典可能把「文件」这种真名字翻成 File —— 那是改用户的数据。
+      //
+      // `hint` 也得翻：它是「前缀是 /resource-nav」这种给人看的补充说明，
+      // 404 的英文界面里夹一句中文，看着像这个插件自己坏了。
+      //
+      // 走 `phrase()` 而不是 `tr()`：`'目标分组不存在：' + id` 这种拼出来的句子
+      // 整句在字典里查不到（id 是变量），`tr()` 会原样退回中文 —— 英文界面下
+      // 十一个探针里就这一条漏网。`phrase()` 会把查得到的前缀/后缀翻掉、变量原样留着。
       const send = (code, body) => {
         let out = body
-        if (out && typeof out === 'object' && !Array.isArray(out) && typeof out.error === 'string') {
-          out = { ...out, error: tr(out.error) }
+        if (out && typeof out === 'object' && !Array.isArray(out)) {
+          const patch = {}
+          if (typeof out.error === 'string') patch.error = phrase(LANG, out.error)
+          if (typeof out.hint === 'string') patch.hint = phrase(LANG, out.hint)
+          if (Object.keys(patch).length) out = { ...out, ...patch }
         }
         return sendJson(res, code, out)
       }
@@ -1104,6 +1114,8 @@ export default {
           const out = buildBookmarksHtml(cur, {
             nodeIds: Array.isArray(body.nodeIds) ? body.nodeIds.map(String) : null,
             rootName: body.rootName,
+            // 导出文件是给人看、给浏览器读的，跟着请求语言走。
+            lang: LANG,
           })
           // 一律文件下载：内容可能上百 KB，塞进 JSON 里让前端再转一次没意义
           res.statusCode = 200
@@ -1247,18 +1259,34 @@ export default {
           return send(200, { entries: out.entries, stats: out.stats })
         }
 
-        return send(404, { error: '没有这个接口：' + route, hint: '前缀是 ' + ROUTE })
+        // 这两句是「前缀 + 动态值」，不能指望字典里有整句 —— 字典里只登记
+        // 两个前缀（`没有这个接口：` / `前缀是 `），这里显式拼。
+        return send(404, { error: tr('没有这个接口：') + route, hint: tr('前缀是 ') + ROUTE })
       } catch (e) {
         // 上面那个 `send` 在 try 里，这里在 try 外面，拿不到它 —— 但 500
         // 同样该是当前语言。所以独立算一次，且**吞掉一切异常**：
         // 这句话出现的地方，本来就已经有一个错误在飞了。
+        //
+        // `e?.message` 为什么要过一遍 phrase：throw 出来的既有原生错误
+        // （`ENOENT: no such file...`，英文），也有我们自己抛的中文
+        // （`目标不能为空（文本类型除外）`、`分组名不能为空`），还有拼出来的
+        // （`目标分组不存在：nd_x`）。英文界面下原样吐中文 = 界面上突然掉一句
+        // 方块字，而它又是最该看懂的那句。翻不出来也不影响：字典查不到就原样返回。
         let head = 'Internal error'
+        let phrased = null
         try {
-          let lang = 'zh'
-          try { lang = toLang(langFromRequest(req, null, store.peek().settings.lang || 'zh')) } catch { lang = 'zh' }
-          head = makeT(lang)('内部错误')
+          // 和上面主路径同一条规矩：存档里的 `auto` 不能直接当 fallback 用。
+          // `toLang('auto')` 会被归成 en（不是中文就算英文），于是测试里
+          // 一个从没设过语言的库，报错全成了英文 —— 这条以前只影响 head，
+          // 现在 e.message 也要翻，就把这个坑放大成「中文库里出英文报错」。
+          let savedLang = 'zh'
+          try { savedLang = (store.peek().settings.lang === 'en') ? 'en' : 'zh' } catch { savedLang = 'zh' }
+          const lang = toLang(langFromRequest(req, null, savedLang))
+          const tr2 = makeT(lang)
+          head = tr2('内部错误')
+          if (e && typeof e.message === 'string' && e.message) phrased = phrase(lang, e.message)
         } catch { head = 'Internal error' }
-        return sendJson(res, 500, { error: e?.message || head })
+        return sendJson(res, 500, { error: phrased || e?.message || head })
       }
     }
 

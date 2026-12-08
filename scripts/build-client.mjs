@@ -84,6 +84,23 @@ for (const [needle, why] of contract) {
 const absFetch = source.match(/fetch\(\s*['"]\/(?!\/)/g)
 if (absFetch) problems.push(`发现 ${absFetch.length} 处 fetch('/...') 绝对路径，集合里会 404`)
 
+// 4) 界面文案漏翻：源码里 T('…') 用到的每个字面量都得在字典里。
+//
+// 为什么要在构建时拦：漏一条的表现**不是报错**，而是英文界面里那一块静静留着中文
+// （本轮就漏了「全选分组」「全要」「全不要」这一整组）。字典里查不到会原样回中文，
+// 所以线上看是「翻译没做完」，本地跑测试全绿 —— 只有逐屏幕点一遍才能发现。
+// 这条断言把「点一遍」变成「构建一次」。拼接用的碎片（`T('把这 ' + n)`）也要求登记，
+// 因为它们同样是屏幕上看得见的字。
+const tKeys = new Set()
+for (const m of srcText.matchAll(/\bT\('((?:[^'\\]|\\.)*)'/g)) tKeys.add(m[1].replace(/\\'/g, "'"))
+const missingKeys = [...tKeys].filter((k) => !Object.prototype.hasOwnProperty.call(dictEn, k))
+if (missingKeys.length) {
+  problems.push(
+    `界面文案有 ${missingKeys.length} 条在字典里查不到（英文界面会留着中文）：\n` +
+      missingKeys.map((k) => `       ${JSON.stringify(k)}`).join('\n'),
+  )
+}
+
 if (problems.length) {
   console.error('构建失败：')
   for (const p of problems) console.error('  ✖ ' + p)
