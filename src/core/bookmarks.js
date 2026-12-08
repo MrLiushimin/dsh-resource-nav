@@ -223,3 +223,48 @@ export function bookmarksToDoc(parsed, opt = {}) {
     items,
   }
 }
+
+/**
+ * 把几份「同构的」书签文档拼成一份。
+ *
+ * 为什么要它：一次点好几个浏览器 profile 导进来时，每份文档里的 id 都是从
+ * `bmn_0` / `bmi_0` 开始编的 —— 直接把 nodes/items 数组接起来，第二份的分组
+ * 全成了「父分组不存在」，items 全掉到根上（normalizeState 会默默收拾，不报错，
+ * 但层级没了）。所以每份文档的 id 先加自己的前缀再拼。
+ *
+ * 分组树天生是「父在子前」的平铺数组，不需要拓扑排序；只有 parentId 与
+ * items 的 nodeId 需要跟着改号。
+ */
+export function mergeDocs(docs) {
+  const nodes = []
+  const items = []
+  const listed = Array.isArray(docs) ? docs : []
+  for (let d = 0; d < listed.length; d += 1) {
+    const doc = listed[d] || {}
+    const tag = `d${d}_`
+    const map = new Map()
+    for (const n of Array.isArray(doc.nodes) ? doc.nodes : []) {
+      const id = `${tag}${n.id}`
+      map.set(String(n.id), id)
+      nodes.push({
+        ...n,
+        id,
+        parentId: n.parentId == null ? null : map.has(String(n.parentId)) ? map.get(String(n.parentId)) : null,
+      })
+    }
+    for (const it of Array.isArray(doc.items) ? doc.items : []) {
+      items.push({
+        ...it,
+        id: `${tag}${it.id}`,
+        nodeId: it.nodeId == null ? null : map.has(String(it.nodeId)) ? map.get(String(it.nodeId)) : null,
+      })
+    }
+  }
+  const first = listed.find((x) => x && typeof x === 'object') || {}
+  return {
+    ...first,
+    scope: listed.length > 1 ? 'partial' : first.scope || 'partial',
+    nodes,
+    items,
+  }
+}

@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     
     
 
-    var DICT_EN = {"请求体不是合法 JSON":"Request body is not valid JSON","分组不存在：":"Group not found: ","没有这个分组：":"No such group: ","没有这个条目：":"No such item: ","没有这个接口：":"No such endpoint: ","目标分组不存在：":"Target group not found: ","分组名不能为空":"Group name cannot be empty","目标不能为空（文本类型除外）":"Target cannot be empty (except for text)","这一条没有填目标（网址 / 路径）":"This item has no target (URL / path)","条目「{0}」所属分组不存在，已挂到根":"Item \"{0}\" belongs to a missing group; moved to root","条目「{0}」指定的打开方式不存在，已改为系统默认":"Item \"{0}\" pointed to a missing opener; reset to system default","条目 id 重复：{0}，改成 {1}":"Duplicate item id: {0}, renamed to {1}","第 {0} 个条目没有目标且不是文本，已丢弃":"Item #{0} has no target and is not text; discarded","第 {0} 个分组不是对象，已丢弃":"Group #{0} is not an object; discarded","第 {0} 个分组缺 id，已丢弃":"Group #{0} has no id; discarded","分组 id 重复：{0}，改成 {1}":"Duplicate group id: {0}, renamed to {1}","分组「{0}」的父分组 {1} 不存在，已挂到根":"Group \"{0}\" had a missing parent ({1}); moved to root","分组「{0}」的父分组是自己，已挂到根":"Group \"{0}\" was its own parent; moved to root","分组「{0}」的父分组链成环，已挂到根":"Group \"{0}\" had a cyclic parent chain; moved to root","这些分组不在目标层：":"These groups are not in that level: ","这些条目不在目标分组里：":"These items are not in the target group: ","不能把分组移到自己下面":"Cannot move a group inside itself","不能把分组移到自己的子分组下面":"Cannot move a group under its own descendant","ids 不能为空":"ids cannot be empty","cmd 不能为空":"cmd cannot be empty","icon 不能为空":"icon cannot be empty","kind 只能是 opener 或 icon":"kind must be opener or icon","路径里有不可用的字符":"The path contains unusable characters","命令里有不可执行的字符":"The command contains characters that cannot be run","这个分组里还有内容":"This group still has content","网址没有「所在文件夹」":"URLs have no \"containing folder\"","命令没有「所在文件夹」":"Commands have no \"containing folder\"","文本片段没有「所在文件夹」":"Snippets have no \"containing folder\"","这个应用没有可显示的文件夹":"This app has no folder to show","不是可打开的网址（只支持 http / https / file）":"Not an openable URL (only http / https / file)","没有勾选任何条目":"No items selected","已经有一个选择窗口开着了，先在那边选完":"A picker window is already open — finish that one first","文本类型的条目不需要打开，点一下就是复制":"Text items do not open; clicking one copies it","「{0}」已经在库里了":"\"{0}\" is already in the library","找不到程序 {0}":"Cannot find program {0}","选择一个程序":"Choose a program","选择一个文件":"Choose a file","选择一个文件夹":"Choose a folder","对话框退出码 ":"Dialog exit code ","对话框被中断了（":"The dialog was interrupted (","对话框等太久了，已取消。要重试就再点一次。":"The dialog timed out and was cancelled. Click again to retry.","）还没接系统对话框，先手动把路径填进来":") has no system dialog wired up here — type the path in by hand","这个平台（":"This platform (","QQ 浏览器":"QQ Browser","360 压缩":"360 Zip","360 安全浏览器":"360 Safe Browser","360 极速浏览器":"360 Speed Browser","没有这张图：":"No such image: ","图片太大（{0} KB，上限 {1} KB）":"Image too large ({0} KB, limit {1} KB)","不支持的图片格式：{0}":"Unsupported image format: {0}","图片数据不是合法的 base64":"Image data is not valid base64","不认识的图片数据（要 data:image/...;base64,...）":"Unrecognized image data (expected data:image/...;base64,...)","存图片失败：{0}":"Failed to store image: {0}","存档不是对象，已重置为空库":"The save file is not an object; reset to an empty library","存档版本 {0} 与当前 {1} 不同，已按当前结构读取":"Save version {0} differs from {1}; read with the current structure","[resource-nav] 存档已修复：":"[resource-nav] save file repaired: ","[resource-nav] 审计日志轮转失败：":"[resource-nav] audit log rotation failed: ","[resource-nav] 审计日志写入失败：":"[resource-nav] audit log write failed: ","[dsh-resource-nav] 拦住一个本插件逃出来的 ":"[dsh-resource-nav] caught a stray failure escaped from this plugin: ","installSelfGuard 需要 pluginDir":"installSelfGuard needs a pluginDir","（已忽略，DSH 继续运行）：":" (ignored, DSH keeps running): ","（已拦截）：":" (intercepted): "," · 当前显示 ":" · showing "," · 覆盖 ":" · overwrite "," · 改名 ":" · rename "," · 数据文件 ":" · data file "," · 新增 ":" · added "," · 已置顶":" · pinned"," 打开":" open"," 单独挑资源（":" pick individual items ("," 个":" items"," 个标签":" tags"," 个分组":" groups"," 个分组 · ":" groups · "," 个分组 / ":" groups / "," 个分组（直接上级都铺出来了）":" groups (their parents are expanded too)"," 个目录":" folders"," 个同名会并进现有的）":" same-named ones will merge into existing)"," 个已安装应用）":" installed apps)"," 个子分组":" subgroups"," 个字符":" characters"," 看看这 ":" preview the "," 条":" items"," 条，点删除会真的删掉":", deleting them really removes them"," 条，含子分组共 ":" here, "," 条。哪一份该留取决于它挂在哪个目录下 —— ":". Which one to keep depends on which folder it lives in — "," 条本来就不在了）":" were already gone)"," 条不是能打开的网址（javascript: / chrome:// 之类），已跳过":" were not openable URLs (javascript: / chrome:// etc.) and were skipped"," 条打不开的已跳过":" unopenable ones were skipped"," 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。":" will be removed from the library. This only deletes the records — the files and pages themselves are untouched."," 条会新增什么":" will be added"," 条库里已经有了":" already exist in the library"," 条库里有没，会直接加进来。":" are not in the library yet and will be added directly."," 条手挑的资源":" hand-picked items"," 条书签，":" bookmarks, "," 条书签，但都不是能打开的网址":" bookmarks, but none of them are openable URLs"," 条书签、":" bookmarks, "," 条已选）":" selected)"," 条重复":" duplicates"," 条重名":" with duplicate names"," 条资源":" items"," 条资源 · ":" items · "," 条资源，每一条都是独一份的。":" items, each one unique."," 条资源？":" items?"," 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）":"Merge same-named groups (unchecked creates a second set — you may end up with two groups with the same name)"," 一起删除。":" all together.","　在「":" in \""," 张图 · 点图片看大图":" images · click one to enlarge"," 组重复，多出来 ":" duplicate groups, ","；另有 ":"; plus ","…还有 ":"…plus ","（别处）":" (elsewhere)","（空）":" (empty)","（另有 ":" (plus ","（已删除的分组）":" (deleted group)","（最外层，不放进任何分组）":" (top level — not inside any group)","（最外层）":" (top level)","「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」":"In \"Recently used\" the position comes from the open count — switch back to \"⇅ Manual order\" to reorder","」，在「":"\", in \"","」打开这类资源？":"\" to open this kind of item?","」会从资源库里移除。":"\" will be removed from the library.","」里":"\"","\\n参数：":"\\nArguments: ","保存中…":"Saving…","编辑资源":"Edit item","新建分组":"New group","新建分组（建在当前选中的分组里面）":"New group (inside the selected group)","重命名分组":"Rename group","删除分组":"Delete group","删除分组「":"Delete group \"","取消置顶":"Unpin","删除中…":"Deleting…","删除这条资源？":"Delete this item?","删除勾选的 ":"Delete selected ","删除这 ":"Delete ","多选：勾几条一起删":"Multi-select: tick several to delete together","改":"Edit","↺ 改回系统默认程序":"↺ Reset to system default","清除全部筛选":"Clear all filters","收起":"Collapse","😀 收起":"😀 Collapse","跳过 ":"Skip ","覆盖 ":"Overwrite ","改名新增":"Rename & add","改名新增 ":"Rename & add ","全选当前 ":"Select all ","全部展开":"Expand all","全部折叠":"Collapse all","全部资源":"All items","最近用过":"Recently used","已保存":"Saved","已复制":"Copied","已复制 ✓":"Copied ✓","已复制命令":"Command copied","已复制全文":"Full text copied","已复制图片":"Image copied","已复制文本":"Text copied","已复制整段图，钉钉直接贴就好":"Whole block copied as one image — paste straight into DingTalk","已复制整段图（工具不够，只有第一张）":"Copied as one image (fallback: only the first one)","已删除":"Deleted","已删除 ":"Deleted ","已删除分组":"Group deleted","已删掉 ":"Removed ","已移动":"Moved","已移回最外层":"Moved back to top level","已移进这个分组":"Moved into this group","已在文件夹中显示":"Shown in folder","已导出全量备份":"Full backup exported","已按手动顺序排":"Sorted by manual order","已按最近打开排":"Sorted by recently used","已替换成备份里的内容":"Replaced with the backup contents","已挑着导出：":"Exported selection: ","已打开：":"Opened: ","什么都没变":"Nothing changed","没有重复。库里 ":"No duplicates. The library has ","没有名字像这样的分组":"No group with a name like that","没有匹配的资源。试试清掉筛选条件。":"No matching items. Try clearing the filters.","还没勾任何一条":"Nothing ticked yet","还没有标签 —— 编辑资源时可以给它加，像「开发」「参考」「工作区」":"No tags yet — add them while editing an item, e.g. \"dev\", \"reference\", \"workspace\"","还没有分组":"No groups yet","还没有分组。点上面的 ＋ 建一个，比如「项目」「参考网站」「常用工具」。":"No groups yet. Click ＋ above to create one, e.g. \"Projects\", \"Reading\", \"Tools\".","库里还没有资源":"No items in the library yet","库里已经有一条一样的了":"The library already has an identical one","库里已有的":"Already in library","库里用过的：":"Used in this library: ","查看文本":"View text","查找可用程序…":"Finding available programs…","查找中…":"Searching…","查重复":"Find duplicates","🔍 查重复":"🔍 Find duplicates","查不了重复：":"Cannot check duplicates: ","正在查…":"Checking…","正在问系统有哪些程序…":"Asking the system which programs exist…","读取中…":"Loading…","读取资源库…":"Loading library…","选图标":"Choose icon","选定程序":"Program","可选打开程序":"Optional opener","从已安装应用里选":"Pick from installed apps","用其它程序打开":"Open with another program","从书签文件读出 ":"Read from the bookmarks file: ","读出 ":"Read ","读出":"Read","导入到哪个分组（可选）":"Import into (optional)","导入这份备份":"Import this backup","导入中…":"Importing…","导入完成：":"Import finished: ","开始导入":"Start import","导出选中":"Export selected","导出中…":"Exporting…","导出失败：":"Export failed: ","挑着导出":"Export selection","替换全部":"Replace all","替换失败：":"Replace failed: ","加载失败：":"Failed to load: ","删失败：":"Delete failed: ","排序失败：":"Sort failed: ","移动失败：":"Move failed: ","打开失败：":"Failed to open: ","打开文件夹失败：":"Failed to open folder: ","解析书签失败：":"Failed to parse bookmarks: ","读不了这份备份：":"Cannot read this backup: ","读不了这个文件":"Cannot read this file","没从这个文件里读出书签":"No bookmarks found in this file","这个文件不是有效 JSON":"This file is not valid JSON","这个文件里有 ":"This file has ","这份备份里没有能导入的分组或资源":"This backup has no groups or items to import","这份文件里本身就重复了一次":"This file already contains it twice","没能保存：":"Could not save: ","请求失败 ":"Request failed ","没选到":"Nothing picked","点一下取消指定":"Click to clear","点一下 / 按 Esc 关掉":"Click or press Esc to close","点一下关掉":"Click to close","点一下看大图":"Click to enlarge","点一下加进这条资源的标签":"Click to add this tag to the item","点一个就用它（共 ":"Click one to use it (","复制全文":"Copy full text","复制失败，请手动选中":"Copy failed — please select manually","复制图片失败":"Failed to copy image","复制图片失败，已复制文字":"Could not copy the image; text copied instead","合成不了长图，已复制文字":"Could not compose the image; text copied instead","这个环境不支持复制图片":"This environment cannot copy images","这个环境不支持复制图片，已复制文字":"This environment cannot copy images; text copied instead","这个环境不支持自动复制，请手动选中":"This environment cannot copy automatically — please select manually","这个类型没找到可选的程序":"No programs found for this type","这个分组是空的。":"This group is empty.","资源库还是空的。":"The library is still empty.","资源库":"Library","资源导航":"Resource Nav","这段正文里有 ":"This text contains ","这张图读不出来":"Cannot load this image","这张图读不了":"Cannot read this image","这张图取不回来":"Cannot fetch this image","这张图取不回来（HTTP ":"Cannot fetch this image (HTTP ","这张图没存进去":"The image was not stored","这张图发不出去，已复制文字":"The image could not be sent; text copied instead","这条没有图片":"No image here","这句图的说明（可留空）":"Image caption (optional)","从正文里去掉这张图":"Remove this image from the text","粘贴的图":"Pasted image","插一个表情":"Insert an emoji","插入 ":"Insert ","找一个程序":"Find a program","拼一个程序":"Find a program","挑选程序":"Pick a program","目标不能为空":"Target cannot be empty","分组名":"Group name","分组 ":"Group ","先在左边框里打任意字符":"Type anything in the box on the left","常用（也可以直接在左边框里打任意字符）":"Common (or just type anything in the box on the left)","用到过的":"Used before","标签（逗号分隔，也可以点下面已用过的）":"Tags (comma separated, or click a used one below)","(没有标题)":"(untitled)","(没有路径)":"(no path)","找不到":"Missing","去看看那条":"Go to that one","建议留这份":"Keep this one","还是再存一条":"Save another one anyway","找到 ":"Found ","找分组…":"Find group…","搜索标题 / 路径 / 标签…":"Search title / path / tags…","一共 ":"Total ","共 ":"Total ","勾了 ":"Ticked ","将导出 ":"Will export ","将用 ":"Will use ","用 ":"Use ","以后用 ":"Always use ","以后都用「":"Always use \"","以后都用它打开（会先确认）":"Always open with it (asks first)","点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——":"Click \"＋ Add\" in the top right to collect the URLs, project folders, docs and launch scripts you use —","以后在这个面板里一眼看全、点一下就打开。":"then this panel shows them all at once and opens any of them in one click.","随便一段要随手复制的话，可以换行、插图、加表情":"A snippet you copy often — line breaks, images and emoji all work","拖中间 = 放进去 · 拖边缘 = 换位置":"Drop in the middle = put inside · drop on an edge = reorder","搜索时层级自动铺开，清掉关键字就恢复原来的折叠":"Matching levels expand automatically; clearing the query restores your collapsing","没有匹配的资源。试试清掉筛选条件。2":"No matching items. Try clearing the filters.","现在按你自己拖的顺序排（点一下换成最近打开的）":"Sorted by the order you dragged them (click to sort by recently used)","现在按最近打开排（点一下回到手动拖的顺序）":"Sorted by recently used (click to go back to your manual order)","打开系统文件对话框挑一个文件，类型自动变成「文件」":"Open the system file dialog to pick a file; the type becomes \"File\"","打开系统对话框挑一个文件夹，类型自动变成「文件夹」":"Open the system dialog to pick a folder; the type becomes \"Folder\"","挑一个程序来「打开」这条明细（不是把明细本身设成应用）":"Pick a program that opens this item (this does not make the item an app)","挑一个程序/exe 当作这条明细（类型自动变成「应用」）":"Pick a program / exe as this item (the type becomes \"App\")","只是删掉这条记录，磁盘上的文件、网页本身都不受影响。":"This only deletes the record — the file or page itself is untouched.","删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。":"Their items will not move to \"Ungrouped\" — they disappear with the group.","勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。":"Tick the groups to include (with their subgroups), or tick individual items.","两边没法同时满足，只能选一档。选完点一下卡片就能试。":"The two cannot both be satisfied — pick one. Click a card to try it.","当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。":"Every group and item in the library will be replaced by the file contents. This cannot be undone.","这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\\n":"This program runs with your permissions and will be used every time you open this item.\\n","\\n选错了可以右键「改回系统默认程序」。":"\\nPicked the wrong one? Right-click → \"Reset to system default\".","点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出":"Click to tick one · Shift-click to select a range · Esc to exit","宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了":"The host has not picked up this setting yet — fully quit DSH (closing the window is not enough) and reopen it.","宿主还没认这一档：退出 DSH 再打开":"The host has not picked up this option yet — quit DSH and reopen","钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ":"DingTalk strips images out of rich text, and WeChat throws the text away when the clipboard has an image — ","微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。":"WeChat / Word / Feishu / browser: text and images paste together. DingTalk: text only, images dropped.","不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。":"No chooser anywhere: DingTalk / WeChat / anything that accepts images gets it all in one paste. Cost: the text becomes an image and cannot be edited or searched.","钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。":"DingTalk asks \"keep text / convert to image\"; the latter keeps everything. WeChat pastes only that one image (complete, but an image).","复制带图的文本时，剪贴板里放什么":"What goes on the clipboard when copying text with images","设置（复制到钉钉 / 微信时放什么）":"Settings (what goes on the clipboard for DingTalk / WeChat)","＋ 添加":"＋ Add","＋ 新建子分组":"＋ New subgroup","＋ 在这里添加资源":"＋ Add an item here","⇄ 用备份替换全部":"⇄ Replace everything with a backup","⇅ 备份":"⇅ Backup","⇅ 手动顺序":"⇅ Manual order","▤ 列表":"▤ List","▦ 看板":"▦ Board","☑ 多选":"☑ Multi-select","⚙ 设置":"⚙ Settings","✎ 编辑":"✎ Edit","✎ 重命名 / 改图标":"✎ Rename / change icon","✓ 多选中":"✓ Selecting","✓ 没有重名":"✓ No duplicate names","✕ 删除":"✕ Delete","✕ 删除分组":"✕ Delete group","⧉ 复制路径":"⧉ Copy path","⧉ 复制全文":"⧉ Copy full text","⬆ 导入…（逐条决定冲突）":"⬆ Import… (decide each conflict)","⬇ 导出成 JSON 文件（全量备份）":"⬇ Export to a JSON file (full backup)","🎯 挑着导出…（只导一部分）":"🎯 Export a selection… (part of the library)","👁 查看全文":"👁 View full text","📁 挑文件夹":"📁 Pick folder","📂 挑文件":"📂 Pick file","📂 在文件夹中显示":"📂 Show in folder","📂 只看这一组":"📂 Only this group","📋 复制成整段图（钉钉用）":"📋 Copy as one image (DingTalk)","📷 插图":"📷 Image","🔍 查重复…（同一个东西进了好几份）":"🔍 Find duplicates… (the same thing added twice)","🔖 导入浏览器书签…":"🔖 Import browser bookmarks…","🔧 挑打开程序":"🔧 Choose opener","🕘 最近打开":"🕘 Recently used","🖼 只复制图片":"🖼 Copy the image only","🗑 去掉":"🗑 Remove","🗑 删除勾选的":"🗑 Delete selected","🗑 删除勾选的 ":"🗑 Delete selected ","😀 表情":"😀 Emoji","🚀 挑应用":"🚀 Pick app","↗ 打开":"↗ Open","↗ 用 ":"↗ with ","⊂ 并进「":"⊂ Merge into \"","文字 + 富文本":"Text + rich text","文字 + 整段长图":"Text + one long image","只给整段长图":"One long image only","复制：文字 + 富文本":"Copy: text + rich text","复制：文字 + 整段长图":"Copy: text + one long image","复制：只给整段长图":"Copy: one long image only","先勾点东西":"Tick something first","先勾几条":"Tick a few first","看看这 ":"Preview the ","会新建 / 合并这些分组":"Will create / merge these groups","显示名称（留空就用上面的目标）":"Display name (leave blank to use the target above)","图可以直接拖进来、或 Ctrl+V 粘贴":"Drag an image in, or press Ctrl+V to paste","选一张本地图片插进来（插在光标处）":"Insert an image from disk (at the cursor)","切换视图":"Switch view","退出多选（Esc 也能退）":"Exit multi-select (Esc works too)","放进哪个分组（也可以在列表里拖）":"Which group (you can also drag it in the list)","也可以在列表里拖动卡片换组":"You can also drag cards in the list to regroup","放到这里 = 移回最外层":"Drop here = back to the top level","本层 ":"Here: ","开发, 参考":"dev, reference","标签（逗号分隔，也可以点下面已用过的）2":"Tags (comma separated, or click a used one below)","网址":"URL","文件":"File","文件夹":"Folder","应用":"App","文本":"Text","命令":"Command","最外层":"Top level","跟随 DSH":"Follow DSH","DSH 是中文就是中文；它切英文，这个面板也跟着切。":"If DSH is in Chinese, so is this; switch DSH to English and this follows.","中文":"中文","不管 DSH 用哪种语言，这个面板都是中文。":"This panel stays in Chinese whatever DSH uses.","面板里的按钮、提示、类型名都用英文；你自己起的分组名不会被翻。":"Buttons, hints and type names switch to English. Group names you wrote yourself are left alone.","设置":"Settings","语言":"Language","默认跟随 DSH。它在宿主设置里是哪种语言，这里就是哪种。":"Follows DSH by default: whatever language DSH is set to is what you get here.","钉钉会把富文本里的图剥掉，微信又会因为剪贴板里有图片而把文字全丢掉 —— ":"DingTalk strips images out of rich text, and WeChat drops all the text once there is an image in the clipboard — ","好了":"Done","…还有更多图，点开看":"…more images. Click to open","[图片]":"[image]","[粘贴的图]":"[pasted image]","[粘贴的图]正文":"[pasted image] body","未分组":"Unsorted","取消":"Cancel","勾上你想删掉的，再点下面的删除。":"Tick what you want gone, then hit delete below."," 份":" items","关闭":"Close","未命名":"Untitled","编辑":"Edit","这 ":"This ","全跳过":"Skip all","全覆盖":"Overwrite all","全改名":"Rename all","库里已有「":"Already have “","跳过":"Skip","覆盖":"Overwrite","对话框":"Dialog","![说明](asset:xxx.png)":"![caption](asset:xxx.png)","![粘贴的图](asset:76cd52f858661da6.png)":"![pasted image](asset:76cd52f858661da6.png)","存图中…":"Saving image…","图标":"Icon","清掉图标":"Clear icon","清除":"Clear","程序：":"App: ","就用它":"Use it","新增资源":"New resource","类型":"Type","文本内容":"Text body","路径":"Path","备注":"Note","置顶":"Pin","等对话框…":"Waiting for the picker…","保存":"Save","![粘贴的图](asset:xxxx.png)":"![pasted image](asset:xxxx.png)","新增 ":"New ","用这份备份替换整个资源库？":"Replace the whole library with this backup?","改回系统默认程序":"Back to the system default app","删除":"Delete","连同 ":"Along with ","语言：跟随 DSH":"Language: follow DSH","语言：中文":"Language: 中文","更多":"More","分组":"Groups","⌨ 复制打开命令":"⌨ Copy the open command","确定":"OK","已勾选 ":"Selected ","全不选":"Select none","标签":"Tags"," · 拖着卡片换位置，拖到别的分组上就移进去":" · drag a card to reorder, drop it on another group to move it in","删":"Delete","已经在库里：":"Already in the library: ","补回了 ":"Restored "," 个默认分组":" default groups"," 个你本来就有）":" you already had)"," 个）":" of them)","默认分组都在呢（":"Your default groups are all there (","还原默认分组（只补缺的，已有的一个都不动）":"Restore default groups (adds only the missing ones; the ones you have stay as they are)","已更新标签":"Tags updated","改标签失败：":"Could not update tags: ","加上这些标签":"Add these tags","原来有的都留着，这几条一起多带上。":"Keeps what each one already has; these get added on top.","去掉这些标签":"Remove these tags","其它标签不动，只把这几个从每条上摘掉。":"Other tags stay; only these are taken off each item.","统一改成这些":"Replace with these","这一批的标签全部替换成下面这几个，原来的清掉。":"Every tag on these items is replaced by the list below; the old ones are cleared.","批量改标签":"Edit tags in bulk","批量改标签 · ":"Edit tags · ","怎么改":"How to change","改成哪些标签（留空 = 全清掉）":"Tags to set (empty = clear all)","哪几个标签（用逗号或空格分开）":"Which tags (comma or space separated)","工作, 参考":"work, reference","这批现在带着：":"These currently carry: ","这批目前一个标签都没有。":"None of these has any tag yet.","正在改…":"Updating…","先填标签":"Enter tags first","改 ":"Update ","已移到「":"Moved to \"","批量移动分组":"Move to a group in bulk","移到哪个分组 · ":"Move to which group · ","这些资源现在散在 ":"These items are spread across "," 个分组里，移完就都在同一个了。":" groups; after this they will all be in one.","它们现在都在同一个分组里，换个地方放。":"They are all in the same group now - pick a new place.","正在移…":"Moving…","移到这 ":"Move these ","其它位置":"Elsewhere","🏷 改标签":"🏷 Tags","📁 移到分组":"📁 Move","这一段的资源就放在「":"These sit in \"","」这个分组里":"\"","本层":"direct","这个功能要新版后端 —— 你自己完全退出 DSH（关窗口不算，旧进程还占着端口）再打开就好了":"This needs a newer backend - fully quit DSH (closing the window does not count; the old process still holds the port), then open it again","🌐 导出成浏览器书签（HTML）":"🌐 Export as browser bookmarks (HTML)","🔖 从浏览器直接读书签…（不用先导出）":"🔖 Read bookmarks straight from the browser… (no export needed)","📄 导入书签文件（HTML）…":"📄 Import a bookmarks file (HTML)…","从 ":"From "," 的「":" — “","（主文件读不了，用的是它旁边的备份）":" (main file unreadable, used the backup beside it)","这份书签里有 ":"This bookmark file has "," 条，但都不是能打开的网址":" entries, but none is an openable URL","这个书签文件是空的":"This bookmark file is empty","从浏览器直接读书签":"Read bookmarks from the browser","正在找这台机器上的浏览器…":"Looking for browsers on this machine…","挑一个浏览器用户":"Pick a browser profile","直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。":"Reads its own bookmark file directly — no export step needed. The file is read-only for us."," · 有备份":" · backup available","这台机器上没找到浏览器的书签文件。Chromium 系（Chrome / Edge / Brave）的能直读；Firefox 请用「导入浏览器书签…」走 HTML。":"No browser bookmark file found on this machine. Chromium-based ones (Chrome / Edge / Brave) can be read directly; for Firefox, use “Import a bookmarks file (HTML)”.","挂到哪个分组下":"Attach under which group","不选就放最外层。书签里的目录会变成左栏分组，层级保留。":"Leave it unselected to put them at the top level. Folders in the bookmarks become groups in the sidebar, with their nesting kept.","正在读…":"Reading…","读进来看看":"Read it and show me","导出成浏览器书签（HTML）？":"Export as browser bookmarks (HTML)?","导出的文件可以在 Chrome / Edge / Firefox 里「导入书签」用，层级会被保留。\\n\\n":"The exported file can be brought back through “Import bookmarks” in Chrome / Edge / Firefox, and the nesting is kept.\\n\\n","但只有网址进得去：标签、备注、图标、每条选的打开程序、使用次数、置顶，":"But only URLs make it in: tags, notes, icons, the opener you chose per entry, open counts and pins","以及文件 / 文件夹 / 应用 / 文本 / 命令这几种条目，浏览器装不下，全都会丢。\\n\\n":" and the file / folder / app / text / command entry types have no place in the format — they are all lost.\\n\\n","所以它是「给浏览器用」的出口，不能当备份 —— 备份请用「导出成 JSON 文件」。":"So this is an exit ramp for browsers, not a backup — for backups use “Export as a JSON file”.","就这么导":"Export it","已导出浏览器书签 HTML":"Exported browser bookmarks HTML"}
+    var DICT_EN = {"请求体不是合法 JSON":"Request body is not valid JSON","分组不存在：":"Group not found: ","没有这个分组：":"No such group: ","没有这个条目：":"No such item: ","没有这个接口：":"No such endpoint: ","目标分组不存在：":"Target group not found: ","分组名不能为空":"Group name cannot be empty","目标不能为空（文本类型除外）":"Target cannot be empty (except for text)","这一条没有填目标（网址 / 路径）":"This item has no target (URL / path)","条目「{0}」所属分组不存在，已挂到根":"Item \"{0}\" belongs to a missing group; moved to root","条目「{0}」指定的打开方式不存在，已改为系统默认":"Item \"{0}\" pointed to a missing opener; reset to system default","条目 id 重复：{0}，改成 {1}":"Duplicate item id: {0}, renamed to {1}","第 {0} 个条目没有目标且不是文本，已丢弃":"Item #{0} has no target and is not text; discarded","第 {0} 个分组不是对象，已丢弃":"Group #{0} is not an object; discarded","第 {0} 个分组缺 id，已丢弃":"Group #{0} has no id; discarded","分组 id 重复：{0}，改成 {1}":"Duplicate group id: {0}, renamed to {1}","分组「{0}」的父分组 {1} 不存在，已挂到根":"Group \"{0}\" had a missing parent ({1}); moved to root","分组「{0}」的父分组是自己，已挂到根":"Group \"{0}\" was its own parent; moved to root","分组「{0}」的父分组链成环，已挂到根":"Group \"{0}\" had a cyclic parent chain; moved to root","这些分组不在目标层：":"These groups are not in that level: ","这些条目不在目标分组里：":"These items are not in the target group: ","不能把分组移到自己下面":"Cannot move a group inside itself","不能把分组移到自己的子分组下面":"Cannot move a group under its own descendant","ids 不能为空":"ids cannot be empty","cmd 不能为空":"cmd cannot be empty","icon 不能为空":"icon cannot be empty","kind 只能是 opener 或 icon":"kind must be opener or icon","路径里有不可用的字符":"The path contains unusable characters","命令里有不可执行的字符":"The command contains characters that cannot be run","这个分组里还有内容":"This group still has content","网址没有「所在文件夹」":"URLs have no \"containing folder\"","命令没有「所在文件夹」":"Commands have no \"containing folder\"","文本片段没有「所在文件夹」":"Snippets have no \"containing folder\"","这个应用没有可显示的文件夹":"This app has no folder to show","不是可打开的网址（只支持 http / https / file）":"Not an openable URL (only http / https / file)","没有勾选任何条目":"No items selected","已经有一个选择窗口开着了，先在那边选完":"A picker window is already open — finish that one first","文本类型的条目不需要打开，点一下就是复制":"Text items do not open; clicking one copies it","「{0}」已经在库里了":"\"{0}\" is already in the library","找不到程序 {0}":"Cannot find program {0}","选择一个程序":"Choose a program","选择一个文件":"Choose a file","选择一个文件夹":"Choose a folder","对话框退出码 ":"Dialog exit code ","对话框被中断了（":"The dialog was interrupted (","对话框等太久了，已取消。要重试就再点一次。":"The dialog timed out and was cancelled. Click again to retry.","）还没接系统对话框，先手动把路径填进来":") has no system dialog wired up here — type the path in by hand","这个平台（":"This platform (","QQ 浏览器":"QQ Browser","360 压缩":"360 Zip","360 安全浏览器":"360 Safe Browser","360 极速浏览器":"360 Speed Browser","没有这张图：":"No such image: ","图片太大（{0} KB，上限 {1} KB）":"Image too large ({0} KB, limit {1} KB)","不支持的图片格式：{0}":"Unsupported image format: {0}","图片数据不是合法的 base64":"Image data is not valid base64","不认识的图片数据（要 data:image/...;base64,...）":"Unrecognized image data (expected data:image/...;base64,...)","存图片失败：{0}":"Failed to store image: {0}","存档不是对象，已重置为空库":"The save file is not an object; reset to an empty library","存档版本 {0} 与当前 {1} 不同，已按当前结构读取":"Save version {0} differs from {1}; read with the current structure","[resource-nav] 存档已修复：":"[resource-nav] save file repaired: ","[resource-nav] 审计日志轮转失败：":"[resource-nav] audit log rotation failed: ","[resource-nav] 审计日志写入失败：":"[resource-nav] audit log write failed: ","[dsh-resource-nav] 拦住一个本插件逃出来的 ":"[dsh-resource-nav] caught a stray failure escaped from this plugin: ","installSelfGuard 需要 pluginDir":"installSelfGuard needs a pluginDir","（已忽略，DSH 继续运行）：":" (ignored, DSH keeps running): ","（已拦截）：":" (intercepted): "," · 当前显示 ":" · showing "," · 覆盖 ":" · overwrite "," · 改名 ":" · rename "," · 数据文件 ":" · data file "," · 新增 ":" · added "," · 已置顶":" · pinned"," 打开":" open"," 单独挑资源（":" pick individual items ("," 个":" items"," 个标签":" tags"," 个分组":" groups"," 个分组 · ":" groups · "," 个分组 / ":" groups / "," 个分组（直接上级都铺出来了）":" groups (their parents are expanded too)"," 个目录":" folders"," 个同名会并进现有的）":" same-named ones will merge into existing)"," 个已安装应用）":" installed apps)"," 个子分组":" subgroups"," 个字符":" characters"," 看看这 ":" preview the "," 条":" items"," 条，点删除会真的删掉":", deleting them really removes them"," 条，含子分组共 ":" here, "," 条。哪一份该留取决于它挂在哪个目录下 —— ":". Which one to keep depends on which folder it lives in — "," 条本来就不在了）":" were already gone)"," 条不是能打开的网址（javascript: / chrome:// 之类），已跳过":" were not openable URLs (javascript: / chrome:// etc.) and were skipped"," 条打不开的已跳过":" unopenable ones were skipped"," 条会从资源库里移除。只是删掉这些记录，磁盘上的文件、网页本身都不受影响。":" will be removed from the library. This only deletes the records — the files and pages themselves are untouched."," 条会新增什么":" will be added"," 条库里已经有了":" already exist in the library"," 条库里有没，会直接加进来。":" are not in the library yet and will be added directly."," 条手挑的资源":" hand-picked items"," 条书签，":" bookmarks, "," 条书签，但都不是能打开的网址":" bookmarks, but none of them are openable URLs"," 条书签、":" bookmarks, "," 条已选）":" selected)"," 条重复":" duplicates"," 条重名":" with duplicate names"," 条资源":" items"," 条资源 · ":" items · "," 条资源，每一条都是独一份的。":" items, each one unique."," 条资源？":" items?"," 同名分组合并（不勾就是新建一套，可能出现两个一样名字的分组）":"Merge same-named groups (unchecked creates a second set — you may end up with two groups with the same name)"," 一起删除。":" all together.","　在「":" in \""," 张图 · 点图片看大图":" images · click one to enlarge"," 组重复，多出来 ":" duplicate groups, ","；另有 ":"; plus ","…还有 ":"…plus ","（别处）":" (elsewhere)","（空）":" (empty)","（另有 ":" (plus ","（已删除的分组）":" (deleted group)","（最外层，不放进任何分组）":" (top level — not inside any group)","（最外层）":" (top level)","「最近打开」里位置是按次数算的，想调顺序先切回「⇅ 手动顺序」":"In \"Recently used\" the position comes from the open count — switch back to \"⇅ Manual order\" to reorder","」，在「":"\", in \"","」打开这类资源？":"\" to open this kind of item?","」会从资源库里移除。":"\" will be removed from the library.","」里":"\"","\\n参数：":"\\nArguments: ","保存中…":"Saving…","编辑资源":"Edit item","新建分组":"New group","新建分组（建在当前选中的分组里面）":"New group (inside the selected group)","重命名分组":"Rename group","删除分组":"Delete group","删除分组「":"Delete group \"","取消置顶":"Unpin","删除中…":"Deleting…","删除这条资源？":"Delete this item?","删除勾选的 ":"Delete selected ","删除这 ":"Delete ","多选：勾几条一起删":"Multi-select: tick several to delete together","改":"Edit","↺ 改回系统默认程序":"↺ Reset to system default","清除全部筛选":"Clear all filters","收起":"Collapse","😀 收起":"😀 Collapse","跳过 ":"Skip ","覆盖 ":"Overwrite ","改名新增":"Rename & add","改名新增 ":"Rename & add ","全选当前 ":"Select all ","全部展开":"Expand all","全部折叠":"Collapse all","全部资源":"All items","最近用过":"Recently used","已保存":"Saved","已复制":"Copied","已复制 ✓":"Copied ✓","已复制命令":"Command copied","已复制全文":"Full text copied","已复制图片":"Image copied","已复制文本":"Text copied","已复制整段图，钉钉直接贴就好":"Whole block copied as one image — paste straight into DingTalk","已复制整段图（工具不够，只有第一张）":"Copied as one image (fallback: only the first one)","已删除":"Deleted","已删除 ":"Deleted ","已删除分组":"Group deleted","已删掉 ":"Removed ","已移动":"Moved","已移回最外层":"Moved back to top level","已移进这个分组":"Moved into this group","已在文件夹中显示":"Shown in folder","已导出全量备份":"Full backup exported","已按手动顺序排":"Sorted by manual order","已按最近打开排":"Sorted by recently used","已替换成备份里的内容":"Replaced with the backup contents","已挑着导出：":"Exported selection: ","已打开：":"Opened: ","什么都没变":"Nothing changed","没有重复。库里 ":"No duplicates. The library has ","没有名字像这样的分组":"No group with a name like that","没有匹配的资源。试试清掉筛选条件。":"No matching items. Try clearing the filters.","还没勾任何一条":"Nothing ticked yet","还没有标签 —— 编辑资源时可以给它加，像「开发」「参考」「工作区」":"No tags yet — add them while editing an item, e.g. \"dev\", \"reference\", \"workspace\"","还没有分组":"No groups yet","还没有分组。点上面的 ＋ 建一个，比如「项目」「参考网站」「常用工具」。":"No groups yet. Click ＋ above to create one, e.g. \"Projects\", \"Reading\", \"Tools\".","库里还没有资源":"No items in the library yet","库里已经有一条一样的了":"The library already has an identical one","库里已有的":"Already in library","库里用过的：":"Used in this library: ","查看文本":"View text","查找可用程序…":"Finding available programs…","查找中…":"Searching…","查重复":"Find duplicates","🔍 查重复":"🔍 Find duplicates","查不了重复：":"Cannot check duplicates: ","正在查…":"Checking…","正在问系统有哪些程序…":"Asking the system which programs exist…","读取中…":"Loading…","读取资源库…":"Loading library…","选图标":"Choose icon","选定程序":"Program","可选打开程序":"Optional opener","从已安装应用里选":"Pick from installed apps","用其它程序打开":"Open with another program","从书签文件读出 ":"Read from the bookmarks file: ","读出 ":"Read ","读出":"Read","导入到哪个分组（可选）":"Import into (optional)","导入这份备份":"Import this backup","导入中…":"Importing…","导入完成：":"Import finished: ","开始导入":"Start import","导出选中":"Export selected","导出中…":"Exporting…","导出失败：":"Export failed: ","挑着导出":"Export selection","替换全部":"Replace all","替换失败：":"Replace failed: ","加载失败：":"Failed to load: ","删失败：":"Delete failed: ","排序失败：":"Sort failed: ","移动失败：":"Move failed: ","打开失败：":"Failed to open: ","打开文件夹失败：":"Failed to open folder: ","解析书签失败：":"Failed to parse bookmarks: ","读不了这份备份：":"Cannot read this backup: ","读不了这个文件":"Cannot read this file","没从这个文件里读出书签":"No bookmarks found in this file","这个文件不是有效 JSON":"This file is not valid JSON","这个文件里有 ":"This file has ","这份备份里没有能导入的分组或资源":"This backup has no groups or items to import","这份文件里本身就重复了一次":"This file already contains it twice","没能保存：":"Could not save: ","请求失败 ":"Request failed ","没选到":"Nothing picked","点一下取消指定":"Click to clear","点一下 / 按 Esc 关掉":"Click or press Esc to close","点一下关掉":"Click to close","点一下看大图":"Click to enlarge","点一下加进这条资源的标签":"Click to add this tag to the item","点一个就用它（共 ":"Click one to use it (","复制全文":"Copy full text","复制失败，请手动选中":"Copy failed — please select manually","复制图片失败":"Failed to copy image","复制图片失败，已复制文字":"Could not copy the image; text copied instead","合成不了长图，已复制文字":"Could not compose the image; text copied instead","这个环境不支持复制图片":"This environment cannot copy images","这个环境不支持复制图片，已复制文字":"This environment cannot copy images; text copied instead","这个环境不支持自动复制，请手动选中":"This environment cannot copy automatically — please select manually","这个类型没找到可选的程序":"No programs found for this type","这个分组是空的。":"This group is empty.","资源库还是空的。":"The library is still empty.","资源库":"Library","资源导航":"Resource Nav","这段正文里有 ":"This text contains ","这张图读不出来":"Cannot load this image","这张图读不了":"Cannot read this image","这张图取不回来":"Cannot fetch this image","这张图取不回来（HTTP ":"Cannot fetch this image (HTTP ","这张图没存进去":"The image was not stored","这张图发不出去，已复制文字":"The image could not be sent; text copied instead","这条没有图片":"No image here","这句图的说明（可留空）":"Image caption (optional)","从正文里去掉这张图":"Remove this image from the text","粘贴的图":"Pasted image","插一个表情":"Insert an emoji","插入 ":"Insert ","找一个程序":"Find a program","拼一个程序":"Find a program","挑选程序":"Pick a program","目标不能为空":"Target cannot be empty","分组名":"Group name","分组 ":"Group ","先在左边框里打任意字符":"Type anything in the box on the left","常用（也可以直接在左边框里打任意字符）":"Common (or just type anything in the box on the left)","用到过的":"Used before","标签（逗号分隔，也可以点下面已用过的）":"Tags (comma separated, or click a used one below)","(没有标题)":"(untitled)","(没有路径)":"(no path)","找不到":"Missing","去看看那条":"Go to that one","建议留这份":"Keep this one","还是再存一条":"Save another one anyway","找到 ":"Found ","找分组…":"Find group…","搜索标题 / 路径 / 标签…":"Search title / path / tags…","一共 ":"Total ","共 ":"Total ","勾了 ":"Ticked ","将导出 ":"Will export ","将用 ":"Will use ","用 ":"Use ","以后用 ":"Always use ","以后都用「":"Always use \"","以后都用它打开（会先确认）":"Always open with it (asks first)","点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——":"Click \"＋ Add\" in the top right to collect the URLs, project folders, docs and launch scripts you use —","以后在这个面板里一眼看全、点一下就打开。":"then this panel shows them all at once and opens any of them in one click.","随便一段要随手复制的话，可以换行、插图、加表情":"A snippet you copy often — line breaks, images and emoji all work","拖中间 = 放进去 · 拖边缘 = 换位置":"Drop in the middle = put inside · drop on an edge = reorder","搜索时层级自动铺开，清掉关键字就恢复原来的折叠":"Matching levels expand automatically; clearing the query restores your collapsing","没有匹配的资源。试试清掉筛选条件。2":"No matching items. Try clearing the filters.","现在按你自己拖的顺序排（点一下换成最近打开的）":"Sorted by the order you dragged them (click to sort by recently used)","现在按最近打开排（点一下回到手动拖的顺序）":"Sorted by recently used (click to go back to your manual order)","打开系统文件对话框挑一个文件，类型自动变成「文件」":"Open the system file dialog to pick a file; the type becomes \"File\"","打开系统对话框挑一个文件夹，类型自动变成「文件夹」":"Open the system dialog to pick a folder; the type becomes \"Folder\"","挑一个程序来「打开」这条明细（不是把明细本身设成应用）":"Pick a program that opens this item (this does not make the item an app)","挑一个程序/exe 当作这条明细（类型自动变成「应用」）":"Pick a program / exe as this item (the type becomes \"App\")","只是删掉这条记录，磁盘上的文件、网页本身都不受影响。":"This only deletes the record — the file or page itself is untouched.","删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。":"Their items will not move to \"Ungrouped\" — they disappear with the group.","勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。":"Tick the groups to include (with their subgroups), or tick individual items.","两边没法同时满足，只能选一档。选完点一下卡片就能试。":"The two cannot both be satisfied — pick one. Click a card to try it.","当前库里的分组和条目都会被清掉，换成文件里的。这个操作不能撤销。":"Every group and item in the library will be replaced by the file contents. This cannot be undone.","这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\\n":"This program runs with your permissions and will be used every time you open this item.\\n","\\n选错了可以右键「改回系统默认程序」。":"\\nPicked the wrong one? Right-click → \"Reset to system default\".","点一下勾一条 · 按住 Shift 点可连选一段 · Esc 退出":"Click to tick one · Shift-click to select a range · Esc to exit","宿主还没认这个设置：你自己完全退出 DSH（关窗口不算）再打开就好了":"The host has not picked up this setting yet — fully quit DSH (closing the window is not enough) and reopen it.","宿主还没认这一档：退出 DSH 再打开":"The host has not picked up this option yet — quit DSH and reopen","钉钉会把富文本里的图剥掉、微信又会因为剪贴板里有图片而把文字全丢掉 —— ":"DingTalk strips images out of rich text, and WeChat throws the text away when the clipboard has an image — ","微信 / Word / 飞书 / 浏览器：文字和图一起贴进去。钉钉：只贴文字，图没了。":"WeChat / Word / Feishu / browser: text and images paste together. DingTalk: text only, images dropped.","不弹选择框，钉钉 / 微信 / 任何收图的地方一次贴全。代价：文字变成图片，不能编辑和搜索。":"No chooser anywhere: DingTalk / WeChat / anything that accepts images gets it all in one paste. Cost: the text becomes an image and cannot be edited or searched.","钉钉会弹「保留文字 / 转为图片」，选后者 = 完整图文。微信只贴那张长图（内容完整，但是图片）。":"DingTalk asks \"keep text / convert to image\"; the latter keeps everything. WeChat pastes only that one image (complete, but an image).","复制带图的文本时，剪贴板里放什么":"What goes on the clipboard when copying text with images","设置（复制到钉钉 / 微信时放什么）":"Settings (what goes on the clipboard for DingTalk / WeChat)","＋ 添加":"＋ Add","＋ 新建子分组":"＋ New subgroup","＋ 在这里添加资源":"＋ Add an item here","⇄ 用备份替换全部":"⇄ Replace everything with a backup","⇅ 备份":"⇅ Backup","⇅ 手动顺序":"⇅ Manual order","▤ 列表":"▤ List","▦ 看板":"▦ Board","☑ 多选":"☑ Multi-select","⚙ 设置":"⚙ Settings","✎ 编辑":"✎ Edit","✎ 重命名 / 改图标":"✎ Rename / change icon","✓ 多选中":"✓ Selecting","✓ 没有重名":"✓ No duplicate names","✕ 删除":"✕ Delete","✕ 删除分组":"✕ Delete group","⧉ 复制路径":"⧉ Copy path","⧉ 复制全文":"⧉ Copy full text","⬆ 导入…（逐条决定冲突）":"⬆ Import… (decide each conflict)","⬇ 导出成 JSON 文件（全量备份）":"⬇ Export to a JSON file (full backup)","🎯 挑着导出…（只导一部分）":"🎯 Export a selection… (part of the library)","👁 查看全文":"👁 View full text","📁 挑文件夹":"📁 Pick folder","📂 挑文件":"📂 Pick file","📂 在文件夹中显示":"📂 Show in folder","📂 只看这一组":"📂 Only this group","📋 复制成整段图（钉钉用）":"📋 Copy as one image (DingTalk)","📷 插图":"📷 Image","🔍 查重复…（同一个东西进了好几份）":"🔍 Find duplicates… (the same thing added twice)","🔖 导入浏览器书签…":"🔖 Import browser bookmarks…","🔧 挑打开程序":"🔧 Choose opener","🕘 最近打开":"🕘 Recently used","🖼 只复制图片":"🖼 Copy the image only","🗑 去掉":"🗑 Remove","🗑 删除勾选的":"🗑 Delete selected","🗑 删除勾选的 ":"🗑 Delete selected ","😀 表情":"😀 Emoji","🚀 挑应用":"🚀 Pick app","↗ 打开":"↗ Open","↗ 用 ":"↗ with ","⊂ 并进「":"⊂ Merge into \"","文字 + 富文本":"Text + rich text","文字 + 整段长图":"Text + one long image","只给整段长图":"One long image only","复制：文字 + 富文本":"Copy: text + rich text","复制：文字 + 整段长图":"Copy: text + one long image","复制：只给整段长图":"Copy: one long image only","先勾点东西":"Tick something first","先勾几条":"Tick a few first","看看这 ":"Preview the ","会新建 / 合并这些分组":"Will create / merge these groups","显示名称（留空就用上面的目标）":"Display name (leave blank to use the target above)","图可以直接拖进来、或 Ctrl+V 粘贴":"Drag an image in, or press Ctrl+V to paste","选一张本地图片插进来（插在光标处）":"Insert an image from disk (at the cursor)","切换视图":"Switch view","退出多选（Esc 也能退）":"Exit multi-select (Esc works too)","放进哪个分组（也可以在列表里拖）":"Which group (you can also drag it in the list)","也可以在列表里拖动卡片换组":"You can also drag cards in the list to regroup","放到这里 = 移回最外层":"Drop here = back to the top level","本层 ":"Here: ","开发, 参考":"dev, reference","标签（逗号分隔，也可以点下面已用过的）2":"Tags (comma separated, or click a used one below)","网址":"URL","文件":"File","文件夹":"Folder","应用":"App","文本":"Text","命令":"Command","最外层":"Top level","跟随 DSH":"Follow DSH","DSH 是中文就是中文；它切英文，这个面板也跟着切。":"If DSH is in Chinese, so is this; switch DSH to English and this follows.","中文":"中文","不管 DSH 用哪种语言，这个面板都是中文。":"This panel stays in Chinese whatever DSH uses.","面板里的按钮、提示、类型名都用英文；你自己起的分组名不会被翻。":"Buttons, hints and type names switch to English. Group names you wrote yourself are left alone.","设置":"Settings","语言":"Language","默认跟随 DSH。它在宿主设置里是哪种语言，这里就是哪种。":"Follows DSH by default: whatever language DSH is set to is what you get here.","钉钉会把富文本里的图剥掉，微信又会因为剪贴板里有图片而把文字全丢掉 —— ":"DingTalk strips images out of rich text, and WeChat drops all the text once there is an image in the clipboard — ","好了":"Done","…还有更多图，点开看":"…more images. Click to open","[图片]":"[image]","[粘贴的图]":"[pasted image]","[粘贴的图]正文":"[pasted image] body","未分组":"Unsorted","取消":"Cancel","勾上你想删掉的，再点下面的删除。":"Tick what you want gone, then hit delete below."," 份":" items","关闭":"Close","未命名":"Untitled","编辑":"Edit","这 ":"This ","全跳过":"Skip all","全覆盖":"Overwrite all","全改名":"Rename all","库里已有「":"Already have “","跳过":"Skip","覆盖":"Overwrite","对话框":"Dialog","![说明](asset:xxx.png)":"![caption](asset:xxx.png)","![粘贴的图](asset:76cd52f858661da6.png)":"![pasted image](asset:76cd52f858661da6.png)","存图中…":"Saving image…","图标":"Icon","清掉图标":"Clear icon","清除":"Clear","程序：":"App: ","就用它":"Use it","新增资源":"New resource","类型":"Type","文本内容":"Text body","路径":"Path","备注":"Note","置顶":"Pin","等对话框…":"Waiting for the picker…","保存":"Save","![粘贴的图](asset:xxxx.png)":"![pasted image](asset:xxxx.png)","新增 ":"New ","用这份备份替换整个资源库？":"Replace the whole library with this backup?","改回系统默认程序":"Back to the system default app","删除":"Delete","连同 ":"Along with ","语言：跟随 DSH":"Language: follow DSH","语言：中文":"Language: 中文","更多":"More","分组":"Groups","⌨ 复制打开命令":"⌨ Copy the open command","确定":"OK","已勾选 ":"Selected ","全不选":"Select none","标签":"Tags"," · 拖着卡片换位置，拖到别的分组上就移进去":" · drag a card to reorder, drop it on another group to move it in","删":"Delete","已经在库里：":"Already in the library: ","补回了 ":"Restored "," 个默认分组":" default groups"," 个你本来就有）":" you already had)"," 个）":" of them)","默认分组都在呢（":"Your default groups are all there (","还原默认分组（只补缺的，已有的一个都不动）":"Restore default groups (adds only the missing ones; the ones you have stay as they are)","已更新标签":"Tags updated","改标签失败：":"Could not update tags: ","加上这些标签":"Add these tags","原来有的都留着，这几条一起多带上。":"Keeps what each one already has; these get added on top.","去掉这些标签":"Remove these tags","其它标签不动，只把这几个从每条上摘掉。":"Other tags stay; only these are taken off each item.","统一改成这些":"Replace with these","这一批的标签全部替换成下面这几个，原来的清掉。":"Every tag on these items is replaced by the list below; the old ones are cleared.","批量改标签":"Edit tags in bulk","批量改标签 · ":"Edit tags · ","怎么改":"How to change","改成哪些标签（留空 = 全清掉）":"Tags to set (empty = clear all)","哪几个标签（用逗号或空格分开）":"Which tags (comma or space separated)","工作, 参考":"work, reference","这批现在带着：":"These currently carry: ","这批目前一个标签都没有。":"None of these has any tag yet.","正在改…":"Updating…","先填标签":"Enter tags first","改 ":"Update ","已移到「":"Moved to \"","批量移动分组":"Move to a group in bulk","移到哪个分组 · ":"Move to which group · ","这些资源现在散在 ":"These items are spread across "," 个分组里，移完就都在同一个了。":" groups; after this they will all be in one.","它们现在都在同一个分组里，换个地方放。":"They are all in the same group now - pick a new place.","正在移…":"Moving…","移到这 ":"Move these ","其它位置":"Elsewhere","🏷 改标签":"🏷 Tags","📁 移到分组":"📁 Move","这一段的资源就放在「":"These sit in \"","」这个分组里":"\"","本层":"direct","这个功能要新版后端 —— 你自己完全退出 DSH（关窗口不算，旧进程还占着端口）再打开就好了":"This needs a newer backend - fully quit DSH (closing the window does not count; the old process still holds the port), then open it again","🌐 导出成浏览器书签（HTML）":"🌐 Export as browser bookmarks (HTML)","🔖 从浏览器直接读书签…（不用先导出）":"🔖 Read bookmarks straight from the browser… (no export needed)","📄 导入书签文件（HTML）…":"📄 Import a bookmarks file (HTML)…","从 ":"From "," 的「":" — “","（主文件读不了，用的是它旁边的备份）":" (main file unreadable, used the backup beside it)","这份书签里有 ":"This bookmark file has "," 条，但都不是能打开的网址":" entries, but none is an openable URL","这个书签文件是空的":"This bookmark file is empty","从浏览器直接读书签":"Read bookmarks from the browser","正在找这台机器上的浏览器…":"Looking for browsers on this machine…","挑一个浏览器用户":"Pick a browser profile","直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。":"Reads its own bookmark file directly — no export step needed. The file is read-only for us."," · 有备份":" · backup available","这台机器上没找到浏览器的书签文件。Chromium 系（Chrome / Edge / Brave）的能直读；Firefox 请用「导入浏览器书签…」走 HTML。":"No browser bookmark file found on this machine. Chromium-based ones (Chrome / Edge / Brave) can be read directly; for Firefox, use “Import a bookmarks file (HTML)”.","挂到哪个分组下":"Attach under which group","不选就放最外层。书签里的目录会变成左栏分组，层级保留。":"Leave it unselected to put them at the top level. Folders in the bookmarks become groups in the sidebar, with their nesting kept.","正在读…":"Reading…","读进来看看":"Read it and show me","导出成浏览器书签（HTML）？":"Export as browser bookmarks (HTML)?","导出的文件可以在 Chrome / Edge / Firefox 里「导入书签」用，层级会被保留。\\n\\n":"The exported file can be brought back through “Import bookmarks” in Chrome / Edge / Firefox, and the nesting is kept.\\n\\n","但只有网址进得去：标签、备注、图标、每条选的打开程序、使用次数、置顶，":"But only URLs make it in: tags, notes, icons, the opener you chose per entry, open counts and pins","以及文件 / 文件夹 / 应用 / 文本 / 命令这几种条目，浏览器装不下，全都会丢。\\n\\n":" and the file / folder / app / text / command entry types have no place in the format — they are all lost.\\n\\n","所以它是「给浏览器用」的出口，不能当备份 —— 备份请用「导出成 JSON 文件」。":"So this is an exit ramp for browsers, not a backup — for backups use “Export as a JSON file”.","就这么导":"Export it","已导出浏览器书签 HTML":"Exported browser bookmarks HTML"," 套书签":" profiles"," 套读进来":" and read them in"," 想合并几套就勾几个，勾中的会一起读进来。":" Pick as many as you want to merge — everything checked is read in together."," 读出 ":" read out ","⇅ 导入/导出":"⇅ Import / Export","⬆ 导入 JSON 备份…（逐条决定冲突）":"⬆ Import a JSON backup… (decide each conflict)","、":", ","」":"”","导入":"Import","导出":"Export","把东西导出去、从外面导进来":"Get things out, bring things in","把这 ":"Read these ","挑浏览器用户（可以多选）":"Pick browser profiles (multi-select)","整理":"Tidy up","还没勾":"Nothing checked yet","（":"(","）":")","「":"“","」？":"”?"}
 
     
 
@@ -84,14 +84,19 @@ window.__ModuleLoader__.load({
 
     function applyLang(lang) {
       CUR_LANG = lang === 'en' ? 'en' : 'zh'
-      rememberZh(TYPES)
-      rememberZh(CLIP_MODE_ITEMS)
+
+      var FEEDS = [TYPES, CLIP_MODE_ITEMS, LANG_ITEMS]
+      for (var f = 0; f < FEEDS.length; f += 1) rememberZh(FEEDS[f])
       for (var i = 0; i < TYPES.length; i += 1) {
         if (TYPES[i].zhLabel !== undefined) TYPES[i].label = T(TYPES[i].zhLabel)
       }
       for (var j = 0; j < CLIP_MODE_ITEMS.length; j += 1) {
         if (CLIP_MODE_ITEMS[j].zhLabel !== undefined) CLIP_MODE_ITEMS[j].label = T(CLIP_MODE_ITEMS[j].zhLabel)
         if (CLIP_MODE_ITEMS[j].zhHint !== undefined) CLIP_MODE_ITEMS[j].hint = T(CLIP_MODE_ITEMS[j].zhHint)
+      }
+      for (var k = 0; k < LANG_ITEMS.length; k += 1) {
+        if (LANG_ITEMS[k].zhLabel !== undefined) LANG_ITEMS[k].label = T(LANG_ITEMS[k].zhLabel)
+        if (LANG_ITEMS[k].zhHint !== undefined) LANG_ITEMS[k].hint = T(LANG_ITEMS[k].zhHint)
       }
     }
 
@@ -334,7 +339,9 @@ window.__ModuleLoader__.load({
       '.rnv-row-target{flex:1;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-empty{padding:26px 10px;text-align:center;color:var(--dsw-alias-label-tertiary,#999);line-height:1.9}',
       '.rnv-mask{position:absolute;inset:0;background:rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center;z-index:50}',
+
       '.rnv-dialog{background:var(--dsw-alias-bg-base,#fff);border-radius:11px;padding:13px;width:min(430px,92%);max-height:88%;overflow:auto;box-shadow:0 12px 38px rgba(0,0,0,.24);display:flex;flex-direction:column;gap:8px}',
+      '.rnv-dialog-wide{width:min(720px,94%)}',
       '.rnv-dialog h4{margin:0 0 2px;font-size:13px}',
       '.rnv-field{display:flex;flex-direction:column;gap:3px}',
       '.rnv-field label{font-size:11px;color:var(--dsw-alias-label-secondary,#666)}',
@@ -342,6 +349,8 @@ window.__ModuleLoader__.load({
       '.rnv-field textarea{min-height:52px;resize:vertical}',
       '.rnv-dialog-foot{display:flex;justify-content:flex-end;gap:6px;margin-top:2px}',
       '.rnv-menu{position:fixed;z-index:60;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;box-shadow:0 8px 22px rgba(0,0,0,.16);padding:4px;min-width:172px;max-height:290px;overflow:auto}',
+
+      '.rnv-menu-wide{min-width:246px;max-width:min(340px,86vw)}',
       '.rnv-menu button{display:block;width:100%;text-align:left;padding:5px 8px;border:0;background:none;color:inherit;cursor:pointer;border-radius:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-menu button:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-menu button[data-danger="1"]{color:#e5484d}',
@@ -349,7 +358,7 @@ window.__ModuleLoader__.load({
       '.rnv-menu-h{font-size:10px;padding:2px 8px;opacity:.6;font-weight:600;letter-spacing:.5px}',
       '.rnv-menu-on{color:var(--dsw-alias-brand-primary,#6b5cff);font-weight:600}',
       '.rnv-menu-empty{font-size:11px;padding:4px 8px;opacity:.55}',
-      '.rnv-menu-cands{max-height:168px;overflow:auto}',
+      '.rnv-menu-cands{max-height:240px;overflow:auto}',
       '.rnv-menu .rnv-sub{padding-left:16px;font-size:11px}',
       '.rnv-node-count{font-size:10px;opacity:.45;flex:0 0 auto;padding-left:2px}',
 
@@ -379,7 +388,7 @@ window.__ModuleLoader__.load({
       '.rnv-groupsel{flex:1;min-width:0;padding:3px 4px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px}',
       '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
 
-      '.rnv-grouptree{max-height:190px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
+      '.rnv-grouptree{max-height:290px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
       '.rnv-gtrow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px;cursor:pointer}',
       '.rnv-gtrow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-gtrow[data-on="1"]{background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12))}',
@@ -395,7 +404,7 @@ window.__ModuleLoader__.load({
       '.rnv-imp-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer}',
       '.rnv-imp-chead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8}',
       '.rnv-imp-bulk{display:flex;gap:5px;flex-wrap:wrap}',
-      '.rnv-imp-conflicts{max-height:210px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px}',
+      '.rnv-imp-conflicts{max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px}',
       '.rnv-impc{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px}',
       '.rnv-impc[data-how="overwrite"]{border-color:rgba(229,72,77,.5);background:rgba(229,72,77,.06)}',
       '.rnv-impc[data-how="rename"]{border-color:rgba(46,160,67,.5);background:rgba(46,160,67,.06)}',
@@ -406,12 +415,20 @@ window.__ModuleLoader__.load({
       '.rnv-cbtn:hover{border-color:var(--dsw-alias-brand-primary,#6b5cff)}',
       '.rnv-cbtn[data-on="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12));font-weight:600}',
       '.rnv-imp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;opacity:.75}',
-      '.rnv-impshow{font-size:12px;line-height:1.6;max-height:150px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(0,0,0,.035));word-break:break-all}',
+      '.rnv-impshow{font-size:12px;line-height:1.6;max-height:240px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(0,0,0,.035));word-break:break-all}',
       '.rnv-impok{display:inline-flex;align-items:center;gap:4px}',
 
+      '.rnv-imp-clean{margin-top:4px}',
+      '.rnv-imp-clearlist{max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
+      '.rnv-impc-clean[data-on="0"]{opacity:.45}',
+      '.rnv-impc-clean[data-on="0"] .rnv-exprow-t{text-decoration:line-through}',
+
       '.rnv-expsect{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8;margin-top:2px}',
-      '.rnv-explist{max-height:150px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
+      '.rnv-explist{max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
       '.rnv-exprow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px}',
+
+      '.rnv-explist-tools{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:4px;padding:2px 0 4px;background:var(--dsw-alias-bg-1,#fff)}',
+      '.rnv-expsearch{flex:1;min-width:0;font-size:12px;padding:3px 6px}',
       '.rnv-exprow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-exprow-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-exprow-g{font-size:10px;opacity:.5;flex:0 0 auto}',
@@ -420,7 +437,7 @@ window.__ModuleLoader__.load({
       '.rnv-hintline{font-size:11px;opacity:.65;line-height:1.6;margin:2px 0}',
 
       '.rnv-dup-sum{font-size:12px;line-height:1.6;margin:2px 0 6px}',
-      '.rnv-dup-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
+      '.rnv-dup-list{max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
       '.rnv-dupgroup{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
       '.rnv-dupgroup-h{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.8;padding-bottom:3px;border-bottom:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
       '.rnv-duptype{flex:0 0 auto}',
@@ -433,7 +450,7 @@ window.__ModuleLoader__.load({
       '.rnv-dupitem-w{flex:1;min-width:0;font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
 
       '.rnv-dupkeep{flex:0 0 auto;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));opacity:.7}',
-      '.rnv-imp-nodes{max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
+      '.rnv-imp-nodes{max-height:170px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -499,23 +516,26 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: { position: 'relative' } },
-        h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, T('⇅ 备份')),
+        h('button', { className: 'rnv-btn', title: T('把东西导出去、从外面导进来'), onClick: function () { setOpen(!open) } }, T('⇅ 导入/导出')),
         open
           ? h(
               'div',
               {
-                className: 'rnv-menu',
+                className: 'rnv-menu rnv-menu-wide',
                 style: { left: 'auto', right: 0, top: 'calc(100% + 4px)', position: 'absolute' },
                 onMouseDown: function (e) { e.stopPropagation() },
               },
+              h('div', { className: 'rnv-menu-h' }, T('导出')),
               h('button', { onClick: function () { setOpen(false); props.onExport() } }, T('⬇ 导出成 JSON 文件（全量备份）')),
               h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, T('🎯 挑着导出…（只导一部分）')),
               h('button', { onClick: function () { setOpen(false); props.onExportHtml() } }, T('🌐 导出成浏览器书签（HTML）')),
               h('hr'),
+              h('div', { className: 'rnv-menu-h' }, T('导入')),
               h('button', { onClick: function () { setOpen(false); props.onBookmarksRead() } }, T('🔖 从浏览器直接读书签…（不用先导出）')),
               h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, T('📄 导入书签文件（HTML）…')),
-              h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入…（逐条决定冲突）')),
+              h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入 JSON 备份…（逐条决定冲突）')),
               h('hr'),
+              h('div', { className: 'rnv-menu-h' }, T('整理')),
               h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, T('🔍 查重复…（同一个东西进了好几份）')),
               h('hr'),
               h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, T('⇄ 用备份替换全部')),
@@ -1411,8 +1431,30 @@ window.__ModuleLoader__.load({
       var busy = busySt[0]
       var setBusy = busySt[1]
 
+      var querySt = useState('')
+      var query = querySt[0]
+      var setQuery = querySt[1]
+
       var nodeKeys = Object.keys(checked).filter(function (k) { return checked[k] })
       var itemKeys = Object.keys(pickedItems).filter(function (k) { return pickedItems[k] })
+
+      var q = String(query || '').trim().toLowerCase()
+      var shownItems = q
+        ? items.filter(function (it) {
+            var hay = ((it.title || '') + ' ' + (it.target || '') + ' ' + ((it.tags || []).join(' '))).toLowerCase()
+            return hay.indexOf(q) >= 0
+          })
+        : items
+
+      function markItems(ids, on) {
+        var next = {}
+        for (var k in pickedItems) if (pickedItems[k]) next[k] = true
+        for (var i = 0; i < ids.length; i += 1) {
+          if (on) next[ids[i]] = true
+          else delete next[ids[i]]
+        }
+        setPickedItems(next)
+      }
 
       function descendants(id) {
         var out = [id]
@@ -1459,9 +1501,29 @@ window.__ModuleLoader__.load({
 
       return h(
         Dialog,
-        { onCancel: props.onCancel, onSubmit: function () { if (!nothing && !busy) doExport() } },
+        { onCancel: props.onCancel, wide: true, onSubmit: function () { if (!nothing && !busy) doExport() } },
         h('h3', null, T('挑着导出')),
         h('p', { className: 'rnv-hintline' }, T('勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。')),
+
+        h(
+          'div',
+          { className: 'rnv-explist-tools' },
+          h('button', {
+            className: 'rnv-btn',
+            'data-testid': 'exp-all-nodes',
+            onClick: function () {
+              var all = {}
+              for (var i = 0; i < nodes.length; i += 1) all[String(nodes[i].id)] = true
+              setChecked(all)
+            },
+          }, T('全选分组')),
+          h('button', {
+            className: 'rnv-btn',
+            'data-testid': 'exp-none-nodes',
+            onClick: function () { setChecked({}) },
+          }, T('清空分组勾选')),
+          h('span', { className: 'rnv-exprow-g' }, nodeKeys.length + T(' / ') + nodes.length),
+        ),
         h(GroupTreePicker, {
           nodes: nodes,
           items: items,
@@ -1491,29 +1553,46 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'rnv-explist' },
                 items.length
-                  ? items.map(function (it) {
-                      var on = !!pickedItems[it.id]
-                      return h(
-                        'div',
-                        {
-                          key: 'exp' + it.id,
-                          className: 'rnv-exprow',
-                          'data-on': on ? '1' : '0',
-                          onClick: function (id) {
-                            return function () {
-                              var next = {}
-                              for (var k in pickedItems) if (pickedItems[k]) next[k] = true
-                              if (next[id]) delete next[id]
-                              else next[id] = true
-                              setPickedItems(next)
-                            }
-                          }(it.id),
-                        },
-                        h('span', { className: 'rnv-gtbox', 'data-on': on ? '1' : '0' }, on ? '✓' : ''),
-                        h('span', { className: 'rnv-exprow-t' }, it.title || it.target),
-                        h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
-                      )
-                    })
+                  ? h(
+                      'div',
+                      { className: 'rnv-explist-tools' },
+                      h('input', {
+                        className: 'rnv-input rnv-expsearch',
+                        'data-testid': 'exp-search',
+                        placeholder: T('搜标题 / 地址 / 标签…'),
+                        value: query,
+                        onChange: function (e) { setQuery(e.target.value) },
+                      }),
+                      h('button', {
+                        className: 'rnv-btn',
+                        'data-testid': 'exp-all',
+                        onClick: function () { markItems(shownItems.map(function (it) { return it.id }), true) },
+                      }, T('全选') + (q ? T('（这些）') : '')),
+                      h('button', {
+                        className: 'rnv-btn',
+                        'data-testid': 'exp-none',
+                        onClick: function () { markItems(shownItems.map(function (it) { return it.id }), false) },
+                      }, T('全不选')),
+                    )
+                  : null,
+                items.length
+                  ? (shownItems.length
+                      ? shownItems.map(function (it) {
+                          var on = !!pickedItems[it.id]
+                          return h(
+                            'div',
+                            {
+                              key: 'exp' + it.id,
+                              className: 'rnv-exprow',
+                              'data-on': on ? '1' : '0',
+                              onClick: function (id) { return function () { markItems([id], !pickedItems[id]) } }(it.id),
+                            },
+                            h('span', { className: 'rnv-gtbox', 'data-on': on ? '1' : '0' }, on ? '✓' : ''),
+                            h('span', { className: 'rnv-exprow-t' }, it.title || it.target),
+                            h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
+                          )
+                        })
+                      : h('div', { className: 'rnv-gtempty' }, T('没搜到「') + query + T('」')))
                   : h('div', { className: 'rnv-gtempty' }, T('库里还没有资源')),
               )
             : null,
@@ -1754,6 +1833,13 @@ window.__ModuleLoader__.load({
       var showOk = showOkSt[0]
       var setShowOk = showOkSt[1]
 
+      var skipSt = useState({})
+      var skipMap = skipSt[0]
+      var setSkipMap = skipSt[1]
+      var cleanQSt = useState('')
+      var cleanQuery = cleanQSt[0]
+      var setCleanQuery = cleanQSt[1]
+
       var conflicts = (plan.items || []).filter(function (x) { return x.conflict })
       var clean = (plan.items || []).filter(function (x) { return !x.conflict })
 
@@ -1775,23 +1861,45 @@ window.__ModuleLoader__.load({
         return conflicts.filter(function (x) { return (decisions[x.docId] || 'skip') === how }).length
       }
 
+      var skipCount = Object.keys(skipMap).filter(function (k) { return skipMap[k] }).length
+      var cq = String(cleanQuery || '').trim().toLowerCase()
+      var shownClean = cq
+        ? clean.filter(function (c) {
+            return ((c.title || '') + ' ' + (c.target || '')).toLowerCase().indexOf(cq) >= 0
+          })
+        : clean
+
+      function skipClean(ids, on) {
+        var next = {}
+        for (var k in skipMap) if (skipMap[k]) next[k] = true
+        for (var i = 0; i < ids.length; i += 1) {
+          if (on) next[ids[i]] = true
+          else delete next[ids[i]]
+        }
+        setSkipMap(next)
+      }
+
       var nodeName = {}
       for (var i2 = 0; i2 < (state.nodes || []).length; i2 += 1) nodeName[String(state.nodes[i2].id)] = state.nodes[i2].name
 
       function apply() {
         setBusy(true)
-        props.onApply({ decisions: decisions, parentId: parent === 'ROOT' ? null : parent, mergeNodes: mergeNodes })
+
+        var all = {}
+        for (var k in decisions) all[k] = decisions[k]
+        for (var sk in skipMap) if (skipMap[sk]) all[sk] = 'skip'
+        props.onApply({ decisions: all, parentId: parent === 'ROOT' ? null : parent, mergeNodes: mergeNodes })
           .catch(function () { setBusy(false) })
       }
 
       return h(
         Dialog,
-        { onCancel: props.onCancel, onSubmit: function () { if (!busy) apply() } },
+        { onCancel: props.onCancel, wide: true, onSubmit: function () { if (!busy) apply() } },
         h('h3', null, T('导入这份备份')),
         h(
           'div',
           { className: 'rnv-imp-sum' },
-          h('span', null, '📁 ' + plan.counts.nodes + T(' 个分组') + (plan.counts.mergedNodes ? '（' + plan.counts.mergedNodes + T(' 个同名会并进现有的）') : '')),
+          h('span', null, '📁 ' + plan.counts.nodes + T(' 个分组') + (plan.counts.mergedNodes ? T('（') + plan.counts.mergedNodes + T(' 个同名会并进现有的）') : '')),
           h('span', null, '📦 ' + plan.counts.items + T(' 条资源')),
           h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + T(' 条重名') : T('✓ 没有重名')),
         ),
@@ -1800,13 +1908,25 @@ window.__ModuleLoader__.load({
           ? h(
               'p',
               { className: 'rnv-hintline' },
-              (props.source
-                ? T('从 ') + (props.source.browserLabel || props.source.browser) +
-                  (props.source.profileName ? T(' 的「') + props.source.profileName + T('」') : '') +
-                  (props.source.from === 'backup' ? T('（主文件读不了，用的是它旁边的备份）') : '') +
-                  T('读出 ')
-                : T('从书签文件读出 ')) +
-                props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录') +
+              (function () {
+                var srcs = props.sources && props.sources.length ? props.sources : (props.source ? [props.source] : [])
+                if (srcs.length > 1) {
+
+                  var labels = srcs.map(function (s) {
+                    return (s.browserLabel || s.browser || '') +
+                      (s.profileName ? T(' 的「') + s.profileName + T('」') : '')
+                  })
+                  return T('从 ') + labels.join(T('、')) + T(' 读出 ') +
+                    props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录')
+                }
+                return (props.source
+                  ? T('从 ') + (props.source.browserLabel || props.source.browser) +
+                    (props.source.profileName ? T(' 的「') + props.source.profileName + T('」') : '') +
+                    (props.source.from === 'backup' ? T('（主文件读不了，用的是它旁边的备份）') : '') +
+                    T('读出 ')
+                  : T('从书签文件读出 ')) +
+                  props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录')
+              })() +
                 (props.bookmarkSummary.skipped
                   ? T('；另有 ') + props.bookmarkSummary.skipped + T(' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过')
                   : ''),
@@ -1820,7 +1940,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rnv-imp-chead' }, h('span', null, T('会新建 / 合并这些分组'))),
               (plan.nodes || []).slice(0, 60).map(function (n) {
                 return h('div', { key: 'nd' + n.docId, className: 'rnv-impok' },
-                  (n.merged ? T('⊂ 并进「') : '＋ ') + n.name + (n.merged ? '」' : ''),
+                  (n.merged ? T('⊂ 并进「') : '＋ ') + n.name + (n.merged ? T('」') : ''),
                 )
               }),
               (plan.nodes || []).length > 60
@@ -1899,7 +2019,53 @@ window.__ModuleLoader__.load({
             )
           : null,
         !conflicts.length && clean.length
-          ? h('p', { className: 'rnv-hintline' }, T('这 ') + clean.length + T(' 条库里有没，会直接加进来。'))
+          ? h('p', { className: 'rnv-hintline' }, T('这 ') + clean.length + T(' 条库里没有，默认全都会加进来。'))
+          : null,
+
+        clean.length
+          ? h(
+              'div',
+              { className: 'rnv-imp-clean' },
+              h(
+                'div',
+                { className: 'rnv-imp-chead' },
+                h('span', null, T('会新增 ') + (clean.length - skipCount) + T(' 条（可勾掉不要的）')),
+                h('span', { className: 'rnv-imp-bulk' },
+                  h('button', { className: 'rnv-clear', 'data-testid': 'imp-all', onClick: function () { skipClean(shownClean.map(function (x) { return x.docId }), false) } }, T('全要')),
+                  h('button', { className: 'rnv-clear', 'data-testid': 'imp-none', onClick: function () { skipClean(shownClean.map(function (x) { return x.docId }), true) } }, T('全不要')),
+                ),
+              ),
+              clean.length > 12
+                ? h('input', {
+                    className: 'rnv-input',
+                    'data-testid': 'imp-clean-search',
+                    placeholder: T('搜标题 / 地址…'),
+                    value: cleanQuery,
+                    onChange: function (e) { setCleanQuery(e.target.value) },
+                  })
+                : null,
+              h(
+                'div',
+                { className: 'rnv-imp-clearlist' },
+                shownClean.length
+                  ? shownClean.slice(0, 300).map(function (c) {
+                      var off = !!skipMap[c.docId]
+                      return h(
+                        'div',
+                        {
+                          key: 'cl' + c.docId,
+                          className: 'rnv-exprow rnv-impc-clean',
+                          'data-on': off ? '0' : '1',
+                          onClick: function (id) { return function () { skipClean([id], !skipMap[id]) } }(c.docId),
+                        },
+                        h('span', { className: 'rnv-gtbox', 'data-on': off ? '0' : '1' }, off ? '' : '✓'),
+                        h('span', { className: 'rnv-exprow-t' }, c.title),
+                        h('span', { className: 'rnv-exprow-g' }, glyphOf(c.type)),
+                      )
+                    })
+                  : h('div', { className: 'rnv-gtempty' }, T('没搜到「') + cleanQuery + T('」')),
+              ),
+            )
           : null,
         showOk
           ? h('div', { className: 'rnv-impshow' },
@@ -1935,9 +2101,10 @@ window.__ModuleLoader__.load({
       var scanSt = useState(null)
       var scan = scanSt[0]
       var setScan = scanSt[1]
-      var pickSt = useState('')
-      var picked = pickSt[0]
-      var setPicked = pickSt[1]
+
+      var pickSt = useState({})
+      var pickedMap = pickSt[0]
+      var setPickedMap = pickSt[1]
       var parentSt = useState('ROOT')
       var parent = parentSt[0]
       var setParent = parentSt[1]
@@ -1948,22 +2115,39 @@ window.__ModuleLoader__.load({
       var err = errSt[0]
       var setErr = errSt[1]
 
+      function togglePick(file, on) {
+        var next = {}
+        for (var k in pickedMap) if (pickedMap[k]) next[k] = true
+        if (on) next[file] = true
+        else delete next[file]
+        setPickedMap(next)
+      }
+
+      var picked = Object.keys(pickedMap).filter(function (k) { return pickedMap[k] })
+
       useEffect(function () {
         req('bookmarks/browsers')
           .then(function (r) {
             setScan(r)
 
-            if (r && r.profiles && r.profiles.length) setPicked(r.profiles[0].file)
+            if (r && r.profiles && r.profiles.length) {
+              var one = {}
+              one[r.profiles[0].file] = true
+              setPickedMap(one)
+            }
           })
           .catch(function (e) { setErr(e.message) })
         return undefined
       }, [])
 
       function go() {
-        if (!picked) return
+        if (!picked.length) return
         setBusy(true)
         setErr('')
-        req('import/browser', { method: 'POST', body: { file: picked, withDoc: true, parentId: parent === 'ROOT' ? null : parent } })
+        req('import/browser', {
+          method: 'POST',
+          body: { files: picked, withDoc: true, parentId: parent === 'ROOT' ? null : parent },
+        })
           .then(function (r) {
             setBusy(false)
             if (!r.plan.counts.items) {
@@ -1977,6 +2161,7 @@ window.__ModuleLoader__.load({
               plan: r.plan,
               bookmarkSummary: r.parsed,
               source: r.source,
+              sources: r.sources,
             })
           })
           .catch(function (e) { setBusy(false); setErr(e.message) })
@@ -1985,21 +2170,22 @@ window.__ModuleLoader__.load({
       var profiles = (scan && scan.profiles) || []
       return h(
         Dialog,
-        { title: T('从浏览器直接读书签'), label: T('从浏览器直接读书签'), onSubmit: busy ? undefined : go, onCancel: props.onCancel },
+        { title: T('从浏览器直接读书签'), label: T('从浏览器直接读书签'), wide: true, onSubmit: busy ? undefined : go, onCancel: props.onCancel },
         !scan
           ? h('div', { className: 'rnv-imp-sum' }, err || T('正在找这台机器上的浏览器…'))
           : profiles.length
             ? h(
                 'div',
                 null,
-                h('div', { className: 'rnv-set-h' }, T('挑一个浏览器用户')),
+                h('div', { className: 'rnv-set-h' }, T('挑浏览器用户（可以多选）')),
                 h('div', { className: 'rnv-set-note' },
-                  T('直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。')),
+                  T('直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。') +
+                  (profiles.length > 1 ? T(' 想合并几套就勾几个，勾中的会一起读进来。') : '')),
                 h(
                   'div',
                   { className: 'rnv-set-list', 'data-kind': 'profile' },
                   profiles.map(function (p) {
-                    var on = picked === p.file
+                    var on = !!pickedMap[p.file]
                     var who = p.profileName && p.profileName !== p.profile
                       ? p.profileName + T('（') + p.profile + T('）')
                       : p.profile
@@ -2012,9 +2198,9 @@ window.__ModuleLoader__.load({
                         'data-kind': 'profile',
                         'data-on': on ? '1' : '0',
                         title: p.file,
-                        onClick: function () { setPicked(p.file) },
+                        onClick: function () { togglePick(p.file, !on) },
                       },
-                      h('span', { className: 'rnv-set-tick' }, on ? '●' : '○'),
+                      h('span', { className: 'rnv-set-tick' }, on ? '☑' : '☐'),
                       h('span', { className: 'rnv-set-name' }, p.profileName || p.profile),
                       h('span', { className: 'rnv-set-hint' },
                         p.browserLabel + ' · ' + who + ' · ' + size + (p.hasBackup ? T(' · 有备份') : '')),
@@ -2044,13 +2230,15 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount', 'data-testid': 'bk-picked' },
+            picked.length ? (picked.length > 1 ? T('已勾选 ') + picked.length + T(' 套书签') : '') : T('还没勾')),
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
           h('button', {
             className: 'rnv-btn',
             'data-primary': '1',
-            disabled: busy || !picked,
+            disabled: busy || !picked.length,
             onClick: go,
-          }, busy ? T('正在读…') : T('读进来看看')),
+          }, busy ? T('正在读…') : (picked.length > 1 ? T('把这 ') + picked.length + T(' 套读进来') : T('读进来看看'))),
         ),
       )
     }
@@ -2099,7 +2287,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
-            className: 'rnv-dialog',
+            className: 'rnv-dialog' + (props.wide ? ' rnv-dialog-wide' : ''),
             ref: boxRef,
             role: 'dialog',
             'aria-modal': 'true',
@@ -2778,7 +2966,7 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'rnv-dup' },
               h('div', { className: 'rnv-dup-h' }, T('库里已经有一条一样的了')),
-              h('div', { className: 'rnv-dup-body' }, (dup.title || T('(没有标题)')) + (dup.where ? T('　在「') + dup.where + '」' : '')),
+              h('div', { className: 'rnv-dup-body' }, (dup.title || T('(没有标题)')) + (dup.where ? T('　在「') + dup.where + T('」') : '')),
               h(
                 'div',
                 { className: 'rnv-dup-actions' },
@@ -3371,6 +3559,7 @@ window.__ModuleLoader__.load({
           plan: payload.plan,
           bookmarkSummary: payload.bookmarkSummary,
           source: payload.source,
+          sources: payload.sources,
         })
       }
 
@@ -3664,7 +3853,7 @@ window.__ModuleLoader__.load({
       function removeItem(item) {
         askConfirm({
           title: T('删除这条资源？'),
-          text: '「' + (item.title || item.target) + T('」会从资源库里移除。') +
+          text: T('「') + (item.title || item.target) + T('」会从资源库里移除。') +
             T('只是删掉这条记录，磁盘上的文件、网页本身都不受影响。'),
           onOk: function () {
             req('item', { method: 'POST', body: { id: item.id, delete: true } })
@@ -3680,7 +3869,7 @@ window.__ModuleLoader__.load({
           ? T('连同 ') + (c.sub ? c.sub + T(' 个子分组') : '') + (c.sub && c.items ? '、' : '') + (c.items ? c.items + T(' 条资源') : '') + T(' 一起删除。')
           : T('这个分组是空的。')
         askConfirm({
-          title: T('删除分组「') + node.name + '」？',
+          title: T('删除分组「') + node.name + T('」？'),
           text: detail + T('删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。'),
           onOk: function () {
             req('node', { method: 'POST', body: { id: node.id, delete: true, cascade: true } })
@@ -4830,6 +5019,7 @@ window.__ModuleLoader__.load({
               plan: importFlow.plan,
               bookmarkSummary: importFlow.bookmarkSummary,
               source: importFlow.source,
+              sources: importFlow.sources,
               onCancel: function () { setImportFlow(null) },
               onApply: applyImportFlow,
             })

@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { bookmarksToDoc, decodeEntities, isImportableUrl, parseBookmarksHtml } from '../src/core/bookmarks.js'
+import { bookmarksToDoc, decodeEntities, isImportableUrl, mergeDocs, parseBookmarksHtml } from '../src/core/bookmarks.js'
 
 const SAMPLE = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">
@@ -195,5 +195,71 @@ describe('书签 → 导入文档', () => {
     const doc = bookmarksToDoc(r)
     assert.ok(doc.nodes.some((n) => n.name === '空文件夹'))
     assert.equal(doc.items.length, 0)
+  })
+})
+
+/**
+ * 一次点好几个浏览器 profile 时，要把几份文档拼成一份。
+ *
+ * 这里守的是那个「看着能用、其实层级全丢」的坑：每份文档的 id 都从 `bmn_0`
+ * 起编，直接数组拼接之后第二份的分组全都挂在别人的 id 上 —— `normalizeState()`
+ * 会把它们默默提到根上，不报错，用户只看到「子目录没了」。
+ */
+describe('多份书签文档拼成一份', () => {
+  /** 造一份极简文档：一个父分组、一个子分组、两条书签。 */
+  const docOf = (tag) => ({
+    scope: 'all',
+    nodes: [
+      { id: 'bmn_0', name: tag + '书签栏', parentId: null, order: 0 },
+      { id: 'bmn_1', name: tag + '开发', parentId: 'bmn_0', order: 0 },
+    ],
+    items: [
+      { id: 'bmi_0', type: 'url', title: tag + '甲', target: 'https://a.example/' + tag, nodeId: 'bmn_1', order: 0 },
+      { id: 'bmi_1', type: 'url', title: tag + '乙', target: 'https://b.example/' + tag, nodeId: null, order: 0 },
+    ],
+  })
+
+  it('两份都拼进来，条数不丢', () => {
+    const merged = mergeDocs([docOf('A'), docOf('B')])
+    assert.equal(merged.nodes.length, 4)
+    assert.equal(merged.items.length, 4)
+  })
+
+  it('第二份的 id 被重新编号，不会和第一份撞', () => {
+    const merged = mergeDocs([docOf('A'), docOf('B')])
+    assert.equal(new Set(merged.nodes.map((n) => n.id)).size, 4, '分组 id 必须唯一')
+    assert.equal(new Set(merged.items.map((i) => i.id)).size, 4, '条目 id 必须唯一')
+  })
+
+  it('父子关系和条目归属都跟着改号（这是最容易漏的一步）', () => {
+    const merged = mergeDocs([docOf('A'), docOf('B')])
+    const devB = merged.nodes.find((n) => n.name === 'B开发')
+    const rootB = merged.nodes.find((n) => n.name === 'B书签栏')
+    assert.ok(devB && rootB)
+    assert.equal(devB.parentId, rootB.id, '第二份的子分组要挂在第二份的父分组下')
+    const inDevB = merged.items.find((i) => i.title === 'B甲')
+    assert.equal(inDevB.nodeId, devB.id, '第二份的书签要挂在第二份的分组下')
+    // 第一份没被连累
+    const inDevA = merged.items.find((i) => i.title === 'A甲')
+    assert.equal(inDevA.nodeId, merged.nodes.find((n) => n.name === 'A开发').id)
+  })
+
+  it('parentId 指向本份文档里不存在的分组时归到根上，而不是留着悬空', () => {
+    const broken = { nodes: [{ id: 'x1', name: '孤儿', parentId: '不存在', order: 0 }], items: [] }
+    const merged = mergeDocs([broken])
+    assert.equal(merged.nodes[0].parentId, null)
+  })
+
+  it('只有一份时 scope 不动；多份时标成 partial', () => {
+    assert.equal(mergeDocs([docOf('A')]).scope, 'all')
+    assert.equal(mergeDocs([docOf('A'), docOf('B')]).scope, 'partial')
+  })
+
+  it('空数组 / 乱传都不炸', () => {
+    assert.doesNotThrow(() => mergeDocs([]))
+    assert.doesNotThrow(() => mergeDocs(null))
+    const empty = mergeDocs([])
+    assert.equal(empty.nodes.length, 0)
+    assert.equal(empty.items.length, 0)
   })
 })

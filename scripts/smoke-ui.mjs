@@ -1258,7 +1258,7 @@ try {
     check(left === 0, '拖回冒烟的临时分组清干净了')
   }
 
-  console.log('\n[19] 备份：下拉七项齐、导出真的下载了一个能解析的 json')
+  console.log('\n[19] 导出：下拉分三段八项齐、导出真的下载了一个能解析的 json')
   {
     // 这一节验的是「数据在谁手上」：后端早就有 export/import，但界面上一直没入口。
     // 不点「导入」和「替换」—— 它们要选本地文件，而且会改数据；
@@ -1266,12 +1266,12 @@ try {
     // Chrome/Edge 的目录（每台机器结果不同），后一个会弹确认框 + 下载 HTML。
     // 这里只验它们都在、导出能落地。
     const openedOk = await page.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('导入/导出'))
       if (!btn) return false
       btn.click()
       return true
     })
-    check(openedOk, '顶栏有「⇅ 备份」按钮')
+    check(openedOk, '顶栏有「⇅ 导入/导出」按钮')
     await page.waitForTimeout(300)
 
     const items = await page.evaluate(() =>
@@ -1280,10 +1280,16 @@ try {
     check(items.some((t) => t.includes('导出成 JSON')), '下拉里有「导出成 JSON 文件（全量备份）」', JSON.stringify(items))
     check(items.some((t) => t.includes('挑着导出')), '下拉里有「🎯 挑着导出…（只导一部分）」')
     check(items.some((t) => t.includes('导出成浏览器书签')), '下拉里有「🌐 导出成浏览器书签（HTML）」')
-    check(items.some((t) => t.includes('导入…')), '下拉里有「⬆ 导入…（逐条决定冲突）」')
+    check(items.some((t) => t.includes('导入 JSON 备份')), '下拉里有「⬆ 导入 JSON 备份…（逐条决定冲突）」')
     check(items.some((t) => t.includes('从浏览器直接读书签')), '下拉里有「🔖 从浏览器直接读书签…」')
     check(items.some((t) => t.includes('导入书签文件')), '下拉里有「📄 导入书签文件（HTML）…」')
     check(items.some((t) => t.includes('替换全部')), '下拉里有「⇄ 用备份替换全部」')
+    check(items.some((t) => t.includes('查重复')), '下拉里有「🔍 查重复…」')
+    // 三段小标题：导出 / 导入 / 整理。没有它们，八项挤成一片，找「导入」要在里面读一遍
+    const heads = await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.rnv-menu-h')).map((h) => (h.textContent || '').trim()),
+    )
+    check(heads.length >= 3, '菜单按导出 / 导入 / 整理分了三段（' + JSON.stringify(heads) + '）')
 
     // 真的点下去，接住浏览器下载
     let dl = null
@@ -1320,7 +1326,7 @@ try {
     // 不点「导出选中」—— 那会再落一个下载文件，没必要；
     // 这里验的是「让人挑」这件事本身：树在、勾了有反馈、没勾时按钮是禁的。
     await page.evaluate(() => {
-      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('备份'))
+      const btn = Array.from(document.querySelectorAll('.rnv-bar button')).find((b) => (b.textContent || '').includes('导入/导出'))
       if (btn) btn.click()
     })
     await page.waitForTimeout(250)
@@ -1358,6 +1364,36 @@ try {
     })
     check(after.btns.some((b) => b.d === false && /导出选中/.test(b.t)), '勾了一个分组后就能导了', JSON.stringify(after.btns))
     check(/将导出 \d+ 个分组/.test(after.count), '底部实时报出会导走多少（' + after.count + '）')
+
+    // 「全选分组」只勾分组，一条资源都不碰 —— 否则用户会看到一堆自己没打算带的散条目
+    await page.evaluate(() => {
+      const b = document.querySelector('[data-testid="exp-all-nodes"]')
+      if (b) b.click()
+    })
+    await page.waitForTimeout(250)
+    const allNodes = await page.evaluate(() => {
+      const count = document.querySelector('.rnv-expcount')
+      // 「未分组」是伪行（.rnv-gtrootrow），它不是分组，也不该被「全选分组」勾上
+      const rows = Array.from(document.querySelectorAll('.rnv-gtrow')).filter(
+        (r) => !r.classList.contains('rnv-gtrootrow'),
+      )
+      return {
+        count: count ? (count.textContent || '').trim() : '',
+        on: rows.filter((r) => r.getAttribute('data-on') === '1').length,
+        rows: rows.length,
+      }
+    })
+    check(/0 条手挑的资源/.test(allNodes.count), '「全选分组」不会顺带勾上散条目（' + allNodes.count + '）')
+    check(allNodes.on === allNodes.rows && allNodes.rows > 0, '「全选分组」把分组行都勾上了（' + allNodes.on + '/' + allNodes.rows + '）')
+
+    // 条目列表的搜索 + 全选只作用于搜到的
+    const itemsOk = await page.evaluate(async () => {
+      const tog = Array.from(document.querySelectorAll('.rnv-dialog button')).find((b) => (b.textContent || '').includes('单独挑资源'))
+      if (!tog) return { err: '没找到「单独挑资源」' }
+      tog.click()
+      return { ok: true }
+    })
+    check(itemsOk.ok, '导出对话框里有「单独挑资源」可展开', JSON.stringify(itemsOk))
 
     await page.evaluate(() => {
       const f = document.querySelector('.rnv-dialog-foot')
@@ -1764,6 +1800,19 @@ try {
     // 先造两条目标完全相同的条目。后端平时会拦重复（409），这里要 force：
     // 历史书签导入留下的重复就是这种「既成事实」，查重复正是冲着它们去的。
     const TAG = '冒烟查重'
+    // 先清掉历史残留：上一次冒烟如果中途炸了，那两条还躺在库里，
+    // 这一节「这一组正好摊出两条」就会变成四条 —— 断言红的是脚本，不是插件。
+    await page.evaluate(async () => {
+      const s = await (await fetch('resource-nav/state')).json()
+      for (const it of s.items || []) {
+        if (it.target !== 'https://dup-smoke.example/same') continue
+        await fetch('resource-nav/item', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: it.id, delete: true }),
+        })
+      }
+    })
     const madeDup = await page.evaluate(async (tag) => {
       const body = (t) => ({
         method: 'POST',
@@ -1785,16 +1834,16 @@ try {
     await waitForShellQuiet(page)
     await ensurePanelOpen(page)
 
-    // 从「⇅ 备份」下拉里进去
+    // 从「⇅ 导入/导出」下拉里进去
     const opened = await page.evaluate(() => {
       const btn = Array.from(document.querySelectorAll('.rnv-bar .rnv-btn')).find(
-        (b) => (b.textContent || '').includes('备份'),
+        (b) => (b.textContent || '').includes('导入/导出'),
       )
       if (!btn) return false
       btn.click()
       return true
     })
-    check(opened, '顶栏有「备份」下拉')
+    check(opened, '顶栏有「导入/导出」下拉')
     await page.waitForTimeout(400)
 
     const hasEntry = await page.evaluate(() => {

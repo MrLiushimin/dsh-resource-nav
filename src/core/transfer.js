@@ -323,7 +323,9 @@ export function applyImport(target, rawDoc, opt = {}) {
   for (const it of plan.items) {
     let decision = decisions[it.docId]
     if (it.conflict && DECISIONS.indexOf(decision) < 0) decision = 'skip'
-    if (!it.conflict) decision = 'add'
+    // 没撞车的条目默认全收，但用户可以主动跳过其中几条 —— 导入前挑一下是正常的，
+    // 一份浏览器书签几百条，谁都不想把整个收藏夹一次性灌进左栏。
+    if (!it.conflict) decision = decision === 'skip' ? 'skip' : 'add'
 
     if (decision === 'skip') {
       applied.skipped += 1

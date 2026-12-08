@@ -1588,7 +1588,7 @@ test('备份：导出会真的去取 export，并把内容交给下载', async (
     return el
   }
   try {
-    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
     await settle()
     view.rerender()
     await settle()
@@ -1639,11 +1639,11 @@ test('备份：导入先预览，冲突逐条选，默认跳过、选了改名�
     return el
   }
   try {
-    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
     await settle()
     view.rerender()
     await settle()
-    MR.fire(MR.byText(view.tree, '⬆ 导入…（逐条决定冲突）')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⬆ 导入 JSON 备份…（逐条决定冲突）')[0], 'click')
     await settle()
 
     // 模拟用户选中一个 json 文件
@@ -1665,6 +1665,8 @@ test('备份：导入先预览，冲突逐条选，默认跳过、选了改名�
     assert.equal(cards.length, 1, '撞车的那一条要单独列出来让人决定')
     assert.equal(cards[0].props['data-how'], 'skip', '默认必须是跳过，不能替用户做主')
     assert.match(MR.textOf(cards[0]), /库里已经有了|库里已有/)
+    // 只有一条「会新增」的时候不该摆搜索框：摆着也没东西可搜，只是噪音
+    assert.equal(byTestId(view.tree, 'imp-clean-search'), undefined, '条数少的时候不要搜索框')
 
     // 什么都不改直接导入：库里只多那条不撞的
     MR.fire(MR.byText(view.tree, '开始导入')[0], 'click')
@@ -1707,11 +1709,11 @@ test('备份：导入时把冲突改成「改名新增」，就真的多出一�
     return el
   }
   try {
-    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
     await settle()
     view.rerender()
     await settle()
-    MR.fire(MR.byText(view.tree, '⬆ 导入…（逐条决定冲突）')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⬆ 导入 JSON 备份…（逐条决定冲突）')[0], 'click')
     await settle()
     const input = inputs[inputs.length - 1]
     input.files = [{ name: 'backup.json', size: 100 }]
@@ -1761,7 +1763,7 @@ test('挑着导出：勾一个父分组会连带整棵子树，导出的分组�
     return el
   }
   try {
-    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
     await settle()
     view.rerender()
     await settle()
@@ -1794,6 +1796,180 @@ test('挑着导出：勾一个父分组会连带整棵子树，导出的分组�
     assert.equal(anchors.length >= 1, true, '要生成一个 <a download>')
     assert.equal(anchors[anchors.length - 1].__clicked, 1, '要真的点一下才会开始下载')
   } finally {
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
+test('挑着导出：能搜、能一键全选分组、全选只作用于搜到的那些条目', async () => {
+  // empty：新库自带七个默认分组，留着它「全选分组」会数成 9 个，断言就没法写死。
+  const { Panel, host, fetchStub, doc } = await boot({ empty: true })
+  const top = (await host.call('node', { method: 'POST', body: { name: '甲' } })).json.createdId
+  await host.call('node', { method: 'POST', body: { name: '乙', parentId: top } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://apple.com', title: '苹果' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://banana.com', title: '香蕉' } })
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://cherry.com', title: '樱桃' } })
+
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const anchors = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'a') anchors.push(el)
+    return el
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '🎯 挑着导出…（只导一部分）')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    // ① 一键全选分组：不该把条目也偷偷带上
+    MR.fire(byTestId(view.tree, 'exp-all-nodes'), 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    assert.equal(MR.textOf(view.tree).indexOf('先勾点东西'), -1, '点完全选分组，导出按钮就该可用')
+
+    // ② 打开条目列表，搜「香」→ 只剩一条
+    const toggle = MR.findAll(view.tree, (n) => n.type === 'button' && MR.textOf(n).indexOf('单独挑资源') >= 0)[0]
+    assert.ok(toggle, '要有「单独挑资源」的折叠按钮')
+    MR.fire(toggle, 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    const search = byTestId(view.tree, 'exp-search')
+    assert.ok(search, '条目列表要带搜索框（上百条时滚着找等于没做）')
+    MR.typeInto(search, '香')
+    await settle()
+    view.rerender()
+    await settle()
+    let rows = MR.byClass(view.tree, 'rnv-exprow')
+    assert.equal(rows.length, 1, '搜「香」只该剩香蕉那一条，实际 ' + rows.length)
+    assert.match(MR.textOf(rows[0]), /香蕉/)
+
+    // ③ 全选只作用于搜到的：勾上后再清搜索，苹果和樱桃仍是不勾的
+    MR.fire(byTestId(view.tree, 'exp-all'), 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.typeInto(byTestId(view.tree, 'exp-search'), '')
+    await settle()
+    view.rerender()
+    await settle()
+    rows = MR.byClass(view.tree, 'rnv-exprow')
+    const on = rows.filter((r) => r.props['data-on'] === '1')
+    assert.equal(on.length, 1, '全选只该勾上「搜到的」那一条，实际勾了 ' + on.length)
+    assert.match(MR.textOf(on[0]), /香蕉/, '勾住的必须是香蕉')
+
+    // ④ 真的导出：条目那边只带香蕉，分组带两个
+    MR.fire(MR.byText(view.tree, '导出选中')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+    const calls = fetchStub.calls.filter((c) => c.url === 'resource-nav/export/select')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].body.nodeIds.length, 2, '全选分组要带 2 个')
+    assert.equal(calls[0].body.itemIds.length, 1, '手挑的资源只有香蕉那一条')
+    assert.equal(anchors.length >= 1, true)
+  } finally {
+    doc.createElement = realCreate
+    view.unmount()
+  }
+})
+
+test('导入：不撞车的那批也能勾掉几条，跳过的就真的不进库', async () => {
+  const { Panel, host, fetchStub, doc } = await boot({ empty: true })
+  // 库里先有一条，制造一个冲突，剩下的都算「新增」
+  await host.call('item', { method: 'POST', body: { type: 'url', target: 'https://mine.com', title: '我的' } })
+  const doc2 = {
+    kind: 'resource-nav-export',
+    scope: 'all',
+    nodes: [],
+    items: [
+      { id: 'd1', type: 'url', target: 'https://mine.com', title: '我的（备份里的）' },
+      { id: 'd2', type: 'url', target: 'https://keep.com', title: '要留的' },
+      { id: 'd3', type: 'url', target: 'https://drop.com', title: '不要的' },
+      // 凑够十几条：清单超过一屏才出现搜索框，条数太少时搜索框只是噪音
+      ...[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((n) => ({
+        id: 'd' + n, type: 'url', target: 'https://f' + n + '.com', title: '填充' + n,
+      })),
+    ],
+  }
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  const inputs = []
+  const realCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const el = realCreate(tag)
+    if (String(tag).toLowerCase() === 'input') inputs.push(el)
+    return el
+  }
+  const realFileReader = globalThis.FileReader
+  globalThis.FileReader = class {
+    readAsText() {
+      this.result = JSON.stringify(doc2)
+      setImmediate(() => this.onload && this.onload())
+    }
+  }
+  try {
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
+    await settle()
+    view.rerender()
+    await settle()
+    MR.fire(MR.byText(view.tree, '⬆ 导入 JSON 备份…（逐条决定冲突）')[0], 'click')
+    await settle()
+    const input = inputs[inputs.length - 1]
+    input.files = [{ name: 'b.json', size: 10 }]
+    input.onchange()
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+    view.rerender()
+    await settle()
+
+    // 两条新增：要留的 + 不要的（冲突那条单独列，不在这个清单里）
+    const rows = MR.byClass(view.tree, 'rnv-impc-clean')
+    assert.equal(rows.length >= 2, true, '不撞车的那些都要列出来等着被勾选，实际 ' + rows.length)
+    assert.equal(rows.every((r) => r.props['data-on'] === '1'), true, '默认全要')
+
+    // 搜「不要」只留一条，再点「全不要」把它勾掉
+    const search = byTestId(view.tree, 'imp-clean-search')
+    assert.ok(search, '十几条的时候要出现搜索框')
+    MR.fire(search, 'change', { value: '不要' })
+    await settle()
+    view.rerender()
+    await settle()
+    assert.equal(MR.byClass(view.tree, 'rnv-impc-clean').length, 1, '搜完只剩一条')
+    MR.fire(byTestId(view.tree, 'imp-none'), 'click')
+    await settle()
+    view.rerender()
+    await settle()
+
+    MR.fire(MR.byText(view.tree, '开始导入')[0], 'click')
+    await settle()
+    await new Promise((r) => setTimeout(r, 30))
+
+    const applies = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/apply')
+    assert.equal(applies.length, 1)
+    assert.equal(applies[0].body.decisions.d3, 'skip', '勾掉的那条要以 skip 发出去')
+    assert.equal(applies[0].body.decisions.d2, undefined, '还留着的不要硬塞决策')
+
+    const after = (await host.call('state')).json
+    const titles = after.items.map((it) => it.title)
+    assert.equal(titles.indexOf('不要的'), -1, '勾掉的那条不该进库')
+    assert.ok(titles.indexOf('要留的') >= 0, '没勾掉的照旧进来')
+  } finally {
+    globalThis.FileReader = realFileReader
     doc.createElement = realCreate
     view.unmount()
   }
@@ -1832,7 +2008,7 @@ test('导入浏览器书签：书签里的文件夹变成分组，冲突同样�
     return el
   }
   try {
-    MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+    MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
     await settle()
     view.rerender()
     await settle()
@@ -1907,7 +2083,7 @@ test('从浏览器直接读书签：列得出 profile，选一个就能读进导
   view.rerender()
   await settle()
 
-  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
   await settle()
   view.rerender()
   await settle()
@@ -1925,20 +2101,27 @@ test('从浏览器直接读书签：列得出 profile，选一个就能读进导
   assert.match(MR.textOf(view.tree), /Chrome/, '要能看出是哪家的')
   assert.equal(rows[0].props['data-on'], '1', '第一份默认选中（按文件大小降序，最常用的在前）')
 
-  // 换一份再读：证明选中的那个 file 真的被发出去了
+  // 再点一份：现在是两份都勾着，按钮要跟着说「把这 2 套读进来」
   MR.fire(rows[1], 'click')
   await settle()
   view.rerender()
   await settle()
-  const goBtn = MR.byText(view.tree, '读进来看看')[0]
-  assert.ok(goBtn, '要有「读进来看看」按钮')
+  const pickedHint = MR.byClass(view.tree, 'rnv-expcount').filter((n) => n.props['data-testid'] === 'bk-picked')[0]
+  assert.ok(pickedHint, '要有一行说清现在勾了几套')
+  assert.match(MR.textOf(pickedHint), /2/, '勾了两份就要说 2')
+  const goBtn = MR.byText(view.tree, '把这 2 套读进来')[0]
+  assert.ok(goBtn, '多选之后按钮要说「把这 2 套读进来」，不能还说「读进来看看」')
   MR.fire(goBtn, 'click')
   await settle()
   view.rerender()
   await settle()
   const sent = fetchStub.calls.filter((c) => c.url === 'resource-nav/import/browser')
   assert.equal(sent.length, 1, '要真的发起直读请求')
-  assert.match(String(sent[0].body.file || ''), /Profile 2/, '发的是我选的那一份')
+  assert.equal((sent[0].body.files || []).length, 2, '勾了两份就要发两份，别偷偷只读一份')
+  assert.ok(
+    (sent[0].body.files || []).some((f) => /Profile 2/.test(f)),
+    '发出去的清单里要有我勾的那一份',
+  )
 
   // 读完要进同一个导入向导，并且说清「这些是从哪读出来的」
   view.rerender()
@@ -1957,7 +2140,7 @@ test('从浏览器直接读书签：一台机器上找不到任何书签文件�
   await settle()
   view.rerender()
   await settle()
-  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
   await settle()
   view.rerender()
   await settle()
@@ -4065,7 +4248,7 @@ async function bootWithDup() {
 }
 
 async function openDup(view) {
-  MR.fire(MR.byText(view.tree, '⇅ 备份')[0], 'click')
+  MR.fire(MR.byText(view.tree, '⇅ 导入/导出')[0], 'click')
   await settle(); view.rerender(); await settle()
   const btn = MR.byText(view.tree, '🔍 查重复…（同一个东西进了好几份）')[0]
   assert.ok(btn, '备份菜单里要有查重复入口')

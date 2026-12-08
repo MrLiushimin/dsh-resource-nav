@@ -119,14 +119,22 @@ window.__ModuleLoader__.load({
 
     function applyLang(lang) {
       CUR_LANG = lang === 'en' ? 'en' : 'zh'
-      rememberZh(TYPES)
-      rememberZh(CLIP_MODE_ITEMS)
+      // 这三份都是「加载时算一次」的模块级常量。漏一份的表现不是报错，
+      // 而是那一块在英文界面里静静留着中文 —— 设置页的语言三档就漏过一次，
+      // 用户看到的就是「设置那边英文语言下还是中文」。
+      // 所以清单只写一处，下面统一按它重写。
+      var FEEDS = [TYPES, CLIP_MODE_ITEMS, LANG_ITEMS]
+      for (var f = 0; f < FEEDS.length; f += 1) rememberZh(FEEDS[f])
       for (var i = 0; i < TYPES.length; i += 1) {
         if (TYPES[i].zhLabel !== undefined) TYPES[i].label = T(TYPES[i].zhLabel)
       }
       for (var j = 0; j < CLIP_MODE_ITEMS.length; j += 1) {
         if (CLIP_MODE_ITEMS[j].zhLabel !== undefined) CLIP_MODE_ITEMS[j].label = T(CLIP_MODE_ITEMS[j].zhLabel)
         if (CLIP_MODE_ITEMS[j].zhHint !== undefined) CLIP_MODE_ITEMS[j].hint = T(CLIP_MODE_ITEMS[j].zhHint)
+      }
+      for (var k = 0; k < LANG_ITEMS.length; k += 1) {
+        if (LANG_ITEMS[k].zhLabel !== undefined) LANG_ITEMS[k].label = T(LANG_ITEMS[k].zhLabel)
+        if (LANG_ITEMS[k].zhHint !== undefined) LANG_ITEMS[k].hint = T(LANG_ITEMS[k].zhHint)
       }
     }
 
@@ -426,7 +434,11 @@ window.__ModuleLoader__.load({
       '.rnv-row-target{flex:1;color:var(--dsw-alias-label-tertiary,#999);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-empty{padding:26px 10px;text-align:center;color:var(--dsw-alias-label-tertiary,#999);line-height:1.9}',
       '.rnv-mask{position:absolute;inset:0;background:rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center;z-index:50}',
+      // 默认是窄的（设置、确认这类，一行一个选项刚好）；导入导出这些要摊开
+      // 分组树 + 冲突卡 + 待建分组清单，430px 一屏只能看见三四行 —— 那就是
+      // 用户说的「展示框非常短，根本看不到内容」。所以给一个 wide 变体。
       '.rnv-dialog{background:var(--dsw-alias-bg-base,#fff);border-radius:11px;padding:13px;width:min(430px,92%);max-height:88%;overflow:auto;box-shadow:0 12px 38px rgba(0,0,0,.24);display:flex;flex-direction:column;gap:8px}',
+      '.rnv-dialog-wide{width:min(720px,94%)}',
       '.rnv-dialog h4{margin:0 0 2px;font-size:13px}',
       '.rnv-field{display:flex;flex-direction:column;gap:3px}',
       '.rnv-field label{font-size:11px;color:var(--dsw-alias-label-secondary,#666)}',
@@ -434,6 +446,9 @@ window.__ModuleLoader__.load({
       '.rnv-field textarea{min-height:52px;resize:vertical}',
       '.rnv-dialog-foot{display:flex;justify-content:flex-end;gap:6px;margin-top:2px}',
       '.rnv-menu{position:fixed;z-index:60;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:8px;box-shadow:0 8px 22px rgba(0,0,0,.16);padding:4px;min-width:172px;max-height:290px;overflow:auto}',
+      // 分组标题 + 长条目的菜单要更宽：条目标题带省略号看不全的话，
+      // 用户点之前根本不知道这行是不是他要的那个。
+      '.rnv-menu-wide{min-width:246px;max-width:min(340px,86vw)}',
       '.rnv-menu button{display:block;width:100%;text-align:left;padding:5px 8px;border:0;background:none;color:inherit;cursor:pointer;border-radius:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-menu button:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-menu button[data-danger="1"]{color:#e5484d}',
@@ -441,7 +456,7 @@ window.__ModuleLoader__.load({
       '.rnv-menu-h{font-size:10px;padding:2px 8px;opacity:.6;font-weight:600;letter-spacing:.5px}',
       '.rnv-menu-on{color:var(--dsw-alias-brand-primary,#6b5cff);font-weight:600}',
       '.rnv-menu-empty{font-size:11px;padding:4px 8px;opacity:.55}',
-      '.rnv-menu-cands{max-height:168px;overflow:auto}',
+      '.rnv-menu-cands{max-height:240px;overflow:auto}',
       '.rnv-menu .rnv-sub{padding-left:16px;font-size:11px}',
       '.rnv-node-count{font-size:10px;opacity:.45;flex:0 0 auto;padding-left:2px}',
       // 图标选择器
@@ -472,7 +487,7 @@ window.__ModuleLoader__.load({
       '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
       // ---- 数据搬迁：挑着导出 / 逐条决策导入 ----
       // 分组树（导出多选、导入单选都用它）
-      '.rnv-grouptree{max-height:190px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
+      '.rnv-grouptree{max-height:290px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
       '.rnv-gtrow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px;cursor:pointer}',
       '.rnv-gtrow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-gtrow[data-on="1"]{background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12))}',
@@ -488,7 +503,7 @@ window.__ModuleLoader__.load({
       '.rnv-imp-check{display:inline-flex;align-items:center;gap:5px;cursor:pointer}',
       '.rnv-imp-chead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8}',
       '.rnv-imp-bulk{display:flex;gap:5px;flex-wrap:wrap}',
-      '.rnv-imp-conflicts{max-height:210px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px}',
+      '.rnv-imp-conflicts{max-height:340px;overflow:auto;display:flex;flex-direction:column;gap:5px;padding-right:2px}',
       '.rnv-impc{display:flex;flex-direction:column;gap:4px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px}',
       '.rnv-impc[data-how="overwrite"]{border-color:rgba(229,72,77,.5);background:rgba(229,72,77,.06)}',
       '.rnv-impc[data-how="rename"]{border-color:rgba(46,160,67,.5);background:rgba(46,160,67,.06)}',
@@ -499,12 +514,21 @@ window.__ModuleLoader__.load({
       '.rnv-cbtn:hover{border-color:var(--dsw-alias-brand-primary,#6b5cff)}',
       '.rnv-cbtn[data-on="1"]{border-color:var(--dsw-alias-brand-primary,#6b5cff);background:var(--dsw-alias-interactive-bg-active,rgba(107,92,255,.12));font-weight:600}',
       '.rnv-imp-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11px;opacity:.75}',
-      '.rnv-impshow{font-size:12px;line-height:1.6;max-height:150px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(0,0,0,.035));word-break:break-all}',
+      '.rnv-impshow{font-size:12px;line-height:1.6;max-height:240px;overflow:auto;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-l1,rgba(0,0,0,.035));word-break:break-all}',
       '.rnv-impok{display:inline-flex;align-items:center;gap:4px}',
+      // 「会新增这些」那一段：不是纯清单，而是可以勾掉不要的，所以要有自己的滚动区。
+      '.rnv-imp-clean{margin-top:4px}',
+      '.rnv-imp-clearlist{max-height:220px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
+      '.rnv-impc-clean[data-on="0"]{opacity:.45}',
+      '.rnv-impc-clean[data-on="0"] .rnv-exprow-t{text-decoration:line-through}',
       // 导出对话框
       '.rnv-expsect{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;font-weight:600;opacity:.8;margin-top:2px}',
-      '.rnv-explist{max-height:150px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
+      '.rnv-explist{max-height:240px;overflow:auto;display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px}',
       '.rnv-exprow{display:flex;align-items:center;gap:6px;padding:2px 3px;border-radius:4px;font-size:12px}',
+      // 列表顶部那条工具：搜索框 + 全选/全不选。sticky 是因为列表本身要滚，
+      // 滚到中间时「全选」还在手边才有用。
+      '.rnv-explist-tools{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:4px;padding:2px 0 4px;background:var(--dsw-alias-bg-1,#fff)}',
+      '.rnv-expsearch{flex:1;min-width:0;font-size:12px;padding:3px 6px}',
       '.rnv-exprow:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05))}',
       '.rnv-exprow-t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-exprow-g{font-size:10px;opacity:.5;flex:0 0 auto}',
@@ -513,7 +537,7 @@ window.__ModuleLoader__.load({
       '.rnv-hintline{font-size:11px;opacity:.65;line-height:1.6;margin:2px 0}',
       // 查重复对话框
       '.rnv-dup-sum{font-size:12px;line-height:1.6;margin:2px 0 6px}',
-      '.rnv-dup-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
+      '.rnv-dup-list{max-height:420px;overflow:auto;display:flex;flex-direction:column;gap:10px}',
       '.rnv-dupgroup{border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.1));border-radius:8px;padding:6px 8px;display:flex;flex-direction:column;gap:3px}',
       '.rnv-dupgroup-h{display:flex;align-items:center;gap:6px;font-size:11px;opacity:.8;padding-bottom:3px;border-bottom:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.1))}',
       '.rnv-duptype{flex:0 0 auto}',
@@ -526,7 +550,7 @@ window.__ModuleLoader__.load({
       '.rnv-dupitem-w{flex:1;min-width:0;font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       // 「建议留这份」只是个提示，不替用户勾选 —— 用中性色，不用红也不强调成主色
       '.rnv-dupkeep{flex:0 0 auto;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.06));opacity:.7}',
-      '.rnv-imp-nodes{max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
+      '.rnv-imp-nodes{max-height:170px;overflow:auto;display:flex;flex-direction:column;gap:1px;padding:4px 6px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:6px}',
       '.rnv-openwith{display:inline-block;margin-top:3px;font-size:10px;padding:0 5px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover,rgba(0,0,0,.05));opacity:.85;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
       '.rnv-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);background:rgba(0,0,0,.82);color:#fff;padding:6px 13px;border-radius:999px;font-size:12px;z-index:80;max-width:88%}',
       '.rnv-badge{font-size:10px;padding:0 4px;border-radius:4px;background:rgba(229,72,77,.14);color:#e5484d}',
@@ -594,12 +618,15 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'rnv-toast' }, props.text)
     }
 
-    // 「备份 / 导入」下拉。全都跟「我的数据在谁手上」有关，收在一个按钮里，
+    // 「导入/导出」下拉。全都跟「我的数据在谁手上」有关，收在一个按钮里，
     // 免得顶栏被四五个按钮挤满。
     //
     // 「导出成 JSON」和「挑着导出」是两件事，必须分开摆：
     //   前者是应急备份（整份、无选项、点了就下载），后者是「从大库里挑几条搬到另一个库」。
     //   混成一个带选项的对话框，应急的时候反而要多点几下。
+    //
+    // 按钮叫「导入/导出」而不是「备份」：备份只是其中一半，另一半（书签、挑着导、
+    // 用备份替换）在这个名字下都不用猜。分三组摆，箭头方向统一成「进 / 出」。
     function DataMenu(props) {
       var openSt = useState(false)
       var open = openSt[0]
@@ -607,23 +634,26 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { style: { position: 'relative' } },
-        h('button', { className: 'rnv-btn', onClick: function () { setOpen(!open) } }, T('⇅ 备份')),
+        h('button', { className: 'rnv-btn', title: T('把东西导出去、从外面导进来'), onClick: function () { setOpen(!open) } }, T('⇅ 导入/导出')),
         open
           ? h(
               'div',
               {
-                className: 'rnv-menu',
+                className: 'rnv-menu rnv-menu-wide',
                 style: { left: 'auto', right: 0, top: 'calc(100% + 4px)', position: 'absolute' },
                 onMouseDown: function (e) { e.stopPropagation() },
               },
+              h('div', { className: 'rnv-menu-h' }, T('导出')),
               h('button', { onClick: function () { setOpen(false); props.onExport() } }, T('⬇ 导出成 JSON 文件（全量备份）')),
               h('button', { onClick: function () { setOpen(false); props.onExportPick() } }, T('🎯 挑着导出…（只导一部分）')),
               h('button', { onClick: function () { setOpen(false); props.onExportHtml() } }, T('🌐 导出成浏览器书签（HTML）')),
               h('hr'),
+              h('div', { className: 'rnv-menu-h' }, T('导入')),
               h('button', { onClick: function () { setOpen(false); props.onBookmarksRead() } }, T('🔖 从浏览器直接读书签…（不用先导出）')),
               h('button', { onClick: function () { setOpen(false); props.onBookmarks() } }, T('📄 导入书签文件（HTML）…')),
-              h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入…（逐条决定冲突）')),
+              h('button', { onClick: function () { setOpen(false); props.onImport() } }, T('⬆ 导入 JSON 备份…（逐条决定冲突）')),
               h('hr'),
+              h('div', { className: 'rnv-menu-h' }, T('整理')),
               h('button', { onClick: function () { setOpen(false); props.onDuplicates() } }, T('🔍 查重复…（同一个东西进了好几份）')),
               h('hr'),
               h('button', { 'data-danger': '1', onClick: function () { setOpen(false); props.onReplace() } }, T('⇄ 用备份替换全部')),
@@ -1674,9 +1704,35 @@ window.__ModuleLoader__.load({
       var busySt = useState(false)
       var busy = busySt[0]
       var setBusy = busySt[1]
+      // 「单独挑资源」列表的搜索框。导出时经常是「我记得有那几条带 x 的」，
+      // 让人在上百条里滚着找等于没做这个功能。
+      var querySt = useState('')
+      var query = querySt[0]
+      var setQuery = querySt[1]
 
       var nodeKeys = Object.keys(checked).filter(function (k) { return checked[k] })
       var itemKeys = Object.keys(pickedItems).filter(function (k) { return pickedItems[k] })
+
+      // 列表里看得见的那些（受搜索框影响）—— 全选只作用于看得见的，
+      // 否则「先搜一下再全选」会把没搜到的也勾上，用户根本没法确认。
+      var q = String(query || '').trim().toLowerCase()
+      var shownItems = q
+        ? items.filter(function (it) {
+            var hay = ((it.title || '') + ' ' + (it.target || '') + ' ' + ((it.tags || []).join(' '))).toLowerCase()
+            return hay.indexOf(q) >= 0
+          })
+        : items
+
+      // 勾上「这些 id」（并集），或者把「这些 id」从勾选里去掉
+      function markItems(ids, on) {
+        var next = {}
+        for (var k in pickedItems) if (pickedItems[k]) next[k] = true
+        for (var i = 0; i < ids.length; i += 1) {
+          if (on) next[ids[i]] = true
+          else delete next[ids[i]]
+        }
+        setPickedItems(next)
+      }
 
       // 勾一个分组时，把它的所有后代一起勾上/去掉。
       // 只勾自己会让「导出这个分组」变成「导出这个空壳」—— 必然踩坑。
@@ -1725,9 +1781,30 @@ window.__ModuleLoader__.load({
 
       return h(
         Dialog,
-        { onCancel: props.onCancel, onSubmit: function () { if (!nothing && !busy) doExport() } },
+        { onCancel: props.onCancel, wide: true, onSubmit: function () { if (!nothing && !busy) doExport() } },
         h('h3', null, T('挑着导出')),
         h('p', { className: 'rnv-hintline' }, T('勾选要带走的分组（连同它底下的子分组），或者单独勾几条资源。')),
+        // 分组多的时候一个一个勾太慢，给两个一键的。全选只勾分组（条目另有自己的列表），
+        // 否则「全选分组」会连条目一起偷偷塞进来 —— 用户以为只导了分组。
+        h(
+          'div',
+          { className: 'rnv-explist-tools' },
+          h('button', {
+            className: 'rnv-btn',
+            'data-testid': 'exp-all-nodes',
+            onClick: function () {
+              var all = {}
+              for (var i = 0; i < nodes.length; i += 1) all[String(nodes[i].id)] = true
+              setChecked(all)
+            },
+          }, T('全选分组')),
+          h('button', {
+            className: 'rnv-btn',
+            'data-testid': 'exp-none-nodes',
+            onClick: function () { setChecked({}) },
+          }, T('清空分组勾选')),
+          h('span', { className: 'rnv-exprow-g' }, nodeKeys.length + T(' / ') + nodes.length),
+        ),
         h(GroupTreePicker, {
           nodes: nodes,
           items: items,
@@ -1757,29 +1834,46 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'rnv-explist' },
                 items.length
-                  ? items.map(function (it) {
-                      var on = !!pickedItems[it.id]
-                      return h(
-                        'div',
-                        {
-                          key: 'exp' + it.id,
-                          className: 'rnv-exprow',
-                          'data-on': on ? '1' : '0',
-                          onClick: function (id) {
-                            return function () {
-                              var next = {}
-                              for (var k in pickedItems) if (pickedItems[k]) next[k] = true
-                              if (next[id]) delete next[id]
-                              else next[id] = true
-                              setPickedItems(next)
-                            }
-                          }(it.id),
-                        },
-                        h('span', { className: 'rnv-gtbox', 'data-on': on ? '1' : '0' }, on ? '✓' : ''),
-                        h('span', { className: 'rnv-exprow-t' }, it.title || it.target),
-                        h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
-                      )
-                    })
+                  ? h(
+                      'div',
+                      { className: 'rnv-explist-tools' },
+                      h('input', {
+                        className: 'rnv-input rnv-expsearch',
+                        'data-testid': 'exp-search',
+                        placeholder: T('搜标题 / 地址 / 标签…'),
+                        value: query,
+                        onChange: function (e) { setQuery(e.target.value) },
+                      }),
+                      h('button', {
+                        className: 'rnv-btn',
+                        'data-testid': 'exp-all',
+                        onClick: function () { markItems(shownItems.map(function (it) { return it.id }), true) },
+                      }, T('全选') + (q ? T('（这些）') : '')),
+                      h('button', {
+                        className: 'rnv-btn',
+                        'data-testid': 'exp-none',
+                        onClick: function () { markItems(shownItems.map(function (it) { return it.id }), false) },
+                      }, T('全不选')),
+                    )
+                  : null,
+                items.length
+                  ? (shownItems.length
+                      ? shownItems.map(function (it) {
+                          var on = !!pickedItems[it.id]
+                          return h(
+                            'div',
+                            {
+                              key: 'exp' + it.id,
+                              className: 'rnv-exprow',
+                              'data-on': on ? '1' : '0',
+                              onClick: function (id) { return function () { markItems([id], !pickedItems[id]) } }(it.id),
+                            },
+                            h('span', { className: 'rnv-gtbox', 'data-on': on ? '1' : '0' }, on ? '✓' : ''),
+                            h('span', { className: 'rnv-exprow-t' }, it.title || it.target),
+                            h('span', { className: 'rnv-exprow-g' }, glyphOf(it.type)),
+                          )
+                        })
+                      : h('div', { className: 'rnv-gtempty' }, T('没搜到「') + query + T('」')))
                   : h('div', { className: 'rnv-gtempty' }, T('库里还没有资源')),
               )
             : null,
@@ -2053,6 +2147,15 @@ window.__ModuleLoader__.load({
       var showOkSt = useState(false)
       var showOk = showOkSt[0]
       var setShowOk = showOkSt[1]
+      // 不撞车的那批：勾掉（=跳过）的那几条，以及列表里搜什么。
+      // 用 skipMap 而不是把 'skip' 塞进 decisions：conflicts 的默认值是 'skip'，
+      // 两处的「没写」含义相反（冲突默认跳、新增默认收），混一个 map 迟早出错。
+      var skipSt = useState({})
+      var skipMap = skipSt[0]
+      var setSkipMap = skipSt[1]
+      var cleanQSt = useState('')
+      var cleanQuery = cleanQSt[0]
+      var setCleanQuery = cleanQSt[1]
 
       var conflicts = (plan.items || []).filter(function (x) { return x.conflict })
       var clean = (plan.items || []).filter(function (x) { return !x.conflict })
@@ -2075,24 +2178,48 @@ window.__ModuleLoader__.load({
         return conflicts.filter(function (x) { return (decisions[x.docId] || 'skip') === how }).length
       }
 
+      var skipCount = Object.keys(skipMap).filter(function (k) { return skipMap[k] }).length
+      var cq = String(cleanQuery || '').trim().toLowerCase()
+      var shownClean = cq
+        ? clean.filter(function (c) {
+            return ((c.title || '') + ' ' + (c.target || '')).toLowerCase().indexOf(cq) >= 0
+          })
+        : clean
+
+      // 把「这些新增条目」标成跳过 / 收回。和 markItems（导出那边）一个意思。
+      function skipClean(ids, on) {
+        var next = {}
+        for (var k in skipMap) if (skipMap[k]) next[k] = true
+        for (var i = 0; i < ids.length; i += 1) {
+          if (on) next[ids[i]] = true
+          else delete next[ids[i]]
+        }
+        setSkipMap(next)
+      }
+
       // 分组名查表，用来把 conflict.withNodeId 说成人话（「在『常用网站』里」）
       var nodeName = {}
       for (var i2 = 0; i2 < (state.nodes || []).length; i2 += 1) nodeName[String(state.nodes[i2].id)] = state.nodes[i2].name
 
       function apply() {
         setBusy(true)
-        props.onApply({ decisions: decisions, parentId: parent === 'ROOT' ? null : parent, mergeNodes: mergeNodes })
+        // 把「勾掉的新增条目」并进 decisions 一起发。后端对没有冲突的条目
+        // 也认 'skip'（见 src/core/transfer.js 的 applyImport），所以不用改接口。
+        var all = {}
+        for (var k in decisions) all[k] = decisions[k]
+        for (var sk in skipMap) if (skipMap[sk]) all[sk] = 'skip'
+        props.onApply({ decisions: all, parentId: parent === 'ROOT' ? null : parent, mergeNodes: mergeNodes })
           .catch(function () { setBusy(false) })
       }
 
       return h(
         Dialog,
-        { onCancel: props.onCancel, onSubmit: function () { if (!busy) apply() } },
+        { onCancel: props.onCancel, wide: true, onSubmit: function () { if (!busy) apply() } },
         h('h3', null, T('导入这份备份')),
         h(
           'div',
           { className: 'rnv-imp-sum' },
-          h('span', null, '📁 ' + plan.counts.nodes + T(' 个分组') + (plan.counts.mergedNodes ? '（' + plan.counts.mergedNodes + T(' 个同名会并进现有的）') : '')),
+          h('span', null, '📁 ' + plan.counts.nodes + T(' 个分组') + (plan.counts.mergedNodes ? T('（') + plan.counts.mergedNodes + T(' 个同名会并进现有的）') : '')),
           h('span', null, '📦 ' + plan.counts.items + T(' 条资源')),
           h('span', { 'data-warn': conflicts.length ? '1' : '0' }, conflicts.length ? '⚠ ' + conflicts.length + T(' 条重名') : T('✓ 没有重名')),
         ),
@@ -2102,13 +2229,26 @@ window.__ModuleLoader__.load({
           ? h(
               'p',
               { className: 'rnv-hintline' },
-              (props.source
-                ? T('从 ') + (props.source.browserLabel || props.source.browser) +
-                  (props.source.profileName ? T(' 的「') + props.source.profileName + T('」') : '') +
-                  (props.source.from === 'backup' ? T('（主文件读不了，用的是它旁边的备份）') : '') +
-                  T('读出 ')
-                : T('从书签文件读出 ')) +
-                props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录') +
+              (function () {
+                var srcs = props.sources && props.sources.length ? props.sources : (props.source ? [props.source] : [])
+                if (srcs.length > 1) {
+                  // 一次读了好几套书签：逐个列出「哪个浏览器哪个账号」，
+                  // 只说「读出 N 条」用户没法确认自己想要的那套进来了没有。
+                  var labels = srcs.map(function (s) {
+                    return (s.browserLabel || s.browser || '') +
+                      (s.profileName ? T(' 的「') + s.profileName + T('」') : '')
+                  })
+                  return T('从 ') + labels.join(T('、')) + T(' 读出 ') +
+                    props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录')
+                }
+                return (props.source
+                  ? T('从 ') + (props.source.browserLabel || props.source.browser) +
+                    (props.source.profileName ? T(' 的「') + props.source.profileName + T('」') : '') +
+                    (props.source.from === 'backup' ? T('（主文件读不了，用的是它旁边的备份）') : '') +
+                    T('读出 ')
+                  : T('从书签文件读出 ')) +
+                  props.bookmarkSummary.bookmarks + T(' 条书签、') + props.bookmarkSummary.folders + T(' 个目录')
+              })() +
                 (props.bookmarkSummary.skipped
                   ? T('；另有 ') + props.bookmarkSummary.skipped + T(' 条不是能打开的网址（javascript: / chrome:// 之类），已跳过')
                   : ''),
@@ -2123,7 +2263,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'rnv-imp-chead' }, h('span', null, T('会新建 / 合并这些分组'))),
               (plan.nodes || []).slice(0, 60).map(function (n) {
                 return h('div', { key: 'nd' + n.docId, className: 'rnv-impok' },
-                  (n.merged ? T('⊂ 并进「') : '＋ ') + n.name + (n.merged ? '」' : ''),
+                  (n.merged ? T('⊂ 并进「') : '＋ ') + n.name + (n.merged ? T('」') : ''),
                 )
               }),
               (plan.nodes || []).length > 60
@@ -2202,7 +2342,55 @@ window.__ModuleLoader__.load({
             )
           : null,
         !conflicts.length && clean.length
-          ? h('p', { className: 'rnv-hintline' }, T('这 ') + clean.length + T(' 条库里有没，会直接加进来。'))
+          ? h('p', { className: 'rnv-hintline' }, T('这 ') + clean.length + T(' 条库里没有，默认全都会加进来。'))
+          : null,
+        // 不撞车的那些默认全收，但一定要能勾掉其中几条：
+        // 一次浏览器书签就是几百条，全量灌进左栏没人受得了，而「先导进来再一条条删」
+        // 比「导入前挑一下」麻烦十倍。
+        clean.length
+          ? h(
+              'div',
+              { className: 'rnv-imp-clean' },
+              h(
+                'div',
+                { className: 'rnv-imp-chead' },
+                h('span', null, T('会新增 ') + (clean.length - skipCount) + T(' 条（可勾掉不要的）')),
+                h('span', { className: 'rnv-imp-bulk' },
+                  h('button', { className: 'rnv-clear', 'data-testid': 'imp-all', onClick: function () { skipClean(shownClean.map(function (x) { return x.docId }), false) } }, T('全要')),
+                  h('button', { className: 'rnv-clear', 'data-testid': 'imp-none', onClick: function () { skipClean(shownClean.map(function (x) { return x.docId }), true) } }, T('全不要')),
+                ),
+              ),
+              clean.length > 12
+                ? h('input', {
+                    className: 'rnv-input',
+                    'data-testid': 'imp-clean-search',
+                    placeholder: T('搜标题 / 地址…'),
+                    value: cleanQuery,
+                    onChange: function (e) { setCleanQuery(e.target.value) },
+                  })
+                : null,
+              h(
+                'div',
+                { className: 'rnv-imp-clearlist' },
+                shownClean.length
+                  ? shownClean.slice(0, 300).map(function (c) {
+                      var off = !!skipMap[c.docId]
+                      return h(
+                        'div',
+                        {
+                          key: 'cl' + c.docId,
+                          className: 'rnv-exprow rnv-impc-clean',
+                          'data-on': off ? '0' : '1',
+                          onClick: function (id) { return function () { skipClean([id], !skipMap[id]) } }(c.docId),
+                        },
+                        h('span', { className: 'rnv-gtbox', 'data-on': off ? '0' : '1' }, off ? '' : '✓'),
+                        h('span', { className: 'rnv-exprow-t' }, c.title),
+                        h('span', { className: 'rnv-exprow-g' }, glyphOf(c.type)),
+                      )
+                    })
+                  : h('div', { className: 'rnv-gtempty' }, T('没搜到「') + cleanQuery + T('」')),
+              ),
+            )
           : null,
         showOk
           ? h('div', { className: 'rnv-impshow' },
@@ -2247,9 +2435,12 @@ window.__ModuleLoader__.load({
       var scanSt = useState(null)
       var scan = scanSt[0]
       var setScan = scanSt[1]
-      var pickSt = useState('')
-      var picked = pickSt[0]
-      var setPicked = pickSt[1]
+      // 多选：每个浏览器账号是**一套独立书签**，很多人 Chrome 一个账号、
+      // Edge 一个账号，两边都想要。原来只能一次一个，导完再点一次，
+      // 而第二次导的分组会和第一次撞名 —— 所以这里必须能一次挑好几套。
+      var pickSt = useState({})
+      var pickedMap = pickSt[0]
+      var setPickedMap = pickSt[1]
       var parentSt = useState('ROOT')
       var parent = parentSt[0]
       var setParent = parentSt[1]
@@ -2260,22 +2451,40 @@ window.__ModuleLoader__.load({
       var err = errSt[0]
       var setErr = errSt[1]
 
+      function togglePick(file, on) {
+        var next = {}
+        for (var k in pickedMap) if (pickedMap[k]) next[k] = true
+        if (on) next[file] = true
+        else delete next[file]
+        setPickedMap(next)
+      }
+
+      var picked = Object.keys(pickedMap).filter(function (k) { return pickedMap[k] })
+
       useEffect(function () {
         req('bookmarks/browsers')
           .then(function (r) {
             setScan(r)
-            // 默认选第一个 —— 列表按文件大小降序，第一份几乎总是用户最常用的那个
-            if (r && r.profiles && r.profiles.length) setPicked(r.profiles[0].file)
+            // 默认勾第一个 —— 列表按文件大小降序，第一份几乎总是最常用的那个。
+            // 只勾一个：一进来就全勾上，点「读进来」会一口气塞进几百条重复。
+            if (r && r.profiles && r.profiles.length) {
+              var one = {}
+              one[r.profiles[0].file] = true
+              setPickedMap(one)
+            }
           })
           .catch(function (e) { setErr(e.message) })
         return undefined
       }, [])
 
       function go() {
-        if (!picked) return
+        if (!picked.length) return
         setBusy(true)
         setErr('')
-        req('import/browser', { method: 'POST', body: { file: picked, withDoc: true, parentId: parent === 'ROOT' ? null : parent } })
+        req('import/browser', {
+          method: 'POST',
+          body: { files: picked, withDoc: true, parentId: parent === 'ROOT' ? null : parent },
+        })
           .then(function (r) {
             setBusy(false)
             if (!r.plan.counts.items) {
@@ -2289,6 +2498,7 @@ window.__ModuleLoader__.load({
               plan: r.plan,
               bookmarkSummary: r.parsed,
               source: r.source,
+              sources: r.sources,
             })
           })
           .catch(function (e) { setBusy(false); setErr(e.message) })
@@ -2297,21 +2507,22 @@ window.__ModuleLoader__.load({
       var profiles = (scan && scan.profiles) || []
       return h(
         Dialog,
-        { title: T('从浏览器直接读书签'), label: T('从浏览器直接读书签'), onSubmit: busy ? undefined : go, onCancel: props.onCancel },
+        { title: T('从浏览器直接读书签'), label: T('从浏览器直接读书签'), wide: true, onSubmit: busy ? undefined : go, onCancel: props.onCancel },
         !scan
           ? h('div', { className: 'rnv-imp-sum' }, err || T('正在找这台机器上的浏览器…'))
           : profiles.length
             ? h(
                 'div',
                 null,
-                h('div', { className: 'rnv-set-h' }, T('挑一个浏览器用户')),
+                h('div', { className: 'rnv-set-h' }, T('挑浏览器用户（可以多选）')),
                 h('div', { className: 'rnv-set-note' },
-                  T('直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。')),
+                  T('直接读它自己的书签文件，不用先去浏览器里导出。这个文件我们只读不写。') +
+                  (profiles.length > 1 ? T(' 想合并几套就勾几个，勾中的会一起读进来。') : '')),
                 h(
                   'div',
                   { className: 'rnv-set-list', 'data-kind': 'profile' },
                   profiles.map(function (p) {
-                    var on = picked === p.file
+                    var on = !!pickedMap[p.file]
                     var who = p.profileName && p.profileName !== p.profile
                       ? p.profileName + T('（') + p.profile + T('）')
                       : p.profile
@@ -2324,9 +2535,9 @@ window.__ModuleLoader__.load({
                         'data-kind': 'profile',
                         'data-on': on ? '1' : '0',
                         title: p.file,
-                        onClick: function () { setPicked(p.file) },
+                        onClick: function () { togglePick(p.file, !on) },
                       },
-                      h('span', { className: 'rnv-set-tick' }, on ? '●' : '○'),
+                      h('span', { className: 'rnv-set-tick' }, on ? '☑' : '☐'),
                       h('span', { className: 'rnv-set-name' }, p.profileName || p.profile),
                       h('span', { className: 'rnv-set-hint' },
                         p.browserLabel + ' · ' + who + ' · ' + size + (p.hasBackup ? T(' · 有备份') : '')),
@@ -2356,13 +2567,15 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'rnv-dialog-foot' },
+          h('span', { className: 'rnv-expcount', 'data-testid': 'bk-picked' },
+            picked.length ? (picked.length > 1 ? T('已勾选 ') + picked.length + T(' 套书签') : '') : T('还没勾')),
           h('button', { className: 'rnv-btn', onClick: props.onCancel }, T('取消')),
           h('button', {
             className: 'rnv-btn',
             'data-primary': '1',
-            disabled: busy || !picked,
+            disabled: busy || !picked.length,
             onClick: go,
-          }, busy ? T('正在读…') : T('读进来看看')),
+          }, busy ? T('正在读…') : (picked.length > 1 ? T('把这 ') + picked.length + T(' 套读进来') : T('读进来看看'))),
         ),
       )
     }
@@ -2417,7 +2630,7 @@ window.__ModuleLoader__.load({
         h(
           'div',
           {
-            className: 'rnv-dialog',
+            className: 'rnv-dialog' + (props.wide ? ' rnv-dialog-wide' : ''),
             ref: boxRef,
             role: 'dialog',
             'aria-modal': 'true',
@@ -3185,7 +3398,7 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'rnv-dup' },
               h('div', { className: 'rnv-dup-h' }, T('库里已经有一条一样的了')),
-              h('div', { className: 'rnv-dup-body' }, (dup.title || T('(没有标题)')) + (dup.where ? T('　在「') + dup.where + '」' : '')),
+              h('div', { className: 'rnv-dup-body' }, (dup.title || T('(没有标题)')) + (dup.where ? T('　在「') + dup.where + T('」') : '')),
               h(
                 'div',
                 { className: 'rnv-dup-actions' },
@@ -3929,6 +4142,7 @@ window.__ModuleLoader__.load({
           plan: payload.plan,
           bookmarkSummary: payload.bookmarkSummary,
           source: payload.source,
+          sources: payload.sources,
         })
       }
 
@@ -4289,7 +4503,7 @@ window.__ModuleLoader__.load({
       function removeItem(item) {
         askConfirm({
           title: T('删除这条资源？'),
-          text: '「' + (item.title || item.target) + T('」会从资源库里移除。') +
+          text: T('「') + (item.title || item.target) + T('」会从资源库里移除。') +
             T('只是删掉这条记录，磁盘上的文件、网页本身都不受影响。'),
           onOk: function () {
             req('item', { method: 'POST', body: { id: item.id, delete: true } })
@@ -4305,7 +4519,7 @@ window.__ModuleLoader__.load({
           ? T('连同 ') + (c.sub ? c.sub + T(' 个子分组') : '') + (c.sub && c.items ? '、' : '') + (c.items ? c.items + T(' 条资源') : '') + T(' 一起删除。')
           : T('这个分组是空的。')
         askConfirm({
-          title: T('删除分组「') + node.name + '」？',
+          title: T('删除分组「') + node.name + T('」？'),
           text: detail + T('删掉之后这些资源不会自动回到「未分组」，会跟着一起消失。'),
           onOk: function () {
             req('node', { method: 'POST', body: { id: node.id, delete: true, cascade: true } })
@@ -5641,6 +5855,7 @@ window.__ModuleLoader__.load({
               plan: importFlow.plan,
               bookmarkSummary: importFlow.bookmarkSummary,
               source: importFlow.source,
+              sources: importFlow.sources,
               onCancel: function () { setImportFlow(null) },
               onApply: applyImportFlow,
             })

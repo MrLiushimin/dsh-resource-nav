@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
-import { bookmarksToDoc, parseBookmarksHtml } from './core/bookmarks.js'
+import { bookmarksToDoc, mergeDocs, parseBookmarksHtml } from './core/bookmarks.js'
 import { buildBookmarksHtml } from './core/browsers.js'
 import { readProfileBookmarks, scanBrowserProfiles } from './host/browser-bookmarks.js'
 import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGroups, tagStats, ITEM_TYPES } from './core/query.js'
@@ -1031,27 +1031,64 @@ export default {
           //
           // file 只允许在扫描结果里点出来 —— 这里再挡一次任意路径：前端传上来的
           // file 必须落在某个已知 profile 目录下，否则等于给了一个任意文件读取口。
+          //
+          // 可以一次给多个（files）：每个浏览器的账号是一套独立书签，想把几套
+          // 合起来的人不少。多份文档合并走 mergeDocs，各份 id 加前缀 ——
+          // 直接数组拼接会让第二份的分组全成「父分组不存在」。
           const body = await readBody(req)
           const homeOverride = url.searchParams.get('home') || body.home
           const home = homeOverride ? String(homeOverride) : os.homedir()
           const scan = scanBrowserProfiles({ platform: process.platform, home })
-          const want = String(body.file || '')
-          const hit = scan.profiles.find((p) => p.file === want)
-          if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「浏览器的书签」重新挑一次' })
+          const wants = (Array.isArray(body.files) && body.files.length ? body.files : [body.file])
+            .map((f) => String(f || ''))
+            .filter(Boolean)
+          if (!wants.length) return send(400, { error: '没说要读哪个书签文件' })
 
-          const read = readProfileBookmarks(hit.file)
-          if (!read.ok) return send(400, { error: read.error })
+          const pickedProfiles = []
+          for (const want of wants) {
+            const hit = scan.profiles.find((p) => p.file === want)
+            if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「从浏览器直接读书签」重新挑一次' })
+            pickedProfiles.push(hit)
+          }
 
-          const parsed = read.tree
-          const doc = bookmarksToDoc(parsed, {
-            prefix: body.prefix,
-            keepRootFolders: body.keepRootFolders !== false,
-          })
+          const docs = []
+          const reads = []
+          let folders = 0
+          let bookmarks = 0
+          let skipped = 0
+          let total = 0
+          for (const hit of pickedProfiles) {
+            const read = readProfileBookmarks(hit.file)
+            if (!read.ok) return send(400, { error: read.error })
+            const parsed = read.tree
+            docs.push(
+              bookmarksToDoc(parsed, {
+                prefix: body.prefix,
+                keepRootFolders: body.keepRootFolders !== false,
+              }),
+            )
+            reads.push({
+              browser: hit.browser,
+              browserLabel: hit.browserLabel,
+              profile: hit.profile,
+              profileName: hit.profileName,
+              from: read.from,
+            })
+            folders += parsed.folders.length
+            bookmarks += parsed.bookmarks.length
+            skipped += parsed.skipped
+            total += parsed.total
+          }
+
+          const doc = mergeDocs(docs)
           const cur = store.load()
           const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
           return send(200, {
-            parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
-            source: { browser: hit.browser, browserLabel: hit.browserLabel, profile: hit.profile, profileName: hit.profileName, from: read.from },
+            parsed: { folders, bookmarks, skipped, total },
+            // 单个时 source 与原来一模一样；多个时多给一份 sources 清单，
+            // 界面按条数决定是只说「3 个用户」还是逐个列。
+            source: reads[0],
+            sources: reads,
             doc: body.withDoc ? doc : undefined,
             plan,
           })

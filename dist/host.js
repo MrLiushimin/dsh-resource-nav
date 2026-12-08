@@ -863,6 +863,25 @@ const DICT_EN = {
   '所以它是「给浏览器用」的出口，不能当备份 —— 备份请用「导出成 JSON 文件」。': 'So this is an exit ramp for browsers, not a backup — for backups use “Export as a JSON file”.',
   '就这么导': 'Export it',
   '已导出浏览器书签 HTML': 'Exported browser bookmarks HTML',
+  ' 套书签': ' profiles',
+  ' 套读进来': ' and read them in',
+  ' 想合并几套就勾几个，勾中的会一起读进来。': ' Pick as many as you want to merge — everything checked is read in together.',
+  ' 读出 ': ' read out ',
+  '⇅ 导入/导出': '⇅ Import / Export',
+  '⬆ 导入 JSON 备份…（逐条决定冲突）': '⬆ Import a JSON backup… (decide each conflict)',
+  '、': ', ',
+  '」': '”',
+  '导入': 'Import',
+  '导出': 'Export',
+  '把东西导出去、从外面导进来': 'Get things out, bring things in',
+  '把这 ': 'Read these ',
+  '挑浏览器用户（可以多选）': 'Pick browser profiles (multi-select)',
+  '整理': 'Tidy up',
+  '还没勾': 'Nothing checked yet',
+  '（': '(',
+  '）': ')',
+  '「': '“',
+  '」？': '”?',
 }
 
 // ─── src/core/i18n.js ────────────────────────────────────────────
@@ -2384,7 +2403,9 @@ function applyImport(target, rawDoc, opt = {}) {
   for (const it of plan.items) {
     let decision = decisions[it.docId]
     if (it.conflict && DECISIONS.indexOf(decision) < 0) decision = 'skip'
-    if (!it.conflict) decision = 'add'
+    // 没撞车的条目默认全收，但用户可以主动跳过其中几条 —— 导入前挑一下是正常的，
+    // 一份浏览器书签几百条，谁都不想把整个收藏夹一次性灌进左栏。
+    if (!it.conflict) decision = decision === 'skip' ? 'skip' : 'add'
 
     if (decision === 'skip') {
       applied.skipped += 1
@@ -2671,6 +2692,51 @@ function bookmarksToDoc(parsed, opt = {}) {
     scope: 'partial',
     exportedAt: new Date().toISOString(),
     prefix,
+    nodes,
+    items,
+  }
+}
+
+/**
+ * 把几份「同构的」书签文档拼成一份。
+ *
+ * 为什么要它：一次点好几个浏览器 profile 导进来时，每份文档里的 id 都是从
+ * `bmn_0` / `bmi_0` 开始编的 —— 直接把 nodes/items 数组接起来，第二份的分组
+ * 全成了「父分组不存在」，items 全掉到根上（normalizeState 会默默收拾，不报错，
+ * 但层级没了）。所以每份文档的 id 先加自己的前缀再拼。
+ *
+ * 分组树天生是「父在子前」的平铺数组，不需要拓扑排序；只有 parentId 与
+ * items 的 nodeId 需要跟着改号。
+ */
+function mergeDocs(docs) {
+  const nodes = []
+  const items = []
+  const listed = Array.isArray(docs) ? docs : []
+  for (let d = 0; d < listed.length; d += 1) {
+    const doc = listed[d] || {}
+    const tag = `d${d}_`
+    const map = new Map()
+    for (const n of Array.isArray(doc.nodes) ? doc.nodes : []) {
+      const id = `${tag}${n.id}`
+      map.set(String(n.id), id)
+      nodes.push({
+        ...n,
+        id,
+        parentId: n.parentId == null ? null : map.has(String(n.parentId)) ? map.get(String(n.parentId)) : null,
+      })
+    }
+    for (const it of Array.isArray(doc.items) ? doc.items : []) {
+      items.push({
+        ...it,
+        id: `${tag}${it.id}`,
+        nodeId: it.nodeId == null ? null : map.has(String(it.nodeId)) ? map.get(String(it.nodeId)) : null,
+      })
+    }
+  }
+  const first = listed.find((x) => x && typeof x === 'object') || {}
+  return {
+    ...first,
+    scope: listed.length > 1 ? 'partial' : first.scope || 'partial',
     nodes,
     items,
   }
@@ -5852,27 +5918,64 @@ const __default__ = {
           //
           // file 只允许在扫描结果里点出来 —— 这里再挡一次任意路径：前端传上来的
           // file 必须落在某个已知 profile 目录下，否则等于给了一个任意文件读取口。
+          //
+          // 可以一次给多个（files）：每个浏览器的账号是一套独立书签，想把几套
+          // 合起来的人不少。多份文档合并走 mergeDocs，各份 id 加前缀 ——
+          // 直接数组拼接会让第二份的分组全成「父分组不存在」。
           const body = await readBody(req)
           const homeOverride = url.searchParams.get('home') || body.home
           const home = homeOverride ? String(homeOverride) : os.homedir()
           const scan = scanBrowserProfiles({ platform: process.platform, home })
-          const want = String(body.file || '')
-          const hit = scan.profiles.find((p) => p.file === want)
-          if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「浏览器的书签」重新挑一次' })
+          const wants = (Array.isArray(body.files) && body.files.length ? body.files : [body.file])
+            .map((f) => String(f || ''))
+            .filter(Boolean)
+          if (!wants.length) return send(400, { error: '没说要读哪个书签文件' })
 
-          const read = readProfileBookmarks(hit.file)
-          if (!read.ok) return send(400, { error: read.error })
+          const pickedProfiles = []
+          for (const want of wants) {
+            const hit = scan.profiles.find((p) => p.file === want)
+            if (!hit) return send(400, { error: '这个书签文件不在浏览器目录里，先点「从浏览器直接读书签」重新挑一次' })
+            pickedProfiles.push(hit)
+          }
 
-          const parsed = read.tree
-          const doc = bookmarksToDoc(parsed, {
-            prefix: body.prefix,
-            keepRootFolders: body.keepRootFolders !== false,
-          })
+          const docs = []
+          const reads = []
+          let folders = 0
+          let bookmarks = 0
+          let skipped = 0
+          let total = 0
+          for (const hit of pickedProfiles) {
+            const read = readProfileBookmarks(hit.file)
+            if (!read.ok) return send(400, { error: read.error })
+            const parsed = read.tree
+            docs.push(
+              bookmarksToDoc(parsed, {
+                prefix: body.prefix,
+                keepRootFolders: body.keepRootFolders !== false,
+              }),
+            )
+            reads.push({
+              browser: hit.browser,
+              browserLabel: hit.browserLabel,
+              profile: hit.profile,
+              profileName: hit.profileName,
+              from: read.from,
+            })
+            folders += parsed.folders.length
+            bookmarks += parsed.bookmarks.length
+            skipped += parsed.skipped
+            total += parsed.total
+          }
+
+          const doc = mergeDocs(docs)
           const cur = store.load()
           const plan = planImport(cur, doc, { parentId: body.parentId, mergeNodes: body.mergeNodes !== false })
           return send(200, {
-            parsed: { folders: parsed.folders.length, bookmarks: parsed.bookmarks.length, skipped: parsed.skipped, total: parsed.total },
-            source: { browser: hit.browser, browserLabel: hit.browserLabel, profile: hit.profile, profileName: hit.profileName, from: read.from },
+            parsed: { folders, bookmarks, skipped, total },
+            // 单个时 source 与原来一模一样；多个时多给一份 sources 清单，
+            // 界面按条数决定是只说「3 个用户」还是逐个列。
+            source: reads[0],
+            sources: reads,
             doc: body.withDoc ? doc : undefined,
             plan,
           })
