@@ -174,3 +174,61 @@ test('★ PowerShell 真跑一条：能拿到结果（证明 shell 选择不只�
   assert.equal(r.ok, true, String(r.error).split('\n')[0])
   assert.match(r.stdout, /ps-ok:2/, 'PowerShell 语法应当真的被 PowerShell 执行')
 })
+
+// ───────────────────────────────────────────────────────────────────────────
+// ELECTRON_RUN_AS_NODE 的真机验证（本轮「VS Code 打不开」的根因）
+//
+// 为什么这条必须真起一个进程：spawn-options.test.js 已经断言了
+// `spawnOptionsFor(plan).env` 里没有 ELECTRON_RUN_AS_NODE，但那只是
+// **我们递给 execFile 的那个对象**。真正决定子进程看见什么的是 Node 怎么把
+// 这个对象变成 CreateProcess 的环境块 —— 中间还可能被别的东西补回去。
+//
+// 这条用 node 自己冒充那个「Electron 应用」：一个只会打印自己 env 的脚本。
+// DSH 宿主进程自己就带着 ELECTRON_RUN_AS_NODE=1（实测确认），所以这里
+// 不需要伪造 —— 本进程的 process.env 就是真实的出错现场。
+// 第一行 assert 是前提检查：跑在别的宿主里（比如 CI 的普通 node）时，
+// 这个前提不成立，该用例会红并提示原因，而不是悄悄测了个空。
+// ───────────────────────────────────────────────────────────────────────────
+test('★ 真起进程：子进程看不到 ELECTRON_RUN_AS_NODE（VS Code 打不开的根因）', { skip: !isWin }, async () => {
+  assert.equal(
+    process.env.ELECTRON_RUN_AS_NODE,
+    '1',
+    '前提：本进程（DSH 宿主）应当带着 ELECTRON_RUN_AS_NODE=1，否则这条测不到东西',
+  )
+
+  const dir = tmpDir('env')
+  const script = path.join(dir, 'show-env.js')
+  fs.writeFileSync(script, 'process.stdout.write(String(process.env.ELECTRON_RUN_AS_NODE))', 'utf8')
+
+  // 走真实路径拿 options：buildOpenPlan → spawnOptionsFor，只把「跑什么」
+  // 换成 node 跑那个脚本 —— env 才是要验的东西，原样保留。
+  const plan = buildOpenPlan({ platform: 'win32', type: 'app', target: script })
+  const asProbe = { ...plan, file: process.execPath, args: [script] }
+  const r = await execPlan(asProbe)
+
+  assert.equal(r.ok, true, String(r.error).split('\n')[0])
+  assert.equal(
+    r.stdout.trim(),
+    'undefined',
+    '子进程必须看不到 ELECTRON_RUN_AS_NODE，实际看到: ' + r.stdout.trim(),
+  )
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// 反面：同样的脚本，如果**不**走 spawnOptionsFor（即继承本进程 env），
+// 子进程就会看见那个变量。这条证明上面那条不是「本来就是空的」——
+// 没有它，上面的断言可能因为环境凑巧干净而永远为真。
+test('★ 反面对照：继承 env 时子进程**能**看见（证明上一条不是空转）', { skip: !isWin }, async () => {
+  const dir = tmpDir('env2')
+  const script = path.join(dir, 'show-env.js')
+  fs.writeFileSync(script, 'process.stdout.write(String(process.env.ELECTRON_RUN_AS_NODE))', 'utf8')
+
+  const r = await new Promise((resolve) => {
+    let out = ''
+    const child = execFile(process.execPath, [script], { stdio: 'pipe' }, (err) => resolve({ ok: !err, out }))
+    child.stdout.on('data', (d) => { out += d })
+  })
+  assert.equal(r.ok, true)
+  assert.equal(r.out.trim(), '1', '继承 env 时必须看得到 1 —— 否则说明本进程环境里本来就没有，上一条是空转')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
