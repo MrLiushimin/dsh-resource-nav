@@ -12,7 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath, wellKnownTerminals, mergeLearned } from '../src/host/openers.js'
+import { baseNameLoose, parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath, wellKnownTerminals, mergeLearned } from '../src/host/openers.js'
 import { shellExecArgs, isTerminal } from '../src/core/openplan.js'
 
 /* ---------------- parseRegQuery ---------------- */
@@ -466,13 +466,18 @@ test('★ dirOpeners 必须真的带出 wt（不是只靠 isTerminal 判断）�
  *
  * 判据：PATH 里有 <root>\Git\cmd 或 <root>\Git\bin，就应该推出
  * <root>\Git\bin\bash.exe。这里不依赖本机真的装了 Git。
+ *
+ * **必须显式传 `{ platform: 'win32' }`**：这张表只描述 Windows 的安装位置，
+ * 而在 Linux/macOS 宿主上那些盘符路径一个都不存在 —— 不传的话，
+ * 存在性校验会把所有推导结果全滤掉（CI 的 ubuntu runner 就是这么红的）。
+ * 传了 platform 就表示「按 Windows 语义推导」，此时不做存在性校验。
  */
 test('★ wellKnownTerminals：从 PATH 反推 Git 的安装根（装在哪个盘都行）', () => {
   const saved = process.env.PATH
   try {
     // 本机 Git 在 D 盘，PATH 里是 D:\Program Files\Git\cmd
     process.env.PATH = 'D:\\Program Files\\Git\\cmd;C:\\Windows\\System32'
-    const out = wellKnownTerminals()
+    const out = wellKnownTerminals({ platform: 'win32' })
     const gb = out.filter((x) => x.label === 'Git Bash')
     assert.ok(gb.length > 0, '本机 PATH 有 Git\cmd，应该推出至少一条 Git Bash')
     for (const g of gb) {
@@ -493,7 +498,7 @@ test('★ wellKnownTerminals：安装根跟着 PATH 走，不写死 C 盘', () =
   const saved = process.env.PATH
   try {
     process.env.PATH = 'Z:\\Somewhere\\Git\\cmd'
-    const out = wellKnownTerminals()
+    const out = wellKnownTerminals({ platform: 'win32' })
     for (const g of out.filter((x) => x.label === 'Git Bash')) {
       assert.ok(
         !/^c:\\program files\\git[\\/]/i.test(g.cmd),
@@ -516,7 +521,7 @@ test('★ wellKnownTerminals：Git Bash 绝不能是 git-bash.exe（GUI wrapper 
   const saved = process.env.PATH
   try {
     process.env.PATH = saved + ';D:\\Program Files\\Git\\cmd'
-    const out = wellKnownTerminals()
+    const out = wellKnownTerminals({ platform: 'win32' })
     for (const g of out.filter((x) => x.label === 'Git Bash')) {
       assert.doesNotMatch(g.cmd, /git-bash\.exe$/i, '不该出现 gui wrapper：' + g.cmd)
     }
@@ -529,7 +534,7 @@ test('★ wellKnownTerminals：不管 PATH 怎么脏，产出的 cmd 都不能�
   const saved = process.env.PATH
   try {
     process.env.PATH = 'Q:\\Tools\\PowerShell\\7;;;' + saved
-    const out = wellKnownTerminals()
+    const out = wellKnownTerminals({ platform: 'win32' })
     for (const a of out) {
       assert.ok(a.cmd && typeof a.cmd === 'string', '每条候选都得有 cmd')
       assert.ok(!a.cmd.startsWith('\\'), '不该出现以反斜杠开头的拼接残渣：' + a.cmd)
@@ -597,4 +602,68 @@ test('★ learned：大小写不同的同一个 exe 也算同一个', () => {
   const out = mergeLearned(found, learned, 'folder')
   assert.equal(out.length, 1, '不能因为大小写不同多出一条')
   assert.equal(out[0].learned, true)
+})
+
+/* ---------------- 跨平台：路径解析不能跟着宿主走 ---------------- */
+
+/**
+ * 这一组是 CI 红出来的（2026-12-09，ubuntu-latest，verify #17）。
+ *
+ * 病根：`path.basename` / `path.delimiter` 都按**宿主**平台的规则工作。
+ * 本机是 Windows，测试一条不红；到 ubuntu 上同一份数据就解析错了 ——
+ * 而错的方式很隐蔽（名字里多一段路径、PATH 被从盘符中间切开），
+ * 不会抛错，只是默默给出一个不对的候选列表。
+ *
+ * 判据：这两个函数都必须**与宿主平台无关**。
+ */
+test('★ baseNameLoose：Windows 路径在 Linux 宿主上也要正确切出文件名', () => {
+  // 本机 Windows 上 path.basename 会给 'zzz.exe'，Linux 上给整串 —— 必须一样
+  assert.equal(baseNameLoose('C:\\zzz.exe'), 'zzz.exe')
+  assert.equal(baseNameLoose('D:\\Program Files\\Git\\bin\\bash.exe'), 'bash.exe')
+  // 正斜杠同样处理（macOS / Linux 的路径也要对）
+  assert.equal(baseNameLoose('/usr/bin/bash'), 'bash')
+  assert.equal(baseNameLoose('/Applications/Foo.app'), 'Foo.app')
+  // 混着来也不能错（PowerShell 的登记值就有这种）
+  assert.equal(baseNameLoose('C:/Windows/System32/cmd.exe'), 'cmd.exe')
+  // 裸名字原样返回
+  assert.equal(baseNameLoose('open'), 'open')
+  assert.equal(baseNameLoose('x-terminal-emulator'), 'x-terminal-emulator')
+  // 边界不炸
+  assert.equal(baseNameLoose(''), '')
+  assert.equal(baseNameLoose(null), '')
+  assert.equal(baseNameLoose(undefined), '')
+})
+
+test('★ mergeLearned：补出来的 label 不能带上路径（CI 上曾原样带出 C:\\zzz.exe）', () => {
+  // 真失败（verify #17，ubuntu）：实际是 'C:\\zzz'，期望是 'zzz'
+  const out = mergeLearned([], { folder: [{ cmd: 'C:\\zzz.exe', count: 9 }] }, 'folder')
+  assert.equal(out.length, 1)
+  assert.equal(out[0].label, 'zzz', 'label 只该是文件名，不带盘符和目录')
+  assert.equal(out[0].cmd, 'C:\\zzz.exe', 'cmd 仍要保留完整路径')
+})
+
+test('★ wellKnownTerminals：非 Windows 宿主上直接返回空，不猜 Windows 路径', () => {
+  // 在 Linux 上「Windows 装了什么终端」是推不出来的，给一张看似完整的假清单
+  // 比给空更糟 —— 用户选了会报「找不到程序」。
+  assert.deepEqual(wellKnownTerminals({ platform: 'linux' }), [])
+  assert.deepEqual(wellKnownTerminals({ platform: 'darwin' }), [])
+})
+
+test('★ wellKnownTerminals：PATH 用分号切，不能被盘符里的冒号切断', () => {
+  // Linux 宿主上 path.delimiter 是 ':'，老实现会把 'D:\Program Files\Git\cmd'
+  // 从 'D' 后面切开，反推出的安装根变成残渣。判据：Windows 形式的多段 PATH
+  // 必须整段整段地解析。
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = 'D:\\Program Files\\Git\\cmd;C:\\tools\\Git\\bin'
+    const out = wellKnownTerminals({ platform: 'win32' })
+    const gb = out.filter((x) => x.label === 'Git Bash')
+    assert.ok(gb.length >= 1, '两段 PATH 都该推出 Git Bash：' + JSON.stringify(out.map((x) => x.cmd)))
+    for (const g of gb) {
+      assert.match(g.cmd, /^[A-Za-z]:\\/, '推导结果必须是一个完整的盘符路径：' + g.cmd)
+      assert.match(g.cmd, /[\\/]Git[\\/]bin[\\/]bash\.exe$/i, '必须指向 bin\\bash.exe：' + g.cmd)
+    }
+  } finally {
+    process.env.PATH = saved
+  }
 })

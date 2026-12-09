@@ -25,7 +25,7 @@ import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf,
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { mergePresetGroups } from './core/presets.js'
 import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
-import { candidatesFor, clearCandidateCache, dirOpeners, installedApps, shellCandidates } from './host/openers.js'
+import { baseNameLoose, candidatesFor, clearCandidateCache, dirOpeners, installedApps, shellCandidates } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
@@ -1054,7 +1054,7 @@ export default {
               if (body.label) hit.label = String(body.label)
             } else {
               bucket.push({
-                label: String(body.label || '').trim() || path.basename(cmd).replace(/\.exe$/i, ''),
+                label: String(body.label || '').trim() || baseNameLoose(cmd).replace(/\.exe$/i, ''),
                 cmd,
                 args: Array.isArray(body.args) ? body.args.map(String) : [],
                 count: 1,

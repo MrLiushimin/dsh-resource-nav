@@ -198,6 +198,25 @@ export function isLikelyApp(nameOrCmd) {
 }
 
 /** 从 exe 路径推一个能给人看的名字 */
+/**
+ * 取文件名（纯字符串，不分平台）。
+ *
+ * 为什么不能用 `path.basename`：它按**宿主**平台的规则切。
+ *   - 在 Windows 上 `path.basename('C:\\zzz.exe')` → `zzz.exe` ✅
+ *   - 在 Linux/macOS 上同一个调用 → `C:\\zzz.exe`（反斜杠不是分隔符）
+ * 而「学过的程序」里存的 cmd 可能是任意形式的路径，测试也会喂 Windows 形式。
+ * 一旦标签取自 `path.basename`，同一份数据在不同宿主上会显示不同的名字 ——
+ * 表现为 CI（ubuntu）上 `C:\zzz.exe` 原样当成了名字。
+ * 所以这里两种斜杠都当分隔符，和 prettyLabel 里的 `[\\/]` 保持同一套规则。
+ */
+export function baseNameLoose(p) {
+  const s = String(p == null ? '' : p)
+    .replace(/^"+/, '')
+    .replace(/["']/g, '')
+  const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'))
+  return i >= 0 ? s.slice(i + 1) : s
+}
+
 export function prettyLabel(cmd, fallback) {
   const base = String(cmd || '')
     .replace(/^"/, '')
@@ -486,7 +505,9 @@ export function mergeLearned(found, learned, type) {
     if (seen.has(k)) continue
     seen.add(k)
     extra.push({
-      label: m.label || path.basename(cmd).replace(/\.exe$/i, ''),
+      // 不能用 path.basename：它按宿主平台切，CI（ubuntu）上会把
+      // `C:\zzz.exe` 原样当成名字。见 baseNameLoose 的注释。
+      label: m.label || baseNameLoose(cmd).replace(/\.exe$/i, ''),
       cmd,
       args: Array.isArray(m.args) ? m.args : [],
       source: 'learned',
@@ -669,8 +690,20 @@ function existsLoose(p) {
  *
  * 为什么不缓存：`fs.existsSync` 对十几条固定路径是微秒级，而缓存会让
  * 「刚装完 Git」要等 TTL 过期才出现。真正的开销在注册表那几路（那个有缓存）。
+ *
+ * `platform` 参数：默认取宿主平台。显式传 'win32' 时，**不校验路径是否存在** ——
+ * 因为在一台 Linux 机器上永远没有 `D:\Program Files\Git\bin\bash.exe`，而在那里
+ * 做「装了哪些 Windows 终端」的推导本来就是个假设检验（测试就是这么用的）。
+ * 真机上不传这个参数，行为和以前完全一样（照旧只列真实存在的）。
+ *
+ * @param {{ platform?: string }} [opts]
  */
-export function wellKnownTerminals() {
+export function wellKnownTerminals({ platform } = {}) {
+  const host = platform || process.platform
+  // 不是 Windows 宿主、也没被要求按 Windows 推导 —— 这张表整体不成立
+  if (host !== 'win32') return []
+  // 只有「在真的 Windows 上跑」才做存在性校验；跨平台推导时一律放行
+  const mustExist = process.platform === 'win32'
   const env = process.env
   const local = env.LOCALAPPDATA || ''
   const roaming = env.APPDATA || ''
@@ -713,8 +746,11 @@ export function wellKnownTerminals() {
   // 反推的依据是：装这些工具时它一定会把自己的 bin/cmd 目录写进 PATH，
   // 而那个目录的父级就是安装根。这样不管装在 C、D 还是某个用户目录下都成立。
   const fromPath = []
+  // PATH 一定是 Windows 形式（这张表只在 win32 下有意义），所以分隔符固定用 `;`。
+  // 不能用 path.delimiter：在 Linux 宿主上它是 `:`，`D:\Program Files\Git\cmd;C:\…`
+  // 会在 `D` 后面被切开，反推出来的安装根全成残渣。
   const pathDirs = String(env.PATH || env.Path || '')
-    .split(path.delimiter)
+    .split(';')
     .map((x) => x.trim())
     .filter(Boolean)
   for (const dir of pathDirs) {
@@ -743,7 +779,10 @@ export function wellKnownTerminals() {
     if (!cmd || cmd.startsWith('\\') || cmd.startsWith('/')) continue
     if (seen.has(cmd.toLowerCase())) continue
     let ok = false
-    try { ok = existsLoose(cmd) } catch { ok = false }
+    if (!mustExist) ok = true
+    else {
+      try { ok = existsLoose(cmd) } catch { ok = false }
+    }
     if (!ok) continue
     // 只留「真的能当 shell 用」的：wt.exe 之类由 shellExecArgs 那边另行判断，
     // 这里只保证路径存在。终端 vs shell 的区分留给调用方（见 shellCandidates 注释）。
@@ -795,7 +834,7 @@ export function dirOpeners({ platform, learned } = {}) {
       args: [],
       source: 'builtin',
     })
-    termPool.push(...wellKnownTerminals())
+    termPool.push(...wellKnownTerminals({ platform: p }))
   } else if (p === 'darwin') {
     // macOS 的终端要用 `open -a <AppName>` 启动，cmd 是 open 本身 ——
     // isTerminal('open') 必然 false，所以这几个显式标 terminal。
@@ -826,7 +865,8 @@ export function dirOpeners({ platform, learned } = {}) {
       // `C:\Program Files (x86)\...` 里的 "Files" —— 于是 App Paths 里
       // 27 个程序（360浏览器、网易云音乐、VLC…）全被当成「能开目录」灌进候选。
       // 表现为列表又长又假。改成 basename 后只剩真正相关的几个。
-      const base = path.basename(a.cmd).replace(/\.exe$/i, '')
+      // 用 baseNameLoose 而不是 path.basename：后者按宿主平台切，跨平台会错。
+      const base = baseNameLoose(a.cmd).replace(/\.exe$/i, '')
       if (EDITOR_RE.test(base)) found.push({ ...a, source: a.source || 'editor' })
     }
     const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
