@@ -743,4 +743,10 @@ export const DICT_EN = {
   '没读到已安装的应用（可能是这台机器没登记 App Paths）': 'No installed apps found (this machine may not register App Paths)',
   ' · 你挑过的': ' · picked by you',
 
+    '已安装的程序': 'Installed programs',
+  '候选里的程序是扫描「已安装应用」得来的，不会全盘搜。扫描结果会缓存一分钟；': 'Candidates come from scanning installed apps, never a full disk scan. The result is cached for a minute;',
+  '刚装了新软件，点一下这里就能让它出现，不用重启。': 'if you just installed something, click here to make it show up — no restart needed.',
+  '扫到 ': 'Scanned ',
+  ' 个能打开目录的程序': ' programs that can open a folder',
+  '重新扫描已安装的程序': 'Rescan installed programs',
 }

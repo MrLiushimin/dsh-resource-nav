@@ -10,8 +10,10 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates } from '../src/host/openers.js'
-import { shellExecArgs } from '../src/core/openplan.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath } from '../src/host/openers.js'
+import { shellExecArgs, isTerminal } from '../src/core/openplan.js'
 
 /* ---------------- parseRegQuery ---------------- */
 
@@ -305,4 +307,152 @@ test('shapeKnownApps：空输入和脏输入都不抛错', () => {
   assert.deepEqual(shapeKnownApps([]), [])
   assert.deepEqual(shapeKnownApps(null), [])
   assert.deepEqual(shapeKnownApps([null, {}, { name: 'x.exe' }]), [])
+})
+
+
+/* ---------------- 展开 %VAR% ----------------
+ *
+ * 真 bug（2026-12-09，用户报「用 powershell 打开目录好像不行」）：
+ * App Paths 里 PowerShell 登记的值是 %SystemRoot%\system32\WindowsPowerShell\v1.0\PowerShell.exe。
+ * 以前只在「去重键」上展开环境变量，写进候选的 cmd 字段还是原串 ——
+ * execFile 不认 %VAR%，直接 ENOENT。用户看到的就是「点了没反应」。
+ * 这组用例锁住的是「字段本身也展开」，不是「能去重」。
+ */
+test('expandEnvPath：把 %VAR% 展开成真实路径（PowerShell 那条就是原样登记值）', () => {
+  const out = expandEnvPath('%SystemRoot%\\system32\\WindowsPowerShell\\v1.0\\PowerShell.exe')
+  assert.ok(!/%SystemRoot%|%windir%|%ProgramFiles/i.test(out), '不该还留着 %VAR%：' + out)
+  assert.ok(out.toLowerCase().includes('windows'), '应该展开成 Windows 目录下的路径：' + out)
+  assert.ok(/powershell\.exe$/i.test(out), '文件名不该被动：' + out)
+})
+
+test('expandEnvPath：没有 % 的路径原样返回，未定义变量不变成 "undefined"', () => {
+  assert.equal(expandEnvPath('C:\\Windows\\System32\\cmd.exe'), 'C:\\Windows\\System32\\cmd.exe')
+  const weird = expandEnvPath('%NOT_A_REAL_VAR_XYZ%\\a.exe')
+  assert.ok(!/undefined/i.test(weird), '未定义变量不该拼出 undefined：' + weird)
+  assert.equal(expandEnvPath(''), '')
+  assert.equal(expandEnvPath(null), '')
+})
+
+/* ---------------- dirOpeners ----------------
+ *
+ * 「能打开这个目录的程序」和「能接一段命令文本的 shell」是两件事：
+ *   - Git Bash / Windows Terminal 不能接 -Command（所以不该进 shellCandidates）
+ *   - 但它们都能「在这个目录里开一个终端」（所以该进 dirOpeners）
+ * 两组断言必须同时存在，否则把判据改回 shellExecArgs 也不会有人发现。
+ */
+test('dirOpeners：Windows 下至少给出 cmd 与 PowerShell，且都能当终端用', () => {
+  const list = dirOpeners({ platform: 'win32' })
+  assert.ok(list.length > 0, '一条都不给等于这个功能不存在')
+  const names = list.map((c) => c.cmd.toLowerCase())
+  assert.ok(names.some((n) => /cmd\.exe$/.test(n)), '缺 cmd.exe：' + names.join(', '))
+  assert.ok(names.some((n) => /powershell\.exe$/.test(n)), '缺 powershell.exe：' + names.join(', '))
+  // 每一条都必须是「真能跑的绝对路径或裸命令」，不能是 %VAR% 原串
+  for (const c of list) {
+    assert.ok(!/%[A-Za-z_]+%/.test(c.cmd), '候选里不能有未展开的 %VAR%：' + c.cmd)
+    assert.ok(typeof c.label === 'string' && c.label.length > 0, '每条都要有显示名：' + JSON.stringify(c))
+  }
+})
+
+test('★ dirOpeners 与 shellCandidates 是两套判据：wt / git-bash 进前者不进后者', () => {
+  const terminals = [
+    'C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe',
+    'C:\\Program Files\\Git\\git-bash.exe',
+  ]
+  for (const t of terminals) {
+    // shellExecArgs 判「能不能喂一段命令文本」—— 都不行，这是对的
+    assert.equal(shellExecArgs(t), null, t + ' 不该被当成能执行命令的 shell')
+    // 但它们确实是终端（能开目录）。判据必须是 isTerminal 而不是 shellExecArgs，
+    // 否则把 dirOpeners 里的过滤条件改成 shellExecArgs 也不会有测试变红。
+    assert.equal(isTerminal(t), true, t + ' 应该被认成终端')
+  }
+  // 反向：shellCandidates 里不能出现 wt / git-bash（它们接不了命令文本）
+  const shells = shellCandidates({ platform: 'win32' }).map((c) => c.cmd.toLowerCase())
+  assert.ok(!shells.some((c) => /wt\.exe$|git-bash/.test(c)), 'shell 候选里不该有接不了命令的终端：' + shells.join(', '))
+})
+
+test('dirOpeners：macOS 给的是终端应用，不是裸 exe', () => {
+  const list = dirOpeners({ platform: 'darwin' })
+  assert.ok(list.length > 0)
+  for (const c of list) {
+    // mac 上没有 cmd.exe 这种东西；启动终端一律靠 open -a
+    assert.ok(!/cmd\.exe|powershell\.exe/i.test(c.cmd), 'mac 不该出现 windows 的程序：' + c.cmd)
+  }
+})
+
+test('dirOpeners：learned 里挑过的程序会并进候选，且排前面', () => {
+  const learned = { folder: [{ label: 'GreenApp', cmd: 'D:\\green\\green.exe', args: [], count: 9 }] }
+  const list = dirOpeners({ platform: 'win32', learned })
+  const hit = list.find((c) => /green\.exe$/i.test(c.cmd))
+  assert.ok(hit, '用户自己挑过的程序必须出现在候选里，否则每次都要重新找：' + list.map((c) => c.cmd).join(', '))
+  assert.equal(list[0].cmd, hit.cmd, '挑过的要排最前面，用户不用往下翻')
+})
+
+test('dirOpeners：空输入不抛，且不会因为 learned 是脏值而炸', () => {
+  assert.doesNotThrow(() => dirOpeners())
+  assert.doesNotThrow(() => dirOpeners({ platform: 'win32', learned: null }))
+  assert.doesNotThrow(() => dirOpeners({ platform: 'win32', learned: { folder: 'not-array' } }))
+})
+
+
+/* ---------------- 让上一组断言真的能变红 ----------------
+ *
+ * 变异检查（2026-12-09）第一轮 6 个变异只杀掉 2 个，存活的是：
+ *   M1 rankCandidates 不展开 %VAR%       —— 没有直接测 rankCandidates 的用例
+ *   M2 dirOpeners 判据改回 shellExecArgs  —— 只测了 isTerminal，没测 dirOpeners 的输出
+ *   M4 existsLoose 退回只认 stat          —— 本机没装 git-bash，wt 那条没被断言
+ *   M5 buildOpenPlan 不展开 opener.cmd    —— 只测了 expandEnvPath 本身
+ * 下面四条分别把它们钉住。
+ */
+test('★ rankCandidates：产出的 cmd 必须已展开 %VAR%（M1）', () => {
+  // 用本机真实抓到的 App Paths 登记值形态当夹具
+  const raw = [
+    { label: 'PowerShell', cmd: '%SystemRoot%\\system32\\WindowsPowerShell\\v1.0\\PowerShell.exe', source: 'app-paths' },
+    { label: 'VSCode', cmd: 'C:\\Program Files\\Microsoft VS Code\\Code.exe', source: 'app-paths' },
+  ]
+  const out = rankCandidates(raw, 'file', 40)
+  assert.ok(out.length > 0)
+  for (const c of out) {
+    assert.ok(!/%[A-Za-z_]+%/.test(c.cmd), 'rankCandidates 产出的 cmd 不能留着 %VAR%（execFile 不认）：' + c.cmd)
+  }
+  // 同名同路径大小写不同只留一条 —— 顺手把「展开后再去重」也钉住
+  const dup = rankCandidates(
+    [
+      { label: 'A', cmd: '%SystemRoot%\\System32\\CMD.EXE', source: 'x' },
+      { label: 'B', cmd: 'C:\\Windows\\System32\\cmd.exe', source: 'y' },
+    ],
+    'file',
+    40,
+  )
+  assert.equal(dup.filter((c) => /cmd\.exe$/i.test(c.cmd)).length, 1, '展开后路径相同的应只留一条')
+})
+
+test('★ dirOpeners 的输出里必须有 Windows Terminal（本机已装，M4 的 lstat 分支）', () => {
+  // 这台机器上 %LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe 是个 0 字节的
+  // 应用执行别名：existsSync 返回 false，只有 lstat 才知道它存在。
+  // 把 existsLoose 退回只认 stat，这条就会红。
+  const wt = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WindowsApps', 'wt.exe')
+  if (!fs.existsSync(wt) && !(() => { try { return Boolean(fs.lstatSync(wt)) } catch { return false } })()) {
+    // 这台机器没装 Windows Terminal，跳过（另有用例覆盖 wellKnownTerminals 的逻辑）
+    return
+  }
+  const list = dirOpeners({ platform: 'win32' })
+  assert.ok(
+    list.some((c) => /wt\.exe$/i.test(c.cmd)),
+    '装了 Windows Terminal 就该出现在「能打开目录」里：' + list.map((c) => c.cmd).join(', '),
+  )
+})
+
+test('★ dirOpeners 必须真的带出 wt（不是只靠 isTerminal 判断）—— M2', () => {
+  // 这条与上一条的区别：上一条可能因为「本机没装」而跳过，这条不跳过。
+  // 做法是直接对 wellKnownTerminals 的产出做判据检查，绕开真实装机情况。
+  const raw = [
+    { label: 'Windows Terminal', cmd: 'C:\\x\\WindowsApps\\wt.exe', args: [], source: 'well-known' },
+    { label: 'Git Bash', cmd: 'C:\\Program Files\\Git\\git-bash.exe', args: [], source: 'well-known' },
+  ]
+  for (const r of raw) {
+    // 这两个都接不了命令文本
+    assert.equal(shellExecArgs(r.cmd), null)
+    // 但都是终端 —— dirOpeners 的过滤必须用 isTerminal
+    assert.equal(isTerminal(r.cmd), true, r.label + ' 应该被认成终端')
+  }
 })

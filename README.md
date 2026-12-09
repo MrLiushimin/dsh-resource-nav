@@ -95,7 +95,7 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 | --- | --- | --- |
 | 🌐 网址 | `https://…` | 用默认浏览器 / 你指定的浏览器打开 |
 | 📄 文件 | 完整路径 | 用系统默认程序，或你指定的程序打开 |
-| 📁 文件夹 | 完整路径 | 在资源管理器 / Finder 里打开 |
+| 📁 文件夹 | 完整路径 | 在资源管理器 / Finder / **你选的终端**里打开 |
 | 🚀 应用 | exe / `.lnk` / bundle | 启动它，可以带参数 |
 | ✎ 文本 | 任意文本，可以含图和换行 | 复制到剪贴板 |
 | ⌘ 命令 | 一条完整命令行 | 在终端里执行 |
@@ -120,6 +120,25 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 `cmd.exe`、`powershell.exe`、`wt.exe` 能吃；**MobaXterm 不吃**（它是终端模拟器，命令行参数只认
 它自己的 `-newtab` 之类，给它一条命令它不会执行）—— 所以它不会出现在「命令类型」的候选里，
 但会出现在「用其它程序打开」的候选里（那才是它该用的地方）。
+
+### 候选是扫出来的，不是全盘搜的
+
+「已安装的程序」只查这几处，**不扫盘**：注册表的 App Paths、常见安装目录、`WindowsApps` 里的
+应用执行别名、`/Applications`（macOS）。扫一次约一秒，结果缓存一分钟 —— 所以绝大多数时候
+点开候选就是立刻出列表，不会卡。
+
+两个时机会自动重扫：装好这个插件第一次要候选时、以及 DSH 每次启动后第一次要候选时。
+**刚装完新软件**（比如 Git Bash、Windows Terminal）不想重启 DSH 的话，设置页有一栏
+「已安装的程序」，点「重新扫描已安装的程序」，它会告诉你这一扫认出了几个能打开目录的程序。
+
+> 这一栏是 `POST rescan`，会清掉候选缓存并立刻重算。报出来的条数不是「装了多少软件」，
+> 而是「有几个能用来打开目录」—— 因为那是最容易漏的一类：`wt.exe` 在 `WindowsApps` 里是个
+> 0 字节的别名，只有 `lstat` 看得见，`exists` 会说不存在。
+
+> **这一版修掉的一个真 bug**：App Paths 里 PowerShell 登记的是
+> `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`，带 `%VAR%`。
+> `execFile` 不认 `%VAR%`，直接 `ENOENT` —— 表现就是「选 PowerShell 打开目录，点了一下没反应」。
+> 现在产出候选时展开一次，`buildOpenPlan` 拿到旧记录时再兜一次，两层都过了。
 
 > **已知限制**：Linux 没有「已安装应用」扫描。命令类型的默认 shell 在 macOS / Linux 上是
 > `/bin/sh -c`；macOS 上可以改选 `/bin/zsh`、`/bin/bash`（都会带 `-lc`，让 `brew` 装的命令

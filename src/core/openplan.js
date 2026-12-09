@@ -14,9 +14,25 @@
  *   - 目标路径只取自保存的记录 / 用户当次的选择，不接受远端批量传任意路径执行
  */
 
+/**
+ * 展开注册表里那种 `%SystemRoot%\...` 形式的程序路径。
+ *
+ * 为什么拼装计划时**还要再展开一次**（候选那边已经展开过了）：
+ * 库里存着用户之前选过的打开程序，那些记录可能是旧版本写进去的、
+ * 也可能来自 hand-edit 的 state.json，值是带 %VAR% 的原串。execFile 不展开
+ * 环境变量，拿原串 spawn 必 ENOENT —— 表现就是「点了没反应」。
+ * 放在这一层是兜底：不管 cmd 从哪来，最后交给 execFile 的必须是真实路径。
+ */
+export function expandProgramPath(cmd) {
+  return String(cmd || '')
+    .replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
+    .replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
+    .replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
+    .replace(/%windir%/gi, process.env.windir || process.env.SystemRoot || 'C:\\Windows')
+}
+
 /** 各种类型在「系统默认」下应该走哪个命令 */
-export function defaultOpenerFor(platform, type) {
-  if (platform === 'darwin') {
+export function defaultOpenerFor(platform, type) {  if (platform === 'darwin') {
     // mac 上 .app 是**目录**，`open <路径>` 能开（LaunchServices 认），
     // 但如果目标是要传参数的可执行文件，open 就不合适了。
     // 这里统一用 open：它是 mac 上唯一「按系统关联打开」的入口，
@@ -182,7 +198,7 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
       // 「参数里有空格就加引号」。文件/目录/网址那几类的参数就是路径本身，
       // 正好**需要**那层引号（`D:\Program Files\x`）；命令类型只有一个参数
       // 是整段命令文本，加引号反而把它变成一个畸形参数。
-      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
+      return { ok: true, file: expandProgramPath(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
     }
     // 默认 shell 也一样要 verbatim：`cmd.exe /c "git commit -m \"x\""` 是同一个坑。
     if (platform === 'win32') return { ok: true, file: 'cmd.exe', args: ['/c', t], verbatim: true }
@@ -192,7 +208,7 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
   if (type === 'url') {
     if (!isSafeUrl(t)) return { ok: false, error: '不是可打开的网址（只支持 http / https / file）' }
     if (opener && opener.cmd) {
-      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), t] }
+      return { ok: true, file: expandProgramPath(opener.cmd), args: [...(opener.args || []), t] }
     }
     const d = defaultOpenerFor(platform, 'url')
     return { ok: true, file: d.file, args: [...d.args, t] }
@@ -202,7 +218,7 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
   if (!isSafePath(t)) return { ok: false, error: '路径里有不可用的字符' }
 
   if (opener && opener.cmd) {
-    const cmd = String(opener.cmd)
+    const cmd = expandProgramPath(opener.cmd)
     // 终端当打开程序：目录走 cwd，不当参数拼。
     //
     // `cmd.exe D:\work` 报「不是内部或外部命令」、`powershell.exe D:\work`

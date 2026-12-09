@@ -730,6 +730,9 @@ window.__ModuleLoader__.load({
       var savedSt = useState('') // '' | 'saved' | 'stale'
       var saved = savedSt[0]
       var setSaved = savedSt[1]
+      var scanSt = useState('')
+      var scanMsg = scanSt[0]
+      var setScanMsg = scanSt[1]
 
       // 点了就存，不做「保存」按钮：多一步确认反而要猜「我到底存了没有」。
       // 存完留着对话框，方便连着试另一档。
@@ -807,6 +810,42 @@ window.__ModuleLoader__.load({
           T('钉钉会把富文本里的图剥掉，微信又会因为剪贴板里有图片而把文字全丢掉 —— ') +
           T('两边没法同时满足，只能选一档。选完点一下卡片就能试。')),
         h('div', { className: 'rnv-set-list', 'data-kind': 'clip' }, rows(CLIP_MODE_ITEMS, choose, pick, 'clip')),
+
+        // 重新扫描：用户原话（m27882）「不是每次打开路径都扫描,是安装这个插件
+        // 或者打开dsh,或者什么时候需要扫描一下」。前两者已经自动做（第一次
+        // 枚举候选时扫一次，之后 60 秒内复用），「什么时候需要」就是这个按钮 ——
+        // 刚装完 VS Code / Git Bash，不用重启 DSH。
+        h('div', { className: 'rnv-set-gap' }),
+        h('div', { className: 'rnv-set-h' }, T('已安装的程序')),
+        h('div', { className: 'rnv-set-note' },
+          T('候选里的程序是扫描「已安装应用」得来的，不会全盘搜。扫描结果会缓存一分钟；') +
+          T('刚装了新软件，点一下这里就能让它出现，不用重启。')),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+          h('button', {
+            className: 'rnv-btn',
+            'data-testid': 'rescan-apps',
+            onClick: function () {
+              if (busy) return
+              setBusy(true)
+              setSaved('')
+              req('rescan', { method: 'POST' })
+                .then(function (j) {
+                  setBusy(false)
+                  setSaved('saved')
+                  // 把扫到的条数说出来 —— 只说「已重新扫描」的话，用户没法判断
+                  // 到底扫到了东西没有（比如新装的软件没注册 App Paths）。
+                  var n = (j && j.count) || 0
+                  setScanMsg(T('扫到 ') + n + T(' 个能打开目录的程序'))
+                })
+                .catch(function (e) {
+                  setBusy(false)
+                  setSaved('stale')
+                  setScanMsg(e.message)
+                })
+            },
+          }, T('重新扫描已安装的程序')),
+          scanMsg ? h('span', { className: 'rnv-set-d' }, scanMsg) : null,
+        ),
 
         h('div', { className: 'rnv-dialog-foot' },
           h('span', { className: 'rnv-expcount rnv-set-save', 'data-stale': saved === 'stale' ? '1' : '0' },
@@ -3272,6 +3311,21 @@ window.__ModuleLoader__.load({
           return
         }
         if (form.type === 'text') { setCands({ loading: false, list: [] }); return }
+        // 目录类型：候选是「能在这个目录里打开什么」—— 终端（cmd / PowerShell /
+        // Git Bash / Windows Terminal / mac 的 Terminal）+ 编辑器/IDE + 资源管理器。
+        //
+        // 为什么不能沿用 type=folder 那条：那条回答的是「这个目录该用谁打开」，
+        // 后端给的是编辑器和资源管理器，**没有终端**。用户原话（m27882）
+        // 「如果是目录/项目,cmd窗口/powershell或者git-bash等…默认能打开路径的
+        // 程序都需要先扫描出来」—— 终端才是他要在目录上用的东西。
+        if (form.type === 'folder') {
+          setCands({ loading: true, list: [] })
+          rawFetch('opener-candidates?dirs=1')
+            .then(function (r) { return r.json() })
+            .then(function (j) { setCands({ loading: false, list: (j && j.candidates) || [] }) })
+            .catch(function () { setCands({ loading: false, list: [] }) })
+          return
+        }
         setCands({ loading: true, list: [] })
         rawFetch('opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
           .then(function (r) { return r.json() })
@@ -3939,7 +3993,11 @@ window.__ModuleLoader__.load({
           return
         }
         setMenu({ x: x, y: y, kind: 'item', item: item, loading: true, cands: item.openers || [], showCands: false })
-        rawFetch('opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target))
+        // 目录条目也要有终端可选 —— 见 loadCands 里同一处说明。
+        var candUrl = item.type === 'folder'
+          ? 'opener-candidates?dirs=1'
+          : 'opener-candidates?type=' + encodeURIComponent(item.type) + '&target=' + encodeURIComponent(item.target)
+        rawFetch(candUrl)
           .then(function (r) { return r.json() })
           .then(function (j) {
             setMenu(function (m) {
@@ -4416,6 +4474,15 @@ window.__ModuleLoader__.load({
           okText: T('就用它'),
           danger: true,
           onOk: function () {
+            // 同时记进 learned —— 用户原话（m27882）「选了应用后,后面再选应用,
+            // 之前选过的应用默认应该要在选项中哈,不然有些应用可能每次都还得
+            // 找目录选」。只改这一条的 openers 不会让它进下次的候选列表，
+            // 那正是「每次都还得找」的原因。learn 与 item 各自独立地失败，
+            // 记不住也不该挡着这次打开。
+            req('learn', {
+              method: 'POST',
+              body: { kind: 'opener', type: item.type || 'file', cmd: cand.cmd, label: cand.label },
+            }).catch(function () {})
             req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
               .then(function (next) {
                 applyState(next)

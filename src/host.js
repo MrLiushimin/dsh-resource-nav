@@ -25,7 +25,7 @@ import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf,
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { mergePresetGroups } from './core/presets.js'
 import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
-import { candidatesFor, installedApps, shellCandidates } from './host/openers.js'
+import { candidatesFor, clearCandidateCache, dirOpeners, installedApps, shellCandidates } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
@@ -426,13 +426,19 @@ export default {
           // 不能为空 —— 以前 candidatesFor 对 cmd 直接返回 []，导致这一格
           // 在界面上根本没有入口（见 openers.js 的 shellCandidates 注释）。
           const wantShells = q.get('shells') === '1' || q.get('shells') === 'true'
+          // dirs=1：「能打开这个目录的程序」—— 终端（cmd/PowerShell/Git Bash/
+          // Windows Terminal/mac 的 Terminal、iTerm）+ 编辑器/IDE + 资源管理器。
+          // 与 shells=1 的区别是判据不同：shells 要「能喂命令文本」，dirs 要
+          // 「能在这个目录里起来」。Git Bash 和 wt 只满足后者（wt 只认 -d）。
+          const wantDirs = q.get('dirs') === '1' || q.get('dirs') === 'true'
           let list
-          if (wantShells) list = shellCandidates({ platform, learned })
+          if (wantDirs) list = dirOpeners({ platform, learned })
+          else if (wantShells) list = shellCandidates({ platform, learned })
           else if (wantApps) list = installedApps({ platform, learned })
           else list = candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
-            scope: wantShells ? 'shells' : wantApps ? 'apps' : 'type',
+            scope: wantDirs ? 'dirs' : wantShells ? 'shells' : wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',
@@ -998,6 +1004,18 @@ export default {
           }
           store.save({ ...cur, settings })
           return send(200, state())
+        }
+
+        if (method === 'POST' && route === 'rescan') {
+          // 「重新扫描已安装的程序」—— 让缓存立刻失效，然后把扫到的条数报回去。
+          //
+          // 为什么要报条数：用户刚装完一个软件，点「重新扫描」，如果界面只说
+          // 「已重新扫描」，他没法判断是扫到了、还是这个软件压根没注册 App Paths。
+          // 报个数才有反馈。条数按「能打开目录的程序」算，因为那是最容易缺的一类
+          // （Git Bash 不写 App Paths、wt 只在 WindowsApps 的别名目录里）。
+          clearCandidateCache()
+          const list = dirOpeners({ platform: process.platform, learned: {} })
+          return send(200, { ok: true, count: list.length, candidates: list })
         }
 
         if (method === 'POST' && route === 'preset/restore') {

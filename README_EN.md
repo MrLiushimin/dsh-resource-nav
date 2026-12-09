@@ -102,7 +102,7 @@ To add it to a hub: *Add workbench → enter the directory*, or
 | --- | --- | --- |
 | 🌐 URL | `https://…` | Opens in the default / your chosen browser |
 | 📄 File | full path | Opens with the system default, or the app you picked |
-| 📁 Folder | full path | Opens in Explorer / Finder |
+| 📁 Folder | full path | Opens in Explorer / Finder / **a terminal you choose** |
 | 🚀 App | exe / `.lnk` / bundle | Launches it, optionally with arguments |
 | ✎ Text | any text, may contain images and newlines | Copies it to the clipboard |
 | ⌘ Command | a full command line | Runs it in a terminal |
@@ -137,6 +137,29 @@ appear under "open with another program", which is where it belongs.
 > `/bin/sh -c` on macOS and Linux; on macOS you can switch to `/bin/zsh` or `/bin/bash` (both run
 > with `-lc` so commands installed via `brew` are on PATH). The macOS installed-app scan is a
 > separate code path and is exercised less.
+
+### Candidates are scanned, never a disk search
+
+"Installed programs" means exactly these places, **no disk scan**: the registry's App Paths,
+the usual install directories, the `WindowsApps` execution aliases, and `/Applications` on macOS.
+One scan takes about a second and the result is cached for a minute — so opening the picker is
+instant almost every time.
+
+Two moments rescans happen automatically: the first time a candidate list is needed after you
+install the plugin, and the first time after each DSH start. If you **just installed something**
+(Git Bash, Windows Terminal) and don't want to restart DSH, the settings page has an
+"Installed programs" section — click **Rescan installed programs** and it tells you how many
+folder-capable programs that scan recognised.
+
+> That count is not "how many programs you have installed", it is "how many can open a folder" —
+> because that's the easiest class to miss. `wt.exe` lives in `WindowsApps` as a **0-byte alias**
+> that only `lstat` can see; `exists` says it isn't there.
+
+> **A real bug fixed in this version**: App Paths registers PowerShell as
+> `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe` — with a `%VAR%` in it.
+> `execFile` does not expand `%VAR%` and fails with `ENOENT`, which looks like
+> "I picked PowerShell, clicked, and nothing happened". Candidates are now expanded when they are
+> produced, and `buildOpenPlan` expands once more when it reads an older stored record — both layers.
 
 ### Eight starter groups — deletable, and restorable without touching your own work
 

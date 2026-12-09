@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import {
   buildOpenPlan,
   defaultOpenerFor,
+  expandProgramPath,
   isSafePath,
   isSafeUrl,
   isTerminal,
@@ -280,4 +281,52 @@ test('planToCommand 带上 cwd，粘到终端里才是同一个目录', () => {
     planToCommand({ ok: true, file: 'cmd.exe', args: ['/k'], cwd: 'D:\\my work' }),
     'cd /d "D:\\my work" && cmd.exe /k',
   )
+})
+
+/* ---------------- %VAR% 兜底展开 ----------------
+ *
+ * 真 bug（2026-12-09，用户报「用 powershell 打开目录好像不行」）：
+ * 库里存的打开程序可能是 App Paths 原样登记值 %SystemRoot%\...\PowerShell.exe。
+ * execFile 不认 %VAR%，直接 ENOENT。openers.js 在产出候选时已经展开，
+ * 但**旧记录**（装这个版本之前存的）还在库里，所以 buildOpenPlan 这层必须再兜一次。
+ *
+ * 为什么要单独测 buildOpenPlan 而不是只测 expandProgramPath：
+ * 变异检查发现 M5（把 buildOpenPlan 里那三处展开改回裸 opener.cmd）**没有测试变红** ——
+ * 说明之前只测了函数本身，没测「函数被接上了」。
+ */
+test('★ buildOpenPlan：opener.cmd 里的 %VAR% 会被展开（否则 execFile 直接 ENOENT）', () => {
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'folder',
+    target: 'D:\\work',
+    opener: { label: 'PowerShell', cmd: '%SystemRoot%\\system32\\WindowsPowerShell\\v1.0\\PowerShell.exe', args: [] },
+  })
+  assert.equal(plan.ok, true, JSON.stringify(plan))
+  assert.ok(!/%[A-Za-z_]+%/.test(plan.file), 'file 里不能留 %VAR%：' + plan.file)
+})
+
+test('★ buildOpenPlan：url 与 file 类型同样要展开（三处都要，漏一处就有一个类型坏）', () => {
+  const urlPlan = buildOpenPlan({
+    platform: 'win32',
+    type: 'url',
+    target: 'https://example.com',
+    opener: { label: 'X', cmd: '%ProgramFiles%\\X\\x.exe', args: [] },
+  })
+  assert.equal(urlPlan.ok, true)
+  assert.ok(!/%[A-Za-z_]+%/.test(urlPlan.file), 'url 分支没展开：' + urlPlan.file)
+
+  const filePlan = buildOpenPlan({
+    platform: 'win32',
+    type: 'file',
+    target: 'D:\\work\\a.txt',
+    opener: { label: 'X', cmd: '%ProgramFiles%\\X\\x.exe', args: [] },
+  })
+  assert.equal(filePlan.ok, true)
+  assert.ok(!/%[A-Za-z_]+%/.test(filePlan.file), 'file 分支没展开：' + filePlan.file)
+})
+
+test('expandProgramPath：没有 % 的原样返回，空值不抛', () => {
+  assert.equal(expandProgramPath('C:\\Windows\\System32\\cmd.exe'), 'C:\\Windows\\System32\\cmd.exe')
+  assert.equal(expandProgramPath(''), '')
+  assert.equal(expandProgramPath(null), '')
 })

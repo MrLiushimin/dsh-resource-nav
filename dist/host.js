@@ -9,8 +9,8 @@
  */
 
 import { execFile, execFileSync } from 'node:child_process'
-import path from 'node:path'
 import fs from 'node:fs'
+import path from 'node:path'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import { fileURLToPath } from 'node:url'
@@ -952,6 +952,12 @@ const DICT_EN = {
   '没读到已安装的应用（可能是这台机器没登记 App Paths）': 'No installed apps found (this machine may not register App Paths)',
   ' · 你挑过的': ' · picked by you',
 
+    '已安装的程序': 'Installed programs',
+  '候选里的程序是扫描「已安装应用」得来的，不会全盘搜。扫描结果会缓存一分钟；': 'Candidates come from scanning installed apps, never a full disk scan. The result is cached for a minute;',
+  '刚装了新软件，点一下这里就能让它出现，不用重启。': 'if you just installed something, click here to make it show up — no restart needed.',
+  '扫到 ': 'Scanned ',
+  ' 个能打开目录的程序': ' programs that can open a folder',
+  '重新扫描已安装的程序': 'Rescan installed programs',
 }
 
 // ─── src/core/i18n.js ────────────────────────────────────────────
@@ -2035,9 +2041,25 @@ function statsOf(state) {
  *   - 目标路径只取自保存的记录 / 用户当次的选择，不接受远端批量传任意路径执行
  */
 
+/**
+ * 展开注册表里那种 `%SystemRoot%\...` 形式的程序路径。
+ *
+ * 为什么拼装计划时**还要再展开一次**（候选那边已经展开过了）：
+ * 库里存着用户之前选过的打开程序，那些记录可能是旧版本写进去的、
+ * 也可能来自 hand-edit 的 state.json，值是带 %VAR% 的原串。execFile 不展开
+ * 环境变量，拿原串 spawn 必 ENOENT —— 表现就是「点了没反应」。
+ * 放在这一层是兜底：不管 cmd 从哪来，最后交给 execFile 的必须是真实路径。
+ */
+function expandProgramPath(cmd) {
+  return String(cmd || '')
+    .replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
+    .replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
+    .replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
+    .replace(/%windir%/gi, process.env.windir || process.env.SystemRoot || 'C:\\Windows')
+}
+
 /** 各种类型在「系统默认」下应该走哪个命令 */
-function defaultOpenerFor(platform, type) {
-  if (platform === 'darwin') {
+function defaultOpenerFor(platform, type) {  if (platform === 'darwin') {
     // mac 上 .app 是**目录**，`open <路径>` 能开（LaunchServices 认），
     // 但如果目标是要传参数的可执行文件，open 就不合适了。
     // 这里统一用 open：它是 mac 上唯一「按系统关联打开」的入口，
@@ -2203,7 +2225,7 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
       // 「参数里有空格就加引号」。文件/目录/网址那几类的参数就是路径本身，
       // 正好**需要**那层引号（`D:\Program Files\x`）；命令类型只有一个参数
       // 是整段命令文本，加引号反而把它变成一个畸形参数。
-      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
+      return { ok: true, file: expandProgramPath(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
     }
     // 默认 shell 也一样要 verbatim：`cmd.exe /c "git commit -m \"x\""` 是同一个坑。
     if (platform === 'win32') return { ok: true, file: 'cmd.exe', args: ['/c', t], verbatim: true }
@@ -2213,7 +2235,7 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
   if (type === 'url') {
     if (!isSafeUrl(t)) return { ok: false, error: '不是可打开的网址（只支持 http / https / file）' }
     if (opener && opener.cmd) {
-      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), t] }
+      return { ok: true, file: expandProgramPath(opener.cmd), args: [...(opener.args || []), t] }
     }
     const d = defaultOpenerFor(platform, 'url')
     return { ok: true, file: d.file, args: [...d.args, t] }
@@ -2223,7 +2245,7 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
   if (!isSafePath(t)) return { ok: false, error: '路径里有不可用的字符' }
 
   if (opener && opener.cmd) {
-    const cmd = String(opener.cmd)
+    const cmd = expandProgramPath(opener.cmd)
     // 终端当打开程序：目录走 cwd，不当参数拼。
     //
     // `cmd.exe D:\work` 报「不是内部或外部命令」、`powershell.exe D:\work`
@@ -3737,7 +3759,9 @@ function rankCandidates(list, type, limit = 40) {
     seen.add(key)
     out.push({
       label: c.label || prettyLabel(c.cmd),
-      cmd: c.cmd,
+      // 展开 %SystemRoot% 这类变量再交出去 —— execFile 不认 %VAR%，
+      // 原样返回等于给用户一个点了没反应的选项（见 expandEnvPath 的注释）。
+      cmd: expandEnvPath(c.cmd),
       args: Array.isArray(c.args) ? c.args : [],
       source: c.source || 'auto',
     })
@@ -3749,15 +3773,30 @@ function rankCandidates(list, type, limit = 40) {
   return out.slice(0, limit)
 }
 
+/**
+ * 把注册表里那种 `%SystemRoot%\system32\...\PowerShell.exe` 展开成真实路径。
+ *
+ * 为什么必须有这一步（真 bug，2026-12-09 用户报「用 powershell 打开目录好像不行」）：
+ * App Paths 里 PowerShell 的登记值是 `%SystemRoot%\system32\WindowsPowerShell\v1.0\PowerShell.exe`。
+ * 以前只在 normalizeCmdKey 里展开成「去重用的键」，而**写进候选的 cmd 字段仍然是带 % 的原串**。
+ * execFile 不会展开 %VAR%，于是 spawn 直接 ENOENT —— 界面上那个选项点下去毫无反应。
+ * 实测：`execFile('%SystemRoot%\\...\\PowerShell.exe')` → `ERR ENOENT`。
+ *
+ * 只展开系统自带的那几个：它们是唯一在注册表里以 %VAR% 形式出现的，
+ * 而任意展开（用户环境里的随便什么变量）会让结果依赖运行时状态。
+ */
+function expandEnvPath(cmd) {
+  return String(cmd || '')
+    .replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
+    .replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
+    .replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
+    .replace(/%windir%/gi, process.env.windir || process.env.SystemRoot || 'C:\\Windows')
+}
+
 /** 把 exe 路径归一成可比较的键（展开 %VAR%、去引号、统一分隔符与大小写） */
 function normalizeCmdKey(cmd) {
-  let s = String(cmd || '').trim().replace(/^"(.*)"$/, '$1')
-  // 只展开系统自带的那几个：它们是唯一在注册表里以 %VAR% 形式出现的，
-  // 而任意展开（用户环境里的随便什么变量）会让去重依赖运行时状态。
-  s = s.replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
-  s = s.replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
-  s = s.replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
-  return s.replace(/\//g, '\\').toLowerCase()
+  const s = String(cmd || '').trim().replace(/^"(.*)"$/, '$1')
+  return expandEnvPath(s).replace(/\//g, '\\').toLowerCase()
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -3783,6 +3822,15 @@ function parseAppPaths(text) {
 
 const CACHE_TTL_MS = 60_000
 const cache = new Map()
+
+/**
+ * 手动作废缓存。用户原话（m27882）「不是每次打开路径都扫描,是安装这个插件或者
+ * 打开dsh,或者什么时候需要扫描一下」—— 「什么时候需要」就是这个入口。
+ * 加新软件之后不必重启 DSH，点一下「重新扫描」即可。
+ */
+function clearCandidateCache() {
+  cache.clear()
+}
 
 function cached(key, fn, ttl = CACHE_TTL_MS) {
   const hit = cache.get(key)
@@ -3889,6 +3937,13 @@ function associationsForExt(platform, ext) {
 
 /** macOS：/Applications 下的 .app 名（用 open -a 启动） */
 function listMacApps() {
+  // 非 mac 直接返回空，不要 spawn `ls`。
+  // 真问题（2026-12-09 实测）：Windows 上跑 `ls /Applications` 会落到
+  // C:\Windows\system32\bash.exe（WSL），在 stderr 吐
+  // 「ls: cannot access '/Applications': No such file or directory」。
+  // 结果是对的（空数组），但每次枚举候选都白起一个进程、白写两行噪声。
+  // 判据放函数里而不是各调用点，是因为调用点有 4 处，漏一处就又漏一次。
+  if (process.platform !== 'darwin') return []
   return cached(
     'macapps',
     () => {
@@ -4076,6 +4131,188 @@ function clearOpenerCache() {
  * 「列表里有 MobaXterm，选了却跑不起来」。MobaXterm 是终端但**不是** shell
  * （它接不了 `-Command "…"` 这种），所以会被自动排除，这是对的。
  */
+/**
+ * 这条路径「存在」吗 —— 连 WindowsApps 的 reparse point 也算存在。
+ *
+ * 为什么不能用 `fs.existsSync`：它走 stat（跟随符号链接），而
+ * `%LOCALAPPDATA%\Microsoft\WindowsApps\wt.exe` 是个 **0 字节的应用执行别名**，
+ * 目标在别处且通常不可直接 stat。实测（2026-12-09）：
+ *   existsSync(wt.exe) = false，但 lstatSync 拿到的是一个 symlink，PowerShell 的
+ *   Test-Path 也返回 True，而且 execFile 真能把它调起来。
+ * 只信 existsSync 会让 Windows Terminal 永远不出现 —— 而它正是用户点名要的。
+ *
+ * 反过来也要小心：lstat 成功不代表一定能执行。所以这里只做「有没有这个入口」
+ * 的判断，真调不起来由 runPlan 的 error 事件兜底。
+ */
+function existsLoose(p) {
+  if (!p) return false
+  try {
+    if (fs.statSync(p)) return true
+  } catch {
+    /* 跟随失败，可能是个指向不可 stat 目标的别名 —— 再看它自己 */
+  }
+  try {
+    return Boolean(fs.lstatSync(p))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Windows 上「能开一个带路径的终端」的程序—— 只查已知安装位置，不搜盘。
+ *
+ * 为什么需要这张手写清单，而不是只靠 App Paths：
+ *   - **Git Bash 不写 App Paths**（它是 MSYS2 的 git-bash.exe，注册表里只在
+ *     uninstall 项出现），所以 `listKnownApps` 永远枚举不到它。
+ *   - **Windows Terminal** 只在 WindowsApps 别名目录里，那是个 0 字节的
+ *     reparse point，同样不进 App Paths。
+ *   - **PowerShell 7** 装在 Program Files\PowerShell\7，只在用户主动勾选
+ *     「加入 PATH」时才有 App Paths 记录。
+ * 这三类恰好是用户点名要的（「cmd窗口/powershell或者git-bash等」）。
+ *
+ * 为什么是「已知位置」而不是搜盘：搜盘动辄几十秒且会撞权限错误，
+ * 而这几类程序的位置是可枚举的。查不到就跳过 —— 清单宁可少一条，
+ * 也不要给用户一个点了报错的选项。
+ *
+ * 为什么不缓存：`fs.existsSync` 对十几条固定路径是微秒级，而缓存会让
+ * 「刚装完 Git」要等 TTL 过期才出现。真正的开销在注册表那几路（那个有缓存）。
+ */
+function wellKnownTerminals() {
+  const env = process.env
+  const local = env.LOCALAPPDATA || ''
+  const roaming = env.APPDATA || ''
+  const pf = env.ProgramFiles || 'C:\\Program Files'
+  const pf86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
+
+  /** @type {Array<[string, string]>} 显示名 / 绝对路径 */
+  const table = [
+    ['Git Bash', `${pf}\\Git\\git-bash.exe`],
+    ['Git Bash', `${pf86}\\Git\\git-bash.exe`],
+    ['Git Bash', `${local}\\Programs\\Git\\git-bash.exe`],
+    ['Git Bash', `${local}\\Git\\git-bash.exe`],
+    // mintty 是 Git Bash 的终端前端，单独选它没有意义（它要 -e 才有内容），
+    // 所以不出现在「打开目录」的候选里。
+    ['PowerShell 7', `${pf}\\PowerShell\\7\\pwsh.exe`],
+    ['PowerShell 7', `${pf86}\\PowerShell\\7\\pwsh.exe`],
+    ['PowerShell 7', `${local}\\Microsoft\\PowerShell\\7\\pwsh.exe`],
+    ['Windows Terminal', `${local}\\Microsoft\\WindowsApps\\wt.exe`],
+    ['Windows Terminal', `${roaming}\\Microsoft\\WindowsApps\\wt.exe`],
+    ['Cygwin', `C:\\cygwin64\\bin\\bash.exe`],
+    ['Cygwin', `C:\\cygwin\\bin\\bash.exe`],
+    ['MSYS2', `C:\\msys64\\usr\\bin\\bash.exe`],
+  ]
+
+  const out = []
+  const seen = new Set()
+  for (const [label, cmd] of table) {
+    // 路径里可能有空段（LOCALAPPDATA 未设时拼出 '\Microsoft\...'），先挡掉
+    if (!cmd || cmd.startsWith('\\') || cmd.startsWith('/')) continue
+    if (seen.has(cmd.toLowerCase())) continue
+    let ok = false
+    try { ok = existsLoose(cmd) } catch { ok = false }
+    if (!ok) continue
+    // 只留「真的能当 shell 用」的：wt.exe 之类由 shellExecArgs 那边另行判断，
+    // 这里只保证路径存在。终端 vs shell 的区分留给调用方（见 shellCandidates 注释）。
+    seen.add(cmd.toLowerCase())
+    out.push({ label, cmd, args: [], source: 'well-known' })
+  }
+  return out
+}
+
+/**
+ * 「能打开这个目录的程序」—— 用户要的是这一类，不是「能接命令文本的 shell」。
+ *
+ * 用户原话（m27882）：「如果是目录/项目,cmd窗口/powershell或者git-bash等,
+ * 或者mac的话,就是mac的命令行工具之类的,默认能打开路径的程序都需要先扫描出来,
+ * 也不是全局扫,就已安装的应用,如果能用打开目录的形式的话就应该在选项中」
+ *
+ * 为什么不能复用 shellCandidates：那个的过滤条件是 `shellExecArgs()` —— 决定的是
+ * 「能不能把一段命令文本喂进去」。Git Bash、Windows Terminal、wt 这些都**不能**
+ * 接 `-Command "…"` 那种调用（wt 只认 `-d`），所以它们被正确地从命令候选里排除了。
+ * 但用它们「在这个目录里开一个终端」是完全成立的，而 `terminalArgs()` 知道每种的
+ * 正确参数。于是判据变成「`terminalArgs()` 认不认识它」—— 和「怎么拼参数」同一份
+ * 判断，这才不会出现「列表里有、选了跑不起来」。
+ *
+ * 除终端之外，还有两类程序也能吃目录：
+ *   - 编辑器 / IDE（VS Code、IntelliJ、Sublime）—— 传目录路径就能打开成工程
+ *   - 文件管理器（资源管理器）
+ * 这两类走普通「路径当参数」的方式，由 buildOpenPlan 的默认分支处理。
+ */
+/**
+ * 「能接受一个目录路径」的编辑器 / IDE / 文件管理器（只看文件名，不看全路径）。
+ *
+ * 匹配 basename 而不是 cmd 全串是硬要求：`C:\Program Files (x86)\`
+ * 里的 "Files" 会命中 `/files/i`，把整个 App Paths 清单灌进来。
+ */
+const EDITOR_RE = /^(code|code-cmd|code-insiders|devenv|idea64?|pycharm64?|webstorm64?|goland64?|clion64?|rider64?|datagrip64?|sublime_text|notepad\+\+|atom|brackets|explorer|totalcmd64?|doublecmd|fman|files|everything)$/i
+
+function dirOpeners({ platform, learned } = {}) {
+  const p = platform || process.platform
+  const found = []
+
+  // 1) 终端：判据是 terminalArgs 认不认识（不是 shellExecArgs）
+  const termPool = []
+  if (p === 'win32') {
+    const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    termPool.push({ label: '命令提示符', cmd: root + '\\System32\\cmd.exe', args: [], source: 'builtin' })
+    termPool.push({
+      label: 'Windows PowerShell',
+      cmd: root + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      args: [],
+      source: 'builtin',
+    })
+    termPool.push(...wellKnownTerminals())
+  } else if (p === 'darwin') {
+    // macOS 的终端要用 `open -a <AppName>` 启动，cmd 是 open 本身 ——
+    // isTerminal('open') 必然 false，所以这几个显式标 terminal。
+    termPool.push({ label: 'Terminal', cmd: 'open', args: ['-a', 'Terminal'], source: 'builtin', terminal: true })
+    termPool.push({ label: 'iTerm', cmd: 'open', args: ['-a', 'iTerm'], source: 'builtin', terminal: true })
+  } else {
+    for (const sh of ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xterm']) {
+      // 同理：x-terminal-emulator 这种名字不在 TERMINAL_RE 里
+      termPool.push({ label: prettyLabel(sh), cmd: sh, args: [], source: 'builtin', terminal: true })
+    }
+  }
+  for (const a of listKnownApps(p)) termPool.push(a)
+  for (const a of listMacApps()) termPool.push(a)
+
+  for (const a of termPool) {
+    // 判据是「这个 cmd 是不是终端」：显式标了 terminal 的（open/x-terminal-emulator）
+    // 直接信它，其余靠 isTerminal 认。两个都不认就跳过 —— 列表里多一条点不动的
+    // 选项，比少一条更糟。
+    if (!a.terminal && !isTerminal(a.cmd)) continue
+    found.push({ ...a, source: a.source === 'builtin' ? 'terminal' : a.source })
+  }
+
+  // 2) 编辑器 / IDE / 文件管理器：这些是「路径当参数」那一类
+  if (p === 'win32') {
+    for (const a of listKnownApps(p)) {
+      // 只拿**文件名**去匹配，不拿全路径。
+      // 真 bug（2026-12-09 实测）：拿全路径匹配时 `/files/i` 命中了
+      // `C:\Program Files (x86)\...` 里的 "Files" —— 于是 App Paths 里
+      // 27 个程序（360浏览器、网易云音乐、VLC…）全被当成「能开目录」灌进候选。
+      // 表现为列表又长又假。改成 basename 后只剩真正相关的几个。
+      const base = path.basename(a.cmd).replace(/\.exe$/i, '')
+      if (EDITOR_RE.test(base)) found.push({ ...a, source: a.source || 'editor' })
+    }
+    const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    found.push({ label: '资源管理器', cmd: root + '\\explorer.exe', args: [], source: 'builtin' })
+  } else if (p !== 'darwin') {
+    for (const a of listKnownApps(p)) found.push(a)
+  }
+
+  let all = null
+  if (learned && typeof learned === 'object') {
+    const flat = []
+    for (const k of Object.keys(learned)) {
+      if (!Array.isArray(learned[k])) continue
+      for (const m of learned[k]) flat.push(m)
+    }
+    if (flat.length) all = { folder: flat }
+  }
+  return mergeLearned(rankCandidates(found, 'folder', 60), all, 'folder')
+}
+
 function shellCandidates({ platform, learned } = {}) {
   const p = platform || process.platform
   const found = []
@@ -5724,13 +5961,19 @@ const __default__ = {
           // 不能为空 —— 以前 candidatesFor 对 cmd 直接返回 []，导致这一格
           // 在界面上根本没有入口（见 openers.js 的 shellCandidates 注释）。
           const wantShells = q.get('shells') === '1' || q.get('shells') === 'true'
+          // dirs=1：「能打开这个目录的程序」—— 终端（cmd/PowerShell/Git Bash/
+          // Windows Terminal/mac 的 Terminal、iTerm）+ 编辑器/IDE + 资源管理器。
+          // 与 shells=1 的区别是判据不同：shells 要「能喂命令文本」，dirs 要
+          // 「能在这个目录里起来」。Git Bash 和 wt 只满足后者（wt 只认 -d）。
+          const wantDirs = q.get('dirs') === '1' || q.get('dirs') === 'true'
           let list
-          if (wantShells) list = shellCandidates({ platform, learned })
+          if (wantDirs) list = dirOpeners({ platform, learned })
+          else if (wantShells) list = shellCandidates({ platform, learned })
           else if (wantApps) list = installedApps({ platform, learned })
           else list = candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
-            scope: wantShells ? 'shells' : wantApps ? 'apps' : 'type',
+            scope: wantDirs ? 'dirs' : wantShells ? 'shells' : wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',
@@ -6296,6 +6539,18 @@ const __default__ = {
           }
           store.save({ ...cur, settings })
           return send(200, state())
+        }
+
+        if (method === 'POST' && route === 'rescan') {
+          // 「重新扫描已安装的程序」—— 让缓存立刻失效，然后把扫到的条数报回去。
+          //
+          // 为什么要报条数：用户刚装完一个软件，点「重新扫描」，如果界面只说
+          // 「已重新扫描」，他没法判断是扫到了、还是这个软件压根没注册 App Paths。
+          // 报个数才有反馈。条数按「能打开目录的程序」算，因为那是最容易缺的一类
+          // （Git Bash 不写 App Paths、wt 只在 WindowsApps 的别名目录里）。
+          clearCandidateCache()
+          const list = dirOpeners({ platform: process.platform, learned: {} })
+          return send(200, { ok: true, count: list.length, candidates: list })
         }
 
         if (method === 'POST' && route === 'preset/restore') {
