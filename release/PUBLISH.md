@@ -137,7 +137,7 @@ Issue 正文用 `release/dshopen-issue.md`（已写好，直接复制）。
 ### 想先收录、npm 还没好？
 
 dshopen 接受**固定 Git 提交**：填仓库地址 + 版本号 `1.0.0` + 完整 40 位 SHA
-`13aa99c074cdde86161dcc1e5de7c01cb922c37c`（`v1.0.0` 那个 tag 的提交）。
+`6aa9f2880b832818b835189a7c23133ce78501e3`（`v1.0.0` 那个 tag 实际指向的提交）。
 在 Issue 的「补充信息」里写明即可。**GitHub Release 附件不能当安装来源。**
 
 ---

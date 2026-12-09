@@ -47,5 +47,5 @@ A sidebar resource navigator for DSH: keep URLs, files, folders, apps, text snip
 
 ### 如果 npm 版本还没好的话（固定 Git 提交）
 
-版本 `1.0.0`，完整提交 `13aa99c074cdde86161dcc1e5de7c01cb922c37c`（`v1.0.0` tag），
+版本 `1.0.0`，tag `v1.0.0` 指向 `6aa9f2880b832818b835189a7c23133ce78501e3`，
 插件在仓库根目录。仓库归档里含 `package.json`、`cordis.patch.yml` 和 `dist/` 构建产物。
