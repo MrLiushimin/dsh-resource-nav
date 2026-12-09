@@ -28,7 +28,44 @@ keyboard-first launcher like Raycast. You look at it, you see everything, you cl
 
 ## Install
 
+### Step 1 — add it to DSH
+
+The package is on npm as `dsh-resource-nav`. Pick one:
+
 ```powershell
+# A. from npm (recommended: prebuilt, no build approval, upgrades are just a version bump)
+dsh plugin --profile desktop add dsh-resource-nav
+
+# B. from the repository source (use this if you want to modify it)
+git clone https://github.com/MrLiushimin/dsh-resource-nav.git
+cd dsh-resource-nav
+dsh plugin --profile desktop add .
+```
+
+A "资源导航" (Resource navigation) entry appears in the left sidebar. **New Host routes need a
+restart** — quit DSH completely (closing the window is not enough, the old process still holds the
+port) and open it again.
+
+### Step 2 (optional) — add the community markets as index sources
+
+DSH's Discover page accepts format-1 index sources; add either market to browse and install plugins
+from inside DSH:
+
+- Open Plugin Market — `https://dshopen.org/index.json`
+- Awesome DSH Plugin catalog — `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`
+
+Path: **Plugins → Experimental plugins → turn on "Custom plugin markets" → Discover → Add index
+source → paste the URL**.
+
+### Link-install while developing
+
+```powershell
+# This folder *is* the package; link-install, edits apply live
+dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
+
+# pnpm also writes it into the profile's dsh.profile.bundles and DSH hot-mounts the new slot —
+# measured: no process restart for that. Host route changes still need one.
+```
 # As a standalone DSH plugin (this folder *is* the package; link-install, edits apply live)
 dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 

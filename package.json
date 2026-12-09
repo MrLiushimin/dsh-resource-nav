@@ -1,6 +1,6 @@
 {
   "name": "dsh-resource-nav",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "license": "MIT",
   "author": "MrLiushimin",
   "repository": {
@@ -35,7 +35,8 @@
     "icon.svg",
     "README.md",
     "README_EN.md",
-    "LICENSE"
+    "LICENSE",
+    "screenshots.json"
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",

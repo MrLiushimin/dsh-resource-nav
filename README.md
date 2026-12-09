@@ -27,7 +27,41 @@
 
 ## 安装
 
+### 第一步：装进 DSH
+
+插件在 npm 上叫 `dsh-resource-nav`，两种装法选一个：
+
 ```powershell
+# A. 从 npm 装（推荐，免构建授权，升级就是换版本号）
+dsh plugin --profile desktop add dsh-resource-nav
+
+# B. 从仓库源码装（想跟着改代码就用这个）
+git clone https://github.com/MrLiushimin/dsh-resource-nav.git
+cd dsh-resource-nav
+dsh plugin --profile desktop add .
+```
+
+装完左侧栏出现「资源导航」一个入口。**host 侧新增的路由要重启才生效** ——
+完全退出 DSH（关窗口不算，旧进程还占着端口），再重新打开。
+
+### 第二步（可选）：把社区市场加成索引源
+
+DSH 自带「发现」页可以添加 format-1 索引源，加上社区市场后就能在里面搜到、一键装：
+
+- 开放插件市场 `https://dshopen.org/index.json`
+- Awesome DSH Plugin 目录 `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json`
+
+路径：**插件 → 实验性插件 → 打开「自定义插件市场」→ 发现 → 添加索引源 → 粘贴地址**。
+
+### 开发时用 link 安装（改代码即生效）
+
+```powershell
+# 本目录就是插件包，link 安装，改代码即生效
+dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
+
+# pnpm 安装时会把它同时写进 profile 的 dsh.profile.bundles，DSH 热装载新的插入点 ——
+# 实测不需要重启进程，装完就有。但 host 路由的变更仍然要重启。
+```
 # 装成独立 DSH 插件（本目录就是插件包，link 安装，改代码即生效）
 dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 
