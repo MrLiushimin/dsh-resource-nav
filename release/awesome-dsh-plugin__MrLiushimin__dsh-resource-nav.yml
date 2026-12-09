@@ -1,0 +1,6 @@
+url: https://github.com/MrLiushimin/dsh-resource-nav
+name: MrLiushimin/dsh-resource-nav
+category: ui
+description:
+  en: Sidebar navigator that keeps URLs, files, folders, apps, text snippets and shell commands in nestable groups, opening each entry with the program you pick.
+  zh: 侧栏资源导航：把网址、文件、文件夹、应用、文本片段和命令放进可无限嵌套的分组，每条都能指定用哪个程序打开。
