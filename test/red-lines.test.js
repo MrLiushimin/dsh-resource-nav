@@ -137,17 +137,25 @@ test('#7 文件读取工具共享敏感名单：不适用（没有对外读文�
   // 先把 Round190 那句假话钉死在判据里：realpath 一次都没有
   assert.equal(nHits(/realpath/), 0, 'realpath 出现了 —— 那么对照表 #7 的措辞要跟着改')
   const reads = grep(/readFileSync/)
-  // 5 处 = 读审计 / 读 state.json / 读一张图 / 读浏览器的 Local State / 读 Bookmarks。
+  // 6 处 = 读审计 / 读 state.json / 读一张图 / 读浏览器的 Local State / 读 Bookmarks
+  //       / 读自己包里的 package.json 取版本号。
   // 图那条是富文本插图之后才有的：路由拿到的文件名是**外部输入**，
   // 所以它比前两处更需要被盯着 —— 下面单独断言它必须先过白名单。
   // 浏览器那两处也是外部输入（前端传来一个 file 路径），判据在 host.js 里：
   // 只接受扫描结果里点出来的那个，等于回答「凭什么是这个路径」。下面也单独钉了。
-  assert.equal(reads.length, 5, 'readFileSync 应恰好 5 处（审计 / state.json / 图 / Local State / Bookmarks），实际：' + where(reads, 6))
-  const ALLOWED = ['src/host/audit-log.js', 'src/host/store-file.js', 'src/host/assets.js', 'src/host/browser-bookmarks.js']
+  // package.json 那条是为了让 /meta 的版本号只有一个来源（曾经写死 0.1.0，
+  // 发到 1.0.1 之后还报旧版本）。路径由 import.meta.url 推出，**不来自请求**，
+  // 所以它进 ALLOWED；下面的「请求里的路径直接喂 readFileSync」判据仍然盯着它。
+  assert.equal(reads.length, 6, 'readFileSync 应恰好 6 处（审计 / state.json / 图 / Local State / Bookmarks / 自己的 package.json），实际：' + where(reads, 6))
+  const ALLOWED = ['src/host/audit-log.js', 'src/host/store-file.js', 'src/host/assets.js', 'src/host/browser-bookmarks.js', 'src/host.js']
   for (const r of reads) {
     assert.ok(ALLOWED.includes(r.file),
       'readFileSync 出现在意料之外的文件：' + r.file + ':' + r.line)
   }
+  // host.js 里那处必须走「插件根目录 + 固定文件名」，不能掺进任何请求字段。
+  const hostSrc = SRC.get('src/host.js') || ''
+  assert.match(hostSrc, /path\.join\(PATH_OF_THIS_PLUGIN, 'package\.json'\)/,
+    '版本号只能从自己包里的 package.json 读，路径必须由 PATH_OF_THIS_PLUGIN 推出')
   // 浏览器的书签文件路径来自前端，必须先在扫描结果里命中，不能直接拿 body.file 去读。
   // 这条是 browser-bookmarks 唯一的入口防线，钉死它 —— 改宽了等于开一个任意文件读取。
   const host = SRC.get('src/host.js') || ''

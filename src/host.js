@@ -43,6 +43,28 @@ export const ROUTE = '/resource-nav'
  */
 const PATH_OF_THIS_PLUGIN = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 
+/**
+ * 插件自身的版本号，从 package.json 读。
+ *
+ * 为什么不在代码里写死：这里曾经写死 `0.1.0`，而 package.json 已经走到
+ * 1.0.1 —— 于是 `/meta` 报的版本和实际装的版本对不上，排查「装的是哪一版」
+ * 时会被它直接带沟里（升级完还以为没生效）。版本号只有一个来源。
+ *
+ * 读不到就退回 'unknown'：打包漏了文件、磁盘权限之类都不该让 /meta 整个挂掉，
+ * 那会让最简单的健康检查变成 500。
+ */
+let pluginVersion
+function versionOfThisPlugin() {
+  if (pluginVersion !== undefined) return pluginVersion
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(PATH_OF_THIS_PLUGIN, 'package.json'), 'utf8')).version
+    pluginVersion = typeof v === 'string' && v.trim() ? v.trim() : 'unknown'
+  } catch {
+    pluginVersion = 'unknown'
+  }
+  return pluginVersion
+}
+
 /* ---------------- HTTP 小工具 ---------------- */
 
 function sendJson(res, code, body) {
@@ -1397,7 +1419,7 @@ export default {
         if (method === 'GET' && route === 'meta') {
           return send(200, {
             name,
-            version: '0.1.0',
+            version: versionOfThisPlugin(),
             platform,
             types: ITEM_TYPES,
             dataDir: dir,

@@ -608,6 +608,18 @@ test('meta 暴露数据目录/平台/类型，便于排查', async () => {
   assert.deepEqual(r.json.types, ['url', 'file', 'folder', 'app', 'text', 'cmd'])
 })
 
+test('meta 的 version 来自 package.json，不是写死的字面量', async () => {
+  // 这条用例存在的原因：version 曾经写死成 '0.1.0'，而 package.json 已经到
+  // 1.0.1。结果是升级之后 `/meta` 还报旧版本，排查「装没装上」时被直接误导。
+  // 断言「等于 package.json 里的值」而不是等于某个具体版本号 —— 具体版本号
+  // 每次发版都变，写死等于把这条用例变成发版时的额外手工步骤。
+  const { call } = await fresh()
+  const r = await call('meta')
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(r.json.version, pkg.version)
+  assert.notEqual(r.json.version, '0.1.0')
+})
+
 test('未知路由给 404 并提示前缀', async () => {
   const { call } = await fresh()
   const r = await call('nope')
