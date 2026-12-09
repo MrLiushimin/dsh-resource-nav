@@ -1,5 +1,9 @@
 # dsh-resource-nav · resource board for DeepSeek Harness
 
+[![npm](https://img.shields.io/npm/v/dsh-resource-nav)](https://www.npmjs.com/package/dsh-resource-nav)
+[![downloads](https://img.shields.io/npm/dm/dsh-resource-nav)](https://www.npmjs.com/package/dsh-resource-nav)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+
 🌏 [中文](./README.md) · **English**
 
 One sidebar entry in DSH that holds **URLs, files, folders, apps, text snippets and commands**

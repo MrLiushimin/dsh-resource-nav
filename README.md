@@ -1,5 +1,9 @@
 # dsh-resource-nav · 资源导航
 
+[![npm](https://img.shields.io/npm/v/dsh-resource-nav)](https://www.npmjs.com/package/dsh-resource-nav)
+[![downloads](https://img.shields.io/npm/dm/dsh-resource-nav)](https://www.npmjs.com/package/dsh-resource-nav)
+[![license](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+
 🌏 **中文** · [English](./README_EN.md)
 
 给 DeepSeek Harness 用的侧栏入口：把**网址、文件、文件夹、应用、文本片段、命令**收进一棵
