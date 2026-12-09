@@ -12,7 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath } from '../src/host/openers.js'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath, wellKnownTerminals } from '../src/host/openers.js'
 import { shellExecArgs, isTerminal } from '../src/core/openplan.js'
 
 /* ---------------- parseRegQuery ---------------- */
@@ -454,5 +454,88 @@ test('★ dirOpeners 必须真的带出 wt（不是只靠 isTerminal 判断）�
     assert.equal(shellExecArgs(r.cmd), null)
     // 但都是终端 —— dirOpeners 的过滤必须用 isTerminal
     assert.equal(isTerminal(r.cmd), true, r.label + ' 应该被认成终端')
+  }
+})
+
+/* ---------------- wellKnownTerminals：从 PATH 反推安装位置 ---------------- */
+
+/**
+ * 真 bug（2026-12-09 实测）：这台机器的 Git 装在 D:\Program Files\Git，
+ * 而表里写的是 ${pf}\Git —— pf 是 C:\Program Files。五条全落空，
+ * 于是「装了 Git Bash，候选里没有」，用户以为没扫描。
+ *
+ * 判据：PATH 里有 <root>\Git\cmd 或 <root>\Git\bin，就应该推出
+ * <root>\Git\bin\bash.exe。这里不依赖本机真的装了 Git。
+ */
+test('★ wellKnownTerminals：从 PATH 反推 Git 的安装根（装在哪个盘都行）', () => {
+  const saved = process.env.PATH
+  try {
+    // 本机 Git 在 D 盘，PATH 里是 D:\Program Files\Git\cmd
+    process.env.PATH = 'D:\\Program Files\\Git\\cmd;C:\\Windows\\System32'
+    const out = wellKnownTerminals()
+    const gb = out.filter((x) => x.label === 'Git Bash')
+    assert.ok(gb.length > 0, '本机 PATH 有 Git\cmd，应该推出至少一条 Git Bash')
+    for (const g of gb) {
+      assert.match(g.cmd, /[\\/]Git[\\/]bin[\\/]bash\.exe$/i, 'Git Bash 必须指向 bin\\bash.exe：' + g.cmd)
+    }
+  } finally {
+    process.env.PATH = saved
+  }
+})
+
+/**
+ * 只会写死 C 盘的老实现，在这条用例下必挂：
+ * 把 PATH 换成 Z 盘（不存在），老实现仍会去试 %ProgramFiles%\Git\git-bash.exe，
+ * 推出来的是 C 盘路径；新实现推出来的是 Z 盘路径（随后被 existsLoose 挡掉）。
+ * 判据用「推出来的路径里不许出现 C:\Program Files\Git」。
+ */
+test('★ wellKnownTerminals：安装根跟着 PATH 走，不写死 C 盘', () => {
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = 'Z:\\Somewhere\\Git\\cmd'
+    const out = wellKnownTerminals()
+    for (const g of out.filter((x) => x.label === 'Git Bash')) {
+      assert.ok(
+        !/^c:\\program files\\git[\\/]/i.test(g.cmd),
+        '不该还推出 C 盘 Git（PATH 里根本没有它）：' + g.cmd,
+      )
+    }
+  } finally {
+    process.env.PATH = saved
+  }
+})
+
+/**
+ * git-bash.exe 不是合格的候选。
+ *
+ * 它是 GUI wrapper：起来后立刻 detach，cwd 不可控，也不认 -c 去写文件 ——
+ * 连「它到底进了哪个目录」都验证不了。选终端就是要真的进那个目录，
+ * 所以不能让它出现在候选里。
+ */
+test('★ wellKnownTerminals：Git Bash 绝不能是 git-bash.exe（GUI wrapper 不认 cwd）', () => {
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = saved + ';D:\\Program Files\\Git\\cmd'
+    const out = wellKnownTerminals()
+    for (const g of out.filter((x) => x.label === 'Git Bash')) {
+      assert.doesNotMatch(g.cmd, /git-bash\.exe$/i, '不该出现 gui wrapper：' + g.cmd)
+    }
+  } finally {
+    process.env.PATH = saved
+  }
+})
+
+test('★ wellKnownTerminals：不管 PATH 怎么脏，产出的 cmd 都不能是拼接残渣', () => {
+  const saved = process.env.PATH
+  try {
+    process.env.PATH = 'Q:\\Tools\\PowerShell\\7;;;' + saved
+    const out = wellKnownTerminals()
+    for (const a of out) {
+      assert.ok(a.cmd && typeof a.cmd === 'string', '每条候选都得有 cmd')
+      assert.ok(!a.cmd.startsWith('\\'), '不该出现以反斜杠开头的拼接残渣：' + a.cmd)
+      assert.ok(!a.cmd.startsWith('/'), '不该出现以斜杠开头的拼接残渣：' + a.cmd)
+    }
+  } finally {
+    process.env.PATH = saved
   }
 })

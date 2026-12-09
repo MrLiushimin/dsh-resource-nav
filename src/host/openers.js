@@ -652,11 +652,19 @@ export function wellKnownTerminals() {
   const pf86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
 
   /** @type {Array<[string, string]>} 显示名 / 绝对路径 */
+  // Git Bash 用的是 `bin\bash.exe`，**不是 `git-bash.exe`**。
+  //
+  // 实测（2026-12-09，本机装在 D:\Program Files\Git）：`git-bash.exe` 是个 GUI
+  // wrapper，它起来后立刻 detach 把控制权还给父进程，cwd 行为不可控 —— 想验证
+  // 「它到底进的哪个目录」都做不到（不认 -c，只会开个窗口）。`bin\bash.exe` 则
+  // 确认继承 cwd：`bash.exe -c pwd` 在 D 盘某个目录下运行，回的是
+  // `/d/workspace-exercise/deepseek`。既然用户选终端就是要真的进那个目录，
+  // 就该用能被验证的那个。
   const table = [
-    ['Git Bash', `${pf}\\Git\\git-bash.exe`],
-    ['Git Bash', `${pf86}\\Git\\git-bash.exe`],
-    ['Git Bash', `${local}\\Programs\\Git\\git-bash.exe`],
-    ['Git Bash', `${local}\\Git\\git-bash.exe`],
+    ['Git Bash', `${pf}\\Git\\bin\\bash.exe`],
+    ['Git Bash', `${pf86}\\Git\\bin\\bash.exe`],
+    ['Git Bash', `${local}\\Programs\\Git\\bin\\bash.exe`],
+    ['Git Bash', `${local}\\Git\\bin\\bash.exe`],
     // mintty 是 Git Bash 的终端前端，单独选它没有意义（它要 -e 才有内容），
     // 所以不出现在「打开目录」的候选里。
     ['PowerShell 7', `${pf}\\PowerShell\\7\\pwsh.exe`],
@@ -669,9 +677,42 @@ export function wellKnownTerminals() {
     ['MSYS2', `C:\\msys64\\usr\\bin\\bash.exe`],
   ]
 
+  // 从 PATH 里反推：这几个程序装在哪个盘只有 PATH 知道。
+  //
+  // 真 bug（2026-12-09 实测，用户 m27882 报的「git-bash 没出现」）：上面那张表
+  // 把 Git 写死在 %ProgramFiles%\Git —— 而 %ProgramFiles% 是 C:\Program Files，
+  // 这台机器的 Git 装在 D:\Program Files\Git。表里五条全落空，于是「装了 Git
+  // Bash 但候选里没有」。PowerShell 7 同理（%ProgramFiles%\PowerShell\7）。
+  //
+  // 反推的依据是：装这些工具时它一定会把自己的 bin/cmd 目录写进 PATH，
+  // 而那个目录的父级就是安装根。这样不管装在 C、D 还是某个用户目录下都成立。
+  const fromPath = []
+  const pathDirs = String(env.PATH || env.Path || '')
+    .split(path.delimiter)
+    .map((x) => x.trim())
+    .filter(Boolean)
+  for (const dir of pathDirs) {
+    const low = dir.toLowerCase()
+    // <root>\Git\cmd 或 <root>\Git\bin → <root>\Git\git-bash.exe
+    const gitM = /^(.*)[\\/]git[\\/](cmd|bin|usr[\\/]bin)\\?$/i.exec(dir)
+    if (gitM) {
+      const root = gitM[1]
+      fromPath.push(['Git Bash', root + '\\Git\\bin\\bash.exe'])
+    }
+    // <root>\PowerShell\7 → <root>\PowerShell\7\pwsh.exe
+    const pwshM = /^(.*)[\\/]powershell[\\/]7\\?$/i.exec(dir)
+    if (pwshM) fromPath.push(['PowerShell 7', pwshM[1] + '\\PowerShell\\7\\pwsh.exe'])
+    if (/msys64[\\/]usr[\\/]bin\\?$/i.test(dir)) {
+      fromPath.push(['MSYS2', dir.replace(/[\\/]usr[\\/]bin\\?$/i, '') + '\\usr\\bin\\bash.exe'])
+    }
+    if (low.endsWith('\\cygwin64\\bin') || low.endsWith('\\cygwin\\bin')) {
+      fromPath.push(['Cygwin', dir + '\\bash.exe'])
+    }
+  }
+
   const out = []
   const seen = new Set()
-  for (const [label, cmd] of table) {
+  for (const [label, cmd] of table.concat(fromPath)) {
     // 路径里可能有空段（LOCALAPPDATA 未设时拼出 '\Microsoft\...'），先挡掉
     if (!cmd || cmd.startsWith('\\') || cmd.startsWith('/')) continue
     if (seen.has(cmd.toLowerCase())) continue
