@@ -25,7 +25,7 @@ import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf,
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
 import { mergePresetGroups } from './core/presets.js'
 import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
-import { candidatesFor, installedApps } from './host/openers.js'
+import { candidatesFor, installedApps, shellCandidates } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
 import { createAuditLog, PRIVILEGED, summarizeTarget } from './host/audit-log.js'
 import { pickPath, typeFromPicked } from './host/picker.js'
@@ -133,19 +133,43 @@ export function requestRejection(ctx, req) {
  *   - unref()：不让 Electron 的宿主进程为了等它而拖着不退
  * 唯一保留 timeout 的是「探测性」调用（dryRun 不执行；这里没有别的探测）。
  */
+/**
+ * 给「打开用户程序」这一步算出 execFile 的选项。
+ *
+ * 单独抽出来是为了**能被测试钉住**：这段全是「一个布尔写错的差别」，
+ * 而它只有在真跑子进程时才看得出来 —— 变异检查实测过，
+ * `if (plan.verbatim)` 改成 `if (false)` 时整套测试仍然全绿。
+ * 抽成纯函数之后，测试可以直接断言四个字段，不用起任何进程。
+ *
+ * @param {object} plan buildOpenPlan 的产物
+ * @returns {object} 交给 execFile 的 options
+ */
+export function spawnOptionsFor(plan) {
+  // windowsHide 必须是 false —— 这里打开的是**用户自己的程序**，其中
+  // cmd.exe / powershell.exe 是控制台程序。windowsHide:true 会给子进程
+  // 加 CREATE_NO_WINDOW：进程**确实起来了**，但没有窗口、没有控制台，
+  // 用户看到的是「点了没反应」。而 tasklist 里能看到它、exit 也正常，
+  // 所以这 bug 从进程层面完全看不出来。
+  //
+  // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
+  // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
+  // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
+  const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
+  // 命令类型要 verbatim：命令文本里的引号必须原样到达 shell。
+  // 不加的话 Node 会把 `"` 转义成 `\"`，cmd.exe 不认，报
+  // 「文件名、目录名或卷标语法不正确」（见 openplan.js cmd 分支的实测记录）。
+  // 只认 plan 自己标的这个标志 —— 路径类型的参数**需要**那层自动引号。
+  if (plan && plan.verbatim) opts.windowsVerbatimArguments = true
+  // 「在这个目录开终端」：cwd 才是正确表达。路径本身不进 argv（见
+  // openplan.js 里 isTerminal / terminalArgs 的注释）。
+  if (plan && plan.cwd) opts.cwd = plan.cwd
+  return opts
+}
+
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
-    // windowsHide 必须是 false —— 这里打开的是**用户自己的程序**，其中
-    // cmd.exe / powershell.exe 是控制台程序。windowsHide:true 会给子进程
-    // 加 CREATE_NO_WINDOW：进程**确实起来了**，但没有窗口、没有控制台，
-    // 用户看到的是「点了没反应」。而 tasklist 里能看到它、exit 也正常，
-    // 所以这 bug 从进程层面完全看不出来。
-    //
-    // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
-    // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
-    // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
-    const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
+    const opts = spawnOptionsFor(plan)
     try {
       const child = execFile(plan.file, plan.args, opts, (err) => {
         // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
@@ -397,10 +421,18 @@ export default {
           // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
           // 而「我知道要用哪个，让我自己挑」正好需要反过来：全部列出来。
           const wantApps = q.get('apps') === '1' || q.get('apps') === 'true'
-          const list = wantApps ? installedApps({ platform, learned }) : candidatesFor({ platform, type, target, learned })
+          // shells=1：命令类型专用的「用什么执行」清单。
+          // 命令的语法绑定 shell（`set X=1` 只有 cmd 认），所以 cmd 类型的候选
+          // 不能为空 —— 以前 candidatesFor 对 cmd 直接返回 []，导致这一格
+          // 在界面上根本没有入口（见 openers.js 的 shellCandidates 注释）。
+          const wantShells = q.get('shells') === '1' || q.get('shells') === 'true'
+          let list
+          if (wantShells) list = shellCandidates({ platform, learned })
+          else if (wantApps) list = installedApps({ platform, learned })
+          else list = candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
-            scope: wantApps ? 'apps' : 'type',
+            scope: wantShells ? 'shells' : wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',

@@ -10,7 +10,8 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps } from '../src/host/openers.js'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates } from '../src/host/openers.js'
+import { shellExecArgs } from '../src/core/openplan.js'
 
 /* ---------------- parseRegQuery ---------------- */
 
@@ -198,6 +199,38 @@ test('installedApps：什么都不给也不炸', () => {
   assert.ok(Array.isArray(installedApps()))
   assert.ok(Array.isArray(installedApps({})))
   assert.ok(Array.isArray(installedApps({ platform: 'linux', learned: null })))
+})
+
+/* ---------------- shellCandidates：能执行命令的那些程序 ---------------- */
+
+// 这一条是**不变量**：清单里每一个都必须能被 shellExecArgs 认出来。
+// 反过来说，MobaXterm 这种「是终端但接不了 -Command」的必须被排除 ——
+// 列表里能选、选了跑不起来，比根本没有这个选项更糟。
+test('★ shellCandidates：列出来的每一个都真能执行命令（MobaXterm 这类终端不算）', () => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const out = shellCandidates({ platform })
+    assert.ok(Array.isArray(out))
+    for (const c of out) {
+      assert.ok(shellExecArgs(c.cmd), `${platform}: ${c.cmd} 不该出现在可执行命令的清单里`)
+    }
+  }
+})
+
+test('★ shellCandidates：内置的 cmd / PowerShell 一定在（不等 App Paths 登记）', () => {
+  const out = shellCandidates({ platform: 'win32' })
+  assert.ok(out.some((c) => /cmd\.exe$/i.test(c.cmd)), 'cmd 必须在')
+  assert.ok(out.some((c) => /powershell\.exe$/i.test(c.cmd)), 'PowerShell 必须在')
+})
+
+test('★ shellCandidates：手挑过的排最前，且各类型桶都并进来', () => {
+  const out = shellCandidates({
+    platform: 'win32',
+    learned: {
+      // 桶是按资源类型分的，命令类型取 'cmd' 桶 —— 用户在别的类型下挑过的也得算
+      file: [{ label: 'pwsh 7', cmd: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', count: 5 }],
+    },
+  })
+  assert.equal(out[0].cmd, 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '手挑过的排第一')
 })
 
 /* ---------------- isLikelyApp / prettyLabel 的补充 ---------------- */

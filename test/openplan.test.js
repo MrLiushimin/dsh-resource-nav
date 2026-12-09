@@ -14,7 +14,10 @@ import {
   defaultOpenerFor,
   isSafePath,
   isSafeUrl,
+  isTerminal,
   planToCommand,
+  shellExecArgs,
+  terminalArgs,
 } from '../src/core/openplan.js'
 
 test('defaultOpenerFor：三平台各自走自己的命令', () => {
@@ -90,7 +93,9 @@ test('指定打开程序时优先用指定的，目标追加在参数后面', ()
 test('文本类型不打开（点一下是复制），命令类型显式允许执行', () => {
   assert.equal(buildOpenPlan({ platform: 'win32', type: 'text', target: '随便一段话' }).ok, false)
   const cmd = buildOpenPlan({ platform: 'win32', type: 'cmd', target: 'npm run dev' })
-  assert.deepEqual(cmd, { ok: true, file: 'cmd.exe', args: ['/c', 'npm run dev'] })
+  // verbatim：命令文本必须原样到达 shell。不加的话 Node 会在 Windows 上把
+  // 引号转义成 \"，cmd.exe 不认（实测见 openplan.js 里的记录）。
+  assert.deepEqual(cmd, { ok: true, file: 'cmd.exe', args: ['/c', 'npm run dev'], verbatim: true })
   const sh = buildOpenPlan({ platform: 'linux', type: 'cmd', target: 'npm run dev' })
   assert.deepEqual(sh, { ok: true, file: '/bin/sh', args: ['-c', 'npm run dev'] })
 })
@@ -108,4 +113,171 @@ test('planToCommand 只在需要时加引号（给界面上「复制命令」）
     '"C:\\Program Files\\a.exe" "D:\\x y.txt"',
   )
   assert.equal(planToCommand({ ok: false, error: 'x' }), '')
+})
+
+/* ---------- 终端当打开程序：目录必须走 cwd，不能进 argv ---------- */
+
+test('isTerminal 认得常见的终端与 shell', () => {
+  for (const c of [
+    'cmd.exe',
+    'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    'pwsh.exe',
+    'wt.exe',
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'MobaXterm.exe',
+  ]) {
+    assert.equal(isTerminal(c), true, c)
+  }
+  for (const c of ['Code.exe', 'notepad.exe', 'chrome.exe', 'explorer.exe', '']) {
+    assert.equal(isTerminal(c), false, c)
+  }
+})
+
+test('目录 + 终端：走 cwd，argv 里不出现路径', () => {
+  // 这是用户报的「用 cmd 打开目录打不开」的回归锁。
+  // cmd.exe D:\work 会报「不是内部或外部命令」—— 它把目录当脚本名。
+  const dir = 'D:\\workspace\\deepseek'
+  const cases = [
+    ['cmd.exe', ['/k']],
+    ['powershell.exe', ['-NoExit']],
+    ['pwsh.exe', ['-NoExit']],
+    // Windows Terminal 是唯一例外：它自己认 `-d <目录>`，而且**必须**给
+    // （它的 cwd 继承行为不可靠）。给了 -d 之后 cwd 仍然一起设，不冲突。
+    ['wt.exe', ['-d', dir]],
+  ]
+  for (const [cmd, wantArgs] of cases) {
+    const plan = buildOpenPlan({
+      platform: 'win32',
+      type: 'folder',
+      target: dir,
+      opener: { label: 'x', cmd, args: [] },
+    })
+    assert.equal(plan.ok, true, cmd)
+    assert.equal(plan.cwd, dir, `${cmd} 必须用 cwd`)
+    assert.deepEqual(plan.args, wantArgs, `${cmd} 的参数`)
+    // 除 wt 之外，目录一律不能出现在参数里 —— cmd/powershell 会把目录当脚本名。
+    if (cmd !== 'wt.exe') {
+      assert.equal(plan.args.includes(dir), false, `${cmd} 不能把目录拼进参数`)
+    }
+  }
+})
+
+test('目录 + 非终端：路径仍作为参数（旧行为不变）', () => {
+  const dir = 'D:\\workspace\\deepseek'
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'folder',
+    target: dir,
+    opener: { label: 'VS Code', cmd: 'D:\\Program Files\\Microsoft VS Code\\Code.exe', args: [] },
+  })
+  assert.deepEqual(plan.args, [dir], '编辑器要的是「打开这个路径」')
+  assert.equal(plan.cwd, undefined, '非终端不该设 cwd')
+})
+
+test('文件 + 终端：文件类型不设 cwd（终端打开文件没有意义，保持原样）', () => {
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'file',
+    target: 'D:\\a.txt',
+    opener: { label: '终端', cmd: 'cmd.exe', args: [] },
+  })
+  assert.equal(plan.cwd, undefined)
+  assert.deepEqual(plan.args, ['D:\\a.txt'])
+})
+
+test('terminalArgs：认不出来的终端给空参数（给错参数比不给更糟）', () => {
+  assert.deepEqual(terminalArgs('cmd.exe', 'D:\\x'), ['/k'])
+  assert.deepEqual(terminalArgs('powershell.exe', 'D:\\x'), ['-NoExit'])
+  assert.deepEqual(terminalArgs('wt.exe', 'D:\\x'), ['-d', 'D:\\x'])
+  assert.deepEqual(terminalArgs('bash.exe', 'D:\\x'), ['-i'])
+  assert.deepEqual(terminalArgs('some-unknown-term.exe', 'D:\\x'), [])
+})
+
+/* ---------- 命令类型：可以指定用哪个 shell 执行 ---------- */
+
+test('shellExecArgs：三种 shell 各自的前缀', () => {
+  assert.deepEqual(shellExecArgs('cmd.exe'), { args: ['/c'] })
+  assert.deepEqual(shellExecArgs('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'), {
+    args: ['-NoProfile', '-Command'],
+  })
+  assert.deepEqual(shellExecArgs('pwsh.exe'), { args: ['-NoProfile', '-Command'] })
+  assert.deepEqual(shellExecArgs('C:\\Program Files\\Git\\bin\\bash.exe'), { args: ['-lc'] })
+  assert.deepEqual(shellExecArgs('fish'), { args: ['-c'] })
+  assert.equal(shellExecArgs('Code.exe'), null, '编辑器不会执行命令')
+})
+
+test('命令类型：不指定 shell 时按平台默认', () => {
+  const win = buildOpenPlan({ platform: 'win32', type: 'cmd', target: 'npm run dev' })
+  assert.deepEqual(win, { ok: true, file: 'cmd.exe', args: ['/c', 'npm run dev'], verbatim: true })
+  const lin = buildOpenPlan({ platform: 'darwin', type: 'cmd', target: 'npm run dev' })
+  // 非 Windows 不加 verbatim：那个标志只对 Windows 的命令行拼装有意义
+  assert.deepEqual(lin, { ok: true, file: '/bin/sh', args: ['-c', 'npm run dev'] })
+})
+
+test('命令类型：指定 PowerShell 就用 PowerShell 的语法前缀', () => {
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target: 'Get-ChildItem',
+    opener: { label: 'Windows PowerShell', cmd: 'powershell.exe', args: [] },
+  })
+  assert.deepEqual(plan, {
+    ok: true,
+    file: 'powershell.exe',
+    args: ['-NoProfile', '-Command', 'Get-ChildItem'],
+    verbatim: true,
+  })
+})
+
+// 这个是实测出来的真 bug：命令里带双引号（`git commit -m "msg"`、
+// `echo x > "D:\a b\f.txt"`）在 cmd.exe 下必坏，除非开 verbatim。
+// 断言「带引号的命令文本原样保留」+「标了 verbatim」，两件缺一不可。
+test('★ 命令里带双引号时原样保留，并要求 verbatim（cmd 不认 Node 的 \\" 转义）', () => {
+  const target = 'git commit -m "fix: 一个带空格的说明"'
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target,
+    opener: { label: '命令提示符', cmd: 'C:\\WINDOWS\\System32\\cmd.exe', args: [] },
+  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.args[plan.args.length - 1], target, '命令文本必须原样，不能被改写')
+  assert.equal(plan.verbatim, true, '必须标 verbatim，否则 Node 会把引号转义成 \\"')
+})
+
+test('★ 路径类型不开 verbatim（那样 Node 就不再给带空格的路径加引号）', () => {
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'folder',
+    target: 'D:\\Program Files\\some dir',
+    opener: { label: 'VS Code', cmd: 'D:\\Program Files\\Microsoft VS Code\\Code.exe', args: [] },
+  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.verbatim, undefined, '路径参数需要那层自动引号')
+})
+
+test('命令类型：指定一个不会执行命令的程序时明确报错，不猜', () => {
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target: 'npm run dev',
+    opener: { label: 'VS Code', cmd: 'Code.exe', args: [] },
+  })
+  assert.equal(plan.ok, false)
+  assert.match(plan.error, /不会执行命令/)
+})
+
+test('planToCommand 带上 cwd，粘到终端里才是同一个目录', () => {
+  const plan = {
+    ok: true,
+    file: 'cmd.exe',
+    args: ['/k'],
+    cwd: 'D:\\workspace\\deepseek',
+  }
+  assert.equal(planToCommand(plan), 'cd /d D:\\workspace\\deepseek && cmd.exe /k')
+  // 带空格的目录必须加引号，否则粘进去就被切成两个参数
+  assert.equal(
+    planToCommand({ ok: true, file: 'cmd.exe', args: ['/k'], cwd: 'D:\\my work' }),
+    'cd /d "D:\\my work" && cmd.exe /k',
+  )
 })

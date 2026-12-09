@@ -3259,7 +3259,19 @@ window.__ModuleLoader__.load({
       }
 
       function loadCands() {
-        if (form.type === 'text' || form.type === 'cmd') { setCands({ loading: false, list: [] }); return }
+        // 命令类型：候选是「用什么执行这段命令」，不是「用什么打开这个文件」。
+        // 以前这里对 cmd 直接清空，于是这一格在界面上等于没有 —— 而命令的语法
+        // 是绑定 shell 的（`set X=1` 只有 cmd 认，`$env:X=1` 只有 PowerShell 认），
+        // 不给选就意味着写别的语法只会得到「不是内部或外部命令」。
+        if (form.type === 'cmd') {
+          setCands({ loading: true, list: [] })
+          rawFetch('opener-candidates?shells=1')
+            .then(function (r) { return r.json() })
+            .then(function (j) { setCands({ loading: false, list: (j && j.candidates) || [] }) })
+            .catch(function () { setCands({ loading: false, list: [] }) })
+          return
+        }
+        if (form.type === 'text') { setCands({ loading: false, list: [] }); return }
         setCands({ loading: true, list: [] })
         rawFetch('opener-candidates?type=' + encodeURIComponent(form.type) + '&target=' + encodeURIComponent(form.target || ''))
           .then(function (r) { return r.json() })
@@ -3395,15 +3407,24 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'rnv-row-tools', 'data-testid': 'row-opener' },
-          h('span', { className: 'rnv-row-tools-h' }, T('用哪个程序打开它')),
-          h('button', { className: 'rnv-btn', onClick: loadCands }, candList.loading ? T('查找中…') : T('可选打开程序')),
+          // 命令类型的这一排说的是「谁执行这段命令」，不是「用什么打开它」——
+          // 文案必须跟着变，否则用户会以为选了之后会弹出一个编辑器。
+          h('span', { className: 'rnv-row-tools-h' }, form.type === 'cmd' ? T('用哪个终端执行它') : T('用哪个程序打开它')),
+          h('button', { className: 'rnv-btn', onClick: loadCands, 'data-testid': 'btn-cands' },
+            candList.loading ? T('查找中…') : form.type === 'cmd' ? T('可选终端') : T('可选打开程序')),
           // 「从已安装应用里选」对任何类型都要在（用户原话：「我要所有可以选应用
           // 的地方,都要可以从已安装应用里选」）。这一排只选「用谁打开」。
-          h(
-            'button',
-            { className: 'rnv-btn', onClick: function () { loadApps('opener') }, 'data-testid': 'btn-apps' },
-            appList.loading && appList.mode === 'opener' ? T('读取中…') : T('用已安装的应用打开'),
-          ),
+          //
+          // 命令类型除外：那里要的是会执行命令的终端，应用清单里绝大多数程序
+          // 拿到一段命令文本只会忽略或报错（服务端 shellCandidates 就是按
+          // 「能不能接命令」筛的，这里保持同一份判断）。
+          form.type === 'cmd'
+            ? null
+            : h(
+                'button',
+                { className: 'rnv-btn', onClick: function () { loadApps('opener') }, 'data-testid': 'btn-apps' },
+                appList.loading && appList.mode === 'opener' ? T('读取中…') : T('用已安装的应用打开'),
+              ),
           // 「自己找」：枚举清单一定不全。挑完会顺手记进 learned，
           // 下次同一类型的候选里就能直接点到。
           browseBusy
@@ -3886,9 +3907,35 @@ window.__ModuleLoader__.load({
           })
       }
 
+      // 命令类型也要问一次候选，但问的是「用什么执行这段命令」。
+      //
+      // 以前 cmd 直接走 openMenu（没有候选），于是「换个 shell 跑」这件事在
+      // 界面上根本不存在。而命令语法是绑定 shell 的：`set X=1` 只有 cmd 认、
+      // `$env:X=1` 只有 PowerShell 认 —— 不给选，就等于一半命令跑不起来，
+      // 而且报的还是「不是内部或外部命令」这种看不出根因的错。
       function openItemMenu(item, x, y) {
-        if (item.type === 'cmd' || item.type === 'text') {
+        if (item.type === 'text') {
           openMenu({ x: x, y: y, kind: 'item', item: item })
+          return
+        }
+        if (item.type === 'cmd') {
+          setMenu({ x: x, y: y, kind: 'item', item: item, loading: true, cands: [], showCands: false })
+          rawFetch('opener-candidates?shells=1')
+            .then(function (r) { return r.json() })
+            .then(function (j) {
+              setMenu(function (m) {
+                return m && m.kind === 'item' && m.item && m.item.id === item.id
+                  ? Object.assign({}, m, { loading: false, cands: (j && j.candidates) || [] })
+                  : m
+              })
+            })
+            .catch(function () {
+              setMenu(function (m) {
+                return m && m.kind === 'item' && m.item && m.item.id === item.id
+                  ? Object.assign({}, m, { loading: false, cands: [] })
+                  : m
+              })
+            })
           return
         }
         setMenu({ x: x, y: y, kind: 'item', item: item, loading: true, cands: item.openers || [], showCands: false })
@@ -5448,7 +5495,11 @@ window.__ModuleLoader__.load({
         }
 
         var item = m.item
-        var noCands = item.type === 'cmd' || item.type === 'text'
+        // 命令类型也有候选了（用什么 shell 执行），所以不再算「没有候选」。
+        var noCands = item.type === 'text'
+        // 命令条目的候选是「谁执行它」，文案不能说成「用什么打开」——
+        // 同一个按钮在两种类型下是两个意思，混用会让人以为点下去会启动一个 GUI。
+        var isCmd = item.type === 'cmd'
         kidsOut.push(h('div', { className: 'rnv-menu-h' }, labelOf(item.type) + (item.pinned ? T(' · 已置顶') : '')))
         if (item.type === 'text') {
           // 文本条目没有「打开」这回事，第一项给「查看全文」。
@@ -5473,23 +5524,25 @@ window.__ModuleLoader__.load({
           }
           // 候选程序收进子菜单：之前 40 个候选直接铺在菜单里，菜单比屏幕还长，
           // 「编辑」「删除」得滚半天才找得到。
-          kidsOut.push(menuBtn((m.showCands ? '▾ ' : '▸ ') + (m.loading ? T('查找可用程序…') : T('用其它程序打开')), function () {
+          kidsOut.push(menuBtn((m.showCands ? '▾ ' : '▸ ') + (m.loading
+            ? T('查找可用程序…')
+            : isCmd ? T('用其它终端执行') : T('用其它程序打开')), function () {
             setMenu(function (mm) { return mm ? Object.assign({}, mm, { showCands: !mm.showCands }) : mm })
           }))
           if (m.showCands) {
             if (m.loading) {
               kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('正在问系统有哪些程序…')))
             } else if (!(m.cands || []).length) {
-              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('这个类型没找到可选的程序')))
+              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, isCmd ? T('没找到能执行命令的终端') : T('这个类型没找到可选的程序')))
             } else {
               var candBox = (m.cands || []).map(function (c, i) {
                 var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
                 return menuBtn((current ? '✓ ' : '') + c.label, function () { saveAsOpener(item, c, i, m.cands) }, { key: 'c' + i, current: current, sub: true })
               })
-              kidsOut.push(h('div', { className: 'rnv-menu-cands' }, candBox))
+              kidsOut.push(h('div', { className: 'rnv-menu-cands', 'data-testid': 'menu-shells' }, candBox))
             }
             if (item.openers && item.openers.length) {
-              kidsOut.push(menuBtn(T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }, { sub: true }))
+              kidsOut.push(menuBtn(isCmd ? T('↺ 改回系统默认终端') : T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }, { sub: true }))
             }
           }
           // 「从已安装应用里挑」—— 主动挑，不是等人从候选里认。
@@ -5498,24 +5551,29 @@ window.__ModuleLoader__.load({
           // 的地方,都要可以从已安装应用里选,或者挑打开程序」）：上面那份是按类型算的
           // 候选（网址只给浏览器、文件夹只给编辑器），有倾向；而「我知道要用哪个」
           // 需要的正是反过来 —— 本机装了什么都列出来。两者的取数不同，混一起会互相削弱。
-          kidsOut.push(menuBtn((m.showApps ? '▾ ' : '▸ ') + (m.appsLoading ? T('读取已安装的应用…') : T('🔍 从已安装应用里挑')), function () {
-            toggleInstalledApps(item)
-          }))
-          if (m.showApps) {
-            if (m.appsLoading) {
-              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('正在列本机装了哪些应用…')))
-            } else if (!(m.apps || []).length) {
-              kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('没读到已安装的应用（可能是这台机器没登记 App Paths）')))
-            } else {
-              var appBox = (m.apps || []).map(function (c, i) {
-                var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
-                return menuBtn(
-                  (current ? '✓ ' : '') + c.label + (c.learned ? T(' · 你挑过的') : ''),
-                  function () { saveAsOpener(item, c, 0, [c]) },
-                  { key: 'a' + i, current: current, sub: true },
-                )
-              })
-              kidsOut.push(h('div', { className: 'rnv-menu-cands', 'data-testid': 'menu-apps' }, appBox))
+          //
+          // 命令类型不给这一项：那里要的是「谁会执行这段命令」，而应用清单里绝大多数
+          // 程序拿到一段命令文本只会忽略它或者报错。列出来等于给用户一条走不通的路。
+          if (!isCmd) {
+            kidsOut.push(menuBtn((m.showApps ? '▾ ' : '▸ ') + (m.appsLoading ? T('读取已安装的应用…') : T('🔍 从已安装应用里挑')), function () {
+              toggleInstalledApps(item)
+            }))
+            if (m.showApps) {
+              if (m.appsLoading) {
+                kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('正在列本机装了哪些应用…')))
+              } else if (!(m.apps || []).length) {
+                kidsOut.push(h('div', { className: 'rnv-menu-empty' }, T('没读到已安装的应用（可能是这台机器没登记 App Paths）')))
+              } else {
+                var appBox = (m.apps || []).map(function (c, i) {
+                  var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
+                  return menuBtn(
+                    (current ? '✓ ' : '') + c.label + (c.learned ? T(' · 你挑过的') : ''),
+                    function () { saveAsOpener(item, c, 0, [c]) },
+                    { key: 'a' + i, current: current, sub: true },
+                  )
+                })
+                kidsOut.push(h('div', { className: 'rnv-menu-cands', 'data-testid': 'menu-apps' }, appBox))
+              }
             }
           }
         }

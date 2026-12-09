@@ -103,6 +103,27 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 任何条目都能覆盖自己的打开程序。可以从**真正装在这台机器上的应用**里挑，也可以自己手填命令；
 挑过的下次会排到候选前面。
 
+### 打开方式：默认程序之外，还能指定、能在终端里开
+
+右键任意条目 →「用其它程序打开」，或者编辑时点「从已安装应用里选」。三类场景都覆盖：
+
+- **项目 / 目录用 VS Code 打开**：选定 `Code.exe` 那一刻，它记住的是「这个条目用 VS Code 开」，
+  **不会把条目类型改成「应用」**（早期版本会，于是你的文件夹悄悄变成了应用快捷方式）。
+  目录交给 VS Code 时走的是它的 `--folder-uri`，不是当前目录参数 —— 后者在目录上会被忽略。
+- **目录直接在终端里开**：候选列表里会有「命令提示符」「PowerShell」「Windows Terminal」（装了才有）。
+  选中后用的是子进程的 **`cwd`**，不是 `cd D:\…` 拼字符串 —— 所以路径里有空格、中文、
+  引号都不会出问题，也不受你 `AutoRun` 配置干扰。
+- **命令类型指定用哪个 shell**：默认走 `cmd /c`；选 PowerShell 就走 `-Command`。
+  你在编辑框里写什么就原样交给 shell，`&&`、管道、`>` 重定向都按那个 shell 的语法来。
+
+怎么判断「这台机器上到底哪些能当 shell」：候选是按**能不能吃命令字符串**筛的。
+`cmd.exe`、`powershell.exe`、`wt.exe` 能吃；**MobaXterm 不吃**（它是终端模拟器，命令行参数只认
+它自己的 `-newtab` 之类，给它一条命令它不会执行）—— 所以它不会出现在「命令类型」的候选里，
+但会出现在「用其它程序打开」的候选里（那才是它该用的地方）。
+
+> **已知限制**：Linux 没有「已安装应用」扫描；macOS 那条代码路径存在但练得少。
+> 命令类型在 macOS / Linux 上固定走 `$SHELL -lc`，不可选。
+
 ### 八个默认分组 —— 能删，也能补回来，但绝不动你自己的东西
 
 全新的库打开就有 **项目 / 工具 / 书签栏 / 目录 / 文件 / 文本 / 常用网站 / 备用**，
@@ -197,6 +218,10 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 - 层级不设上限，但几千个节点之后渲染会变慢。
 - 打开动作由宿主机带着你的用户环境执行 —— 放进来的一切都能一键启动。
   这是功能，同时也是风险。
+- **打开 Electron 应用（VS Code、Slack、Discord、Notion 等）曾经是坏的**：
+  DSH 自己是 Electron 宿主，环境里有 `ELECTRON_RUN_AS_NODE=1`，子进程看见它就把自己降级成
+  纯 Node，表现是「点了没反应」或「报 Cannot find module」。现在所有 `ELECTRON_*` 变量都
+  不传给用户程序了。如果你在旧版本上遇到过，升级即可。
 
 ---
 
@@ -207,7 +232,7 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 这两层根本用不到浏览器：
 
 ```powershell
-node scripts/dev.mjs          # 全绿约 15 秒：静态契约 + 533 个用例
+node scripts/dev.mjs          # 全绿约 15 秒：静态契约 + 563 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js（含语法与契约检查）

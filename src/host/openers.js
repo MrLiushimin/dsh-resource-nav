@@ -19,6 +19,11 @@ import path from 'node:path'
 // （STANDARD §3.6.4）。execFileSync 不传 env 时会继承整个 process.env。
 import { minimalChildEnv } from './spawn-env.js'
 
+// 「这个程序能不能接一段命令文本」必须和「怎么拼参数」是同一份判断，
+// 否则会出现「列表里能选、选了跑不起来」。shellExecArgs 是那份判断，
+// 所以候选过滤直接用它的返回值（见 shellCandidates）。
+import { shellExecArgs } from '../core/openplan.js'
+
 /* ---------------- 纯解析 ---------------- */
 
 /**
@@ -210,8 +215,13 @@ export function rankCandidates(list, type, limit = 40) {
   const out = []
   for (const c of list || []) {
     if (!c || !c.cmd) continue
-    const key = c.cmd.toLowerCase()
-    if (seen.has(key)) continue
+    // 去重键要**展开环境变量、去掉引号、统一大小写**再比：
+    // 注册表里同一个 PowerShell 会有两种写法，一种是
+    // `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`，
+    // 另一种是 `%SystemRoot%\system32\...\PowerShell.exe`。按字面量比会让它
+    // 在清单里出现两遍（用户看到两条同名项，不知道有什么区别）。
+    const key = normalizeCmdKey(c.cmd)
+    if (!key || seen.has(key)) continue
     seen.add(key)
     out.push({
       label: c.label || prettyLabel(c.cmd),
@@ -225,6 +235,17 @@ export function rankCandidates(list, type, limit = 40) {
     out.sort((a, b) => (/\.exe$/i.test(b.cmd) ? 1 : 0) - (/\.exe$/i.test(a.cmd) ? 1 : 0))
   }
   return out.slice(0, limit)
+}
+
+/** 把 exe 路径归一成可比较的键（展开 %VAR%、去引号、统一分隔符与大小写） */
+export function normalizeCmdKey(cmd) {
+  let s = String(cmd || '').trim().replace(/^"(.*)"$/, '$1')
+  // 只展开系统自带的那几个：它们是唯一在注册表里以 %VAR% 形式出现的，
+  // 而任意展开（用户环境里的随便什么变量）会让去重依赖运行时状态。
+  s = s.replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
+  s = s.replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
+  s = s.replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
+  return s.replace(/\//g, '\\').toLowerCase()
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -516,4 +537,66 @@ export function installedApps({ platform, learned } = {}) {
 
 export function clearOpenerCache() {
   cache.clear()
+}
+
+/* ---------------- 命令类型：用什么执行 ---------------- */
+
+/**
+ * 「这段命令交给谁跑」的候选。
+ *
+ * 为什么需要它（用户原话：「命令类型,我不知道怎么使用,目前有用么,我本地有 cmd,
+ * powershell, mobaxterm,是不是还可以支持其他之类的,比如说还可能 mac 使用,
+ * 可以指定执行命令的工具之类的」）：
+ *
+ * 命令的语法是**绑定 shell 的** —— `set X=1` / `%VAR%` 只有 cmd 认，
+ * `$env:X=1` / `Export-Module` 只有 PowerShell 认，`export X=1` 只有 POSIX shell 认。
+ * 以前 buildOpenPlan 对 cmd 写死 `cmd.exe /c`，所以写 PowerShell 语法的人只会
+ * 得到一堆「不是内部或外部命令」。这不是「多个选项更好」，是「只有一个选项时
+ * 有一半命令根本跑不起来」。
+ *
+ * 候选来源分三层：
+ *   1) 内置：cmd / powershell 在任何 Windows 上都在固定位置，不必等 App Paths
+ *   2) App Paths 里认得出来的其他 shell（pwsh 7、Git Bash、ConEmu…）
+ *   3) 用户手挑过的（learned），排最前
+ *
+ * 过滤条件不是「名字像不像 shell」，而是 `shellExecArgs()` 认不认识它 —— 那个
+ * 函数同时决定了「怎么把命令文本喂给它」，两者必须是同一份判断，否则会出现
+ * 「列表里有 MobaXterm，选了却跑不起来」。MobaXterm 是终端但**不是** shell
+ * （它接不了 `-Command "…"` 这种），所以会被自动排除，这是对的。
+ */
+export function shellCandidates({ platform, learned } = {}) {
+  const p = platform || process.platform
+  const found = []
+
+  if (p === 'win32') {
+    // 用环境变量拼，不写死盘符：Windows 装在 D:\Windows 的机器不少
+    const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    found.push({ label: '命令提示符', cmd: root + '\\System32\\cmd.exe', args: [], source: 'builtin' })
+    found.push({
+      label: 'Windows PowerShell',
+      cmd: root + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      args: [],
+      source: 'builtin',
+    })
+  } else {
+    for (const sh of ['/bin/zsh', '/bin/bash', '/bin/sh']) {
+      found.push({ label: prettyLabel(sh), cmd: sh, args: [], source: 'builtin' })
+    }
+  }
+
+  // App Paths / 已安装应用里其他 shell（pwsh 7、Git Bash 之类）
+  for (const a of listKnownApps(p)) found.push(a)
+  for (const a of listMacApps()) found.push(a)
+
+  const shells = found.filter((a) => shellExecArgs(a.cmd))
+  let all = null
+  if (learned && typeof learned === 'object') {
+    const flat = []
+    for (const k of Object.keys(learned)) {
+      if (!Array.isArray(learned[k])) continue
+      for (const m of learned[k]) flat.push(m)
+    }
+    if (flat.length) all = { cmd: flat }
+  }
+  return mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
 }

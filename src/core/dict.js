@@ -310,6 +310,15 @@ export const DICT_EN = {
   '可选打开程序': 'Optional opener',
   '从已安装应用里选': 'Pick from installed apps',
   '用其它程序打开': 'Open with another program',
+  // 命令类型自己的说法：那里选的是「谁执行这段命令」，不是「用什么打开它」。
+  // 混用一套措辞会让人以为选完会弹出一个编辑器。
+  '可选终端': 'Optional shell',
+  '用其它终端执行': 'Run with another terminal',
+  '用哪个终端执行它': 'Which terminal runs it',
+  '没找到能执行命令的终端': 'No terminal found that can run commands',
+  '↺ 改回系统默认终端': '↺ Back to the system terminal',
+  '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）':
+    'This program cannot run commands (only shells like cmd / PowerShell / bash can)',
   '从书签文件读出 ': 'Read from the bookmarks file: ',
   '读出 ': 'Read ',
   '读出': 'Read',

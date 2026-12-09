@@ -54,6 +54,23 @@ const KEEP = [
 const NEVER = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|COOKIE|SESSION)/i
 
 /**
+ * 第二类必须挡掉的变量：它们不改「凭据」，改的是**可执行文件怎么理解自己**。
+ *
+ * 真实事故（2026-12-09，用户报「目录选定 VS Code 打开，好像打不开」）：
+ * 点下去报 `Cannot find module 'D:\workspace-exercise\deepseek'` ——
+ * VS Code 把目录当成 JS 入口文件去 `require` 了。
+ *
+ * 根因：DSH 自己是 Electron 宿主，`process.env` 里带着 `ELECTRON_RUN_AS_NODE=1`
+ * （它靠这个用自带的 Node 跑脚本）。这个变量会被**每一个** Electron 程序读取：
+ * 谁看见它，谁就把自己降级成纯 Node 运行时 —— 于是 VS Code / Slack / Discord /
+ * Notion / Teams 这些 Electron 应用全部「打开就报错」或「打开个空白窗口」。
+ *
+ * 它不是凭据，`NEVER` 挡不住（名字里没有 KEY/TOKEN 之类），所以单独一条。
+ * 用前缀而不是枚举：Electron 自己新增变量时不必跟着改。
+ */
+const HOST_ONLY = /^ELECTRON_/i
+
+/**
  * 给「用户自己的程序」用的环境变量。
  *
  * 和 `minimalChildEnv()` 是**两件不同的事**，不要合并：
@@ -87,6 +104,7 @@ export function userProgramEnv(base) {
   const out = {}
   for (const name of Object.keys(src)) {
     if (NEVER.test(name)) continue
+    if (isHostOnlyEnv(name)) continue
     const v = src[name]
     if (typeof v === 'string' && v !== '') out[name] = v
   }
@@ -104,6 +122,7 @@ export function minimalChildEnv(base) {
   const out = {}
   for (const name of KEEP) {
     if (NEVER.test(name)) continue
+    if (isHostOnlyEnv(name)) continue
     const v = src[name]
     if (typeof v === 'string' && v !== '') out[name] = v
   }
@@ -120,4 +139,19 @@ export function minimalChildEnv(base) {
 export function credentialKeysIn(env) {
   const src = env && typeof env === 'object' ? env : {}
   return Object.keys(src).filter((k) => NEVER.test(k)).sort()
+}
+
+/**
+ * 这个变量名是不是「只属于宿主、不该传给孩子」的（比如 `ELECTRON_*`）。
+ *
+ * 单独导出来是给测试用的：`runPlan` 那条 `if (plan.verbatim)` 与
+ * `HOST_ONLY` 这两行**很难通过行为测到**（一条要真起子进程、一条要
+ * 父进程里刚好有 ELECTRON_RUN_AS_NODE），变异检查实测这两处都会存活。
+ * 把判断抽成纯函数，测试就能直接钉住它，而不用去伪造整个宿主环境。
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function isHostOnlyEnv(name) {
+  return HOST_ONLY.test(String(name || ''))
 }

@@ -110,6 +110,32 @@ To add it to a hub: *Add workbench → enter the directory*, or
 Any item can override its opener. Pick from the apps actually installed on the machine, or
 type a command yourself; the ones you pick get ranked to the front next time.
 
+### Opening: beyond the default program — specific app, or a terminal at that directory
+
+Right-click any item → "Open with another program", or "Pick from installed apps" while editing.
+Three cases are covered:
+
+- **Open a project / directory in VS Code.** Picking `Code.exe` records "open this item with VS
+  Code" and **does not rewrite the item's type into "app"** (earlier versions did — your folder
+  quietly turned into an app shortcut). Directories are handed to VS Code as `--folder-uri`,
+  not as a working-directory argument, which VS Code ignores for folders.
+- **Open a directory in a terminal.** The picker offers Command Prompt, PowerShell, and Windows
+  Terminal (if installed). The directory is passed as the child process's **`cwd`**, not by
+  concatenating `cd D:\…` — so spaces, CJK characters, and quotes in the path all work, and your
+  shell `AutoRun` settings can't interfere.
+- **Choose which shell a Command item runs in.** The default is `cmd /c`; pick PowerShell and it
+  runs via `-Command`. Whatever you type reaches the shell verbatim — `&&`, pipes, and `>`
+  redirection behave as that shell defines them.
+
+How "which programs here can act as a shell" is decided: candidates are filtered by **whether they
+can consume a command string**. `cmd.exe`, `powershell.exe`, and `wt.exe` can. **MobaXterm can't** —
+it is a terminal emulator whose command-line flags only mean its own things (`-newtab` and friends),
+so passing it a command does nothing. It therefore does not appear as a Command shell, but it does
+appear under "open with another program", which is where it belongs.
+
+> **Known limit**: Linux has no installed-app scan at all; the macOS path exists but is exercised
+> less. Command items on macOS / Linux always run through `$SHELL -lc` and are not selectable.
+
 ### Eight starter groups — deletable, and restorable without touching your own work
 
 A brand-new library opens with **Projects / Tools / Bookmarks bar / Directories / Files /
@@ -224,6 +250,11 @@ the plugin off leaves those files untouched and removes only the sidebar entry.
 - Nesting depth is unlimited, but rendering gets slow past a few thousand nodes.
 - Opening things is done by the host process with your user environment, so *anything you
   put in here can be launched with one click* — that is the feature, and also the risk.
+- **Opening Electron apps (VS Code, Slack, Discord, Notion) used to be broken.** DSH is itself an
+  Electron host, so its environment carries `ELECTRON_RUN_AS_NODE=1`; a child that sees it degrades
+  itself into plain Node, which looks like "clicked, nothing happened" or "Cannot find module".
+  All `ELECTRON_*` variables are now withheld from user programs. If you hit this on an older
+  build, upgrade.
 
 ---
 
@@ -234,7 +265,7 @@ The loop is deliberately much faster than the workbench-hub one (191 suites / 48
 wrong", and neither layer needs a browser:
 
 ```powershell
-node scripts/dev.mjs          # everything green in ~15 s: static contracts + 533 cases
+node scripts/dev.mjs          # everything green in ~15 s: static contracts + 563 cases
 node scripts/dev.mjs --watch  # rerun on save
 node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)

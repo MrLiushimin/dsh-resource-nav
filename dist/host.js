@@ -519,6 +519,15 @@ const DICT_EN = {
   '可选打开程序': 'Optional opener',
   '从已安装应用里选': 'Pick from installed apps',
   '用其它程序打开': 'Open with another program',
+  // 命令类型自己的说法：那里选的是「谁执行这段命令」，不是「用什么打开它」。
+  // 混用一套措辞会让人以为选完会弹出一个编辑器。
+  '可选终端': 'Optional shell',
+  '用其它终端执行': 'Run with another terminal',
+  '用哪个终端执行它': 'Which terminal runs it',
+  '没找到能执行命令的终端': 'No terminal found that can run commands',
+  '↺ 改回系统默认终端': '↺ Back to the system terminal',
+  '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）':
+    'This program cannot run commands (only shells like cmd / PowerShell / bash can)',
   '从书签文件读出 ': 'Read from the bookmarks file: ',
   '读出 ': 'Read ',
   '读出': 'Read',
@@ -2071,6 +2080,87 @@ function isSafePath(raw) {
 }
 
 /**
+ * 认得出来的终端 / shell 程序。
+ *
+ * 为什么要认它们：文件夹配一个终端当打开程序时，**不能把目录当参数传过去**。
+ * `cmd.exe D:\work` 会报「不是内部或外部命令」，`powershell.exe D:\work` 报
+ * 「不是可识别的 cmdlet」—— 两者都把目录当成脚本名去执行了。终端要的是
+ * 「以这个目录为工作目录启动」，也就是 execFile 的 `cwd`，不是 argv。
+ *
+ * 判据按 exe 基名，不按完整路径：同一个终端会在很多位置出现（App Paths、
+ * WindowsApps、Portable 版）。
+ */
+const TERMINAL_RE =
+  /^(cmd|powershell|pwsh|wt|windowsterminal|bash|sh|zsh|fish|dash|ksh|git-bash|gitbash|conemu64?|conemu|mobaxterm|mintty|alacritty|wezterm-gui|windowsterminal|term|iterm2?|warp)$/i
+
+/** 这个打开程序是不是一个终端 / shell */
+function isTerminal(cmd) {
+  const base = String(cmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+    .trim()
+  if (!base) return false
+  return TERMINAL_RE.test(base)
+}
+
+/**
+ * 「在这个目录开一个终端」的启动参数。
+ *
+ * 一律配 `cwd` 用，**不传路径参数**（理由见上）。交互参数按各终端的语法：
+ *   cmd            /k          执行完不退出
+ *   powershell     -NoExit
+ *   pwsh           -NoExit
+ *   Windows Terminal  -d        它自己认目录参数，且必须显式给
+ *   bash / zsh      -i          交互式
+ * 认不出来的终端给空数组 —— 给错参数比不给更糟（会直接报错退出）。
+ */
+function terminalArgs(cmd, dir) {
+  const base = String(cmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase()
+  if (base === 'wt' || base === 'windowsterminal') return dir ? ['-d', dir] : []
+  if (base === 'powershell' || base === 'pwsh') return ['-NoExit']
+  if (base === 'cmd') return ['/k']
+  if (base === 'bash' || base === 'zsh' || base === 'fish' || base === 'sh' || base === 'dash') return ['-i']
+  return []
+}
+
+/**
+ * 命令类型：这个 shell 怎么接一段命令文本。
+ *
+ * `cmd /c`、`powershell -Command`、`bash -lc` 三种语义不同，混用会静默出错
+ * （比如拿 `-c` 喂 powershell，在 Windows 上会被当成 `-Command` 的缩写，
+ * 但在某些版本里又会被当成未知参数）。所以显式列出，认不出来的返回 null ——
+ * 调用方据此给出「这个程序不吃命令文本」的明确报错，而不是猜。
+ *
+ * @returns {{args:string[]} | null}  不含命令本身的参数前缀
+ */
+function shellExecArgs(cmd) {
+  const base = String(cmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase()
+  if (!base) return null
+  if (base === 'cmd') return { args: ['/c'] }
+  if (base === 'powershell' || base === 'pwsh') {
+    // -NoProfile 让每次结果一样；不加 -NoExit：命令跑完就该退出
+    return { args: ['-NoProfile', '-Command'] }
+  }
+  if (base === 'bash' || base === 'zsh' || base === 'sh' || base === 'dash' || base === 'fish') {
+    // -l 让 .bash_profile 里的 PATH 生效（mac 上不加往往找不到 brew 装的命令）
+    return { args: base === 'fish' ? ['-c'] : ['-lc'] }
+  }
+  return null
+}
+
+/**
  * 拼一个打开计划。
  *
  * @param {object} input
@@ -2086,12 +2176,37 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
 
   if (type === 'text') return { ok: false, error: '文本类型的条目不需要打开，点一下就是复制' }
   if (type === 'cmd') {
-    // 命令类型是显式要让用户跑命令的，仍然走 execFile 而不是 shell
-    if (platform === 'win32') {
-      if (!isSafePath(t)) return { ok: false, error: '命令里有不可执行的字符' }
-      return { ok: true, file: 'cmd.exe', args: ['/c', t] }
-    }
     if (!isSafePath(t)) return { ok: false, error: '命令里有不可执行的字符' }
+    // 指定了 shell 就用它，否则用平台默认。
+    //
+    // 「为什么要能指定 shell」：用户的机器上可能装了 cmd / PowerShell /
+    // Git Bash / MobaXterm，而命令本身是按某个 shell 的语法写的（`set X=1`
+    // 只有 cmd 认，`export X=1` 只有 POSIX shell 认）。写死 cmd 会让另一半
+    // 命令悄悄跑错。
+    if (opener && opener.cmd) {
+      const sh = shellExecArgs(opener.cmd)
+      if (!sh) {
+        return {
+          ok: false,
+          error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）',
+        }
+      }
+      // verbatim: true —— 命令文本必须**原样**交给 shell。
+      //
+      // 真 bug（2026-12-09 实测）：Node 在 Windows 上会给每个参数加一层
+      // 命令行转义，双引号被写成 `\"`。PowerShell 认这种写法，但 cmd.exe 不认
+      // —— 于是 `git commit -m "msg"`、`echo x > "D:\a b\f.txt"` 这类命令
+      // 一律报「文件名、目录名或卷标语法不正确」，而用户看不出哪里错了。
+      // 实测矩阵：同样的命令，加 windowsVerbatimArguments 后 cmd 正常、不加必坏。
+      //
+      // 为什么只给 cmd 类型开、别的地方不开：verbatim 同时关掉了 Node 的
+      // 「参数里有空格就加引号」。文件/目录/网址那几类的参数就是路径本身，
+      // 正好**需要**那层引号（`D:\Program Files\x`）；命令类型只有一个参数
+      // 是整段命令文本，加引号反而把它变成一个畸形参数。
+      return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
+    }
+    // 默认 shell 也一样要 verbatim：`cmd.exe /c "git commit -m \"x\""` 是同一个坑。
+    if (platform === 'win32') return { ok: true, file: 'cmd.exe', args: ['/c', t], verbatim: true }
     return { ok: true, file: '/bin/sh', args: ['-c', t] }
   }
 
@@ -2108,7 +2223,19 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
   if (!isSafePath(t)) return { ok: false, error: '路径里有不可用的字符' }
 
   if (opener && opener.cmd) {
-    return { ok: true, file: String(opener.cmd), args: [...(opener.args || []), t] }
+    const cmd = String(opener.cmd)
+    // 终端当打开程序：目录走 cwd，不当参数拼。
+    //
+    // `cmd.exe D:\work` 报「不是内部或外部命令」、`powershell.exe D:\work`
+    // 报「不是可识别的 cmdlet」—— 两者都把目录当成脚本文件名。终端要的是
+    // 「在这个目录里起来」，那是 execFile 的 cwd，不是 argv。这也是
+    // 用户报「用 cmd 打开目录打不开」的根因。
+    if (isTerminal(cmd) && type === 'folder') {
+      const baseArgs = [...(opener.args || [])]
+      const args = baseArgs.length ? baseArgs : terminalArgs(cmd, t)
+      return { ok: true, file: cmd, args, cwd: t }
+    }
+    return { ok: true, file: cmd, args: [...(opener.args || []), t] }
   }
 
   if (type === 'app') {
@@ -2176,7 +2303,14 @@ function buildRevealPlan({ platform, type, target }) {
 function planToCommand(plan) {
   if (!plan || !plan.ok) return ''
   const q = (s) => (/[\s"]/.test(s) ? '"' + String(s).replace(/"/g, '\\"') + '"' : String(s))
-  return [plan.file, ...plan.args].map(q).join(' ')
+  const head = [plan.file, ...plan.args].map(q).join(' ')
+  // cwd 不是命令行的一部分，但「复制命令」是给人拿去粘到终端里的 ——
+  // 少了它，粘出来的命令会在**当前**目录跑，和这里点的不是一回事。
+  if (plan.cwd) {
+    const cd = /^win/i.test(plan.file) || /^[A-Za-z]:[\\/]/.test(plan.cwd) ? 'cd /d ' : 'cd '
+    return cd + q(plan.cwd) + ' && ' + head
+  }
+  return head
 }
 
 // ─── src/core/ids.js ─────────────────────────────────────────────
@@ -3278,6 +3412,23 @@ const KEEP = [
 const NEVER = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CRED|AUTH|COOKIE|SESSION)/i
 
 /**
+ * 第二类必须挡掉的变量：它们不改「凭据」，改的是**可执行文件怎么理解自己**。
+ *
+ * 真实事故（2026-12-09，用户报「目录选定 VS Code 打开，好像打不开」）：
+ * 点下去报 `Cannot find module 'D:\workspace-exercise\deepseek'` ——
+ * VS Code 把目录当成 JS 入口文件去 `require` 了。
+ *
+ * 根因：DSH 自己是 Electron 宿主，`process.env` 里带着 `ELECTRON_RUN_AS_NODE=1`
+ * （它靠这个用自带的 Node 跑脚本）。这个变量会被**每一个** Electron 程序读取：
+ * 谁看见它，谁就把自己降级成纯 Node 运行时 —— 于是 VS Code / Slack / Discord /
+ * Notion / Teams 这些 Electron 应用全部「打开就报错」或「打开个空白窗口」。
+ *
+ * 它不是凭据，`NEVER` 挡不住（名字里没有 KEY/TOKEN 之类），所以单独一条。
+ * 用前缀而不是枚举：Electron 自己新增变量时不必跟着改。
+ */
+const HOST_ONLY = /^ELECTRON_/i
+
+/**
  * 给「用户自己的程序」用的环境变量。
  *
  * 和 `minimalChildEnv()` 是**两件不同的事**，不要合并：
@@ -3311,6 +3462,7 @@ function userProgramEnv(base) {
   const out = {}
   for (const name of Object.keys(src)) {
     if (NEVER.test(name)) continue
+    if (isHostOnlyEnv(name)) continue
     const v = src[name]
     if (typeof v === 'string' && v !== '') out[name] = v
   }
@@ -3328,6 +3480,7 @@ function minimalChildEnv(base) {
   const out = {}
   for (const name of KEEP) {
     if (NEVER.test(name)) continue
+    if (isHostOnlyEnv(name)) continue
     const v = src[name]
     if (typeof v === 'string' && v !== '') out[name] = v
   }
@@ -3344,6 +3497,21 @@ function minimalChildEnv(base) {
 function credentialKeysIn(env) {
   const src = env && typeof env === 'object' ? env : {}
   return Object.keys(src).filter((k) => NEVER.test(k)).sort()
+}
+
+/**
+ * 这个变量名是不是「只属于宿主、不该传给孩子」的（比如 `ELECTRON_*`）。
+ *
+ * 单独导出来是给测试用的：`runPlan` 那条 `if (plan.verbatim)` 与
+ * `HOST_ONLY` 这两行**很难通过行为测到**（一条要真起子进程、一条要
+ * 父进程里刚好有 ELECTRON_RUN_AS_NODE），变异检查实测这两处都会存活。
+ * 把判断抽成纯函数，测试就能直接钉住它，而不用去伪造整个宿主环境。
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+function isHostOnlyEnv(name) {
+  return HOST_ONLY.test(String(name || ''))
 }
 
 // ─── src/host/openers.js ─────────────────────────────────────────
@@ -3363,6 +3531,10 @@ function credentialKeysIn(env) {
 
 // 问注册表 / 列 .app 目录只是读本机信息，不需要 DSH 的任何凭据
 // （STANDARD §3.6.4）。execFileSync 不传 env 时会继承整个 process.env。
+
+// 「这个程序能不能接一段命令文本」必须和「怎么拼参数」是同一份判断，
+// 否则会出现「列表里能选、选了跑不起来」。shellExecArgs 是那份判断，
+// 所以候选过滤直接用它的返回值（见 shellCandidates）。
 
 /* ---------------- 纯解析 ---------------- */
 
@@ -3555,8 +3727,13 @@ function rankCandidates(list, type, limit = 40) {
   const out = []
   for (const c of list || []) {
     if (!c || !c.cmd) continue
-    const key = c.cmd.toLowerCase()
-    if (seen.has(key)) continue
+    // 去重键要**展开环境变量、去掉引号、统一大小写**再比：
+    // 注册表里同一个 PowerShell 会有两种写法，一种是
+    // `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`，
+    // 另一种是 `%SystemRoot%\system32\...\PowerShell.exe`。按字面量比会让它
+    // 在清单里出现两遍（用户看到两条同名项，不知道有什么区别）。
+    const key = normalizeCmdKey(c.cmd)
+    if (!key || seen.has(key)) continue
     seen.add(key)
     out.push({
       label: c.label || prettyLabel(c.cmd),
@@ -3570,6 +3747,17 @@ function rankCandidates(list, type, limit = 40) {
     out.sort((a, b) => (/\.exe$/i.test(b.cmd) ? 1 : 0) - (/\.exe$/i.test(a.cmd) ? 1 : 0))
   }
   return out.slice(0, limit)
+}
+
+/** 把 exe 路径归一成可比较的键（展开 %VAR%、去引号、统一分隔符与大小写） */
+function normalizeCmdKey(cmd) {
+  let s = String(cmd || '').trim().replace(/^"(.*)"$/, '$1')
+  // 只展开系统自带的那几个：它们是唯一在注册表里以 %VAR% 形式出现的，
+  // 而任意展开（用户环境里的随便什么变量）会让去重依赖运行时状态。
+  s = s.replace(/%SystemRoot%/gi, process.env.SystemRoot || process.env.windir || 'C:\\Windows')
+  s = s.replace(/%ProgramFiles%/gi, process.env.ProgramFiles || 'C:\\Program Files')
+  s = s.replace(/%ProgramFiles\(x86\)%/gi, process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)')
+  return s.replace(/\//g, '\\').toLowerCase()
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -3861,6 +4049,68 @@ function installedApps({ platform, learned } = {}) {
 
 function clearOpenerCache() {
   cache.clear()
+}
+
+/* ---------------- 命令类型：用什么执行 ---------------- */
+
+/**
+ * 「这段命令交给谁跑」的候选。
+ *
+ * 为什么需要它（用户原话：「命令类型,我不知道怎么使用,目前有用么,我本地有 cmd,
+ * powershell, mobaxterm,是不是还可以支持其他之类的,比如说还可能 mac 使用,
+ * 可以指定执行命令的工具之类的」）：
+ *
+ * 命令的语法是**绑定 shell 的** —— `set X=1` / `%VAR%` 只有 cmd 认，
+ * `$env:X=1` / `Export-Module` 只有 PowerShell 认，`export X=1` 只有 POSIX shell 认。
+ * 以前 buildOpenPlan 对 cmd 写死 `cmd.exe /c`，所以写 PowerShell 语法的人只会
+ * 得到一堆「不是内部或外部命令」。这不是「多个选项更好」，是「只有一个选项时
+ * 有一半命令根本跑不起来」。
+ *
+ * 候选来源分三层：
+ *   1) 内置：cmd / powershell 在任何 Windows 上都在固定位置，不必等 App Paths
+ *   2) App Paths 里认得出来的其他 shell（pwsh 7、Git Bash、ConEmu…）
+ *   3) 用户手挑过的（learned），排最前
+ *
+ * 过滤条件不是「名字像不像 shell」，而是 `shellExecArgs()` 认不认识它 —— 那个
+ * 函数同时决定了「怎么把命令文本喂给它」，两者必须是同一份判断，否则会出现
+ * 「列表里有 MobaXterm，选了却跑不起来」。MobaXterm 是终端但**不是** shell
+ * （它接不了 `-Command "…"` 这种），所以会被自动排除，这是对的。
+ */
+function shellCandidates({ platform, learned } = {}) {
+  const p = platform || process.platform
+  const found = []
+
+  if (p === 'win32') {
+    // 用环境变量拼，不写死盘符：Windows 装在 D:\Windows 的机器不少
+    const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    found.push({ label: '命令提示符', cmd: root + '\\System32\\cmd.exe', args: [], source: 'builtin' })
+    found.push({
+      label: 'Windows PowerShell',
+      cmd: root + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      args: [],
+      source: 'builtin',
+    })
+  } else {
+    for (const sh of ['/bin/zsh', '/bin/bash', '/bin/sh']) {
+      found.push({ label: prettyLabel(sh), cmd: sh, args: [], source: 'builtin' })
+    }
+  }
+
+  // App Paths / 已安装应用里其他 shell（pwsh 7、Git Bash 之类）
+  for (const a of listKnownApps(p)) found.push(a)
+  for (const a of listMacApps()) found.push(a)
+
+  const shells = found.filter((a) => shellExecArgs(a.cmd))
+  let all = null
+  if (learned && typeof learned === 'object') {
+    const flat = []
+    for (const k of Object.keys(learned)) {
+      if (!Array.isArray(learned[k])) continue
+      for (const m of learned[k]) flat.push(m)
+    }
+    if (flat.length) all = { cmd: flat }
+  }
+  return mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
 }
 
 // ─── src/host/picker.js ──────────────────────────────────────────
@@ -5181,19 +5431,43 @@ export function requestRejection(ctx, req) {
  *   - unref()：不让 Electron 的宿主进程为了等它而拖着不退
  * 唯一保留 timeout 的是「探测性」调用（dryRun 不执行；这里没有别的探测）。
  */
+/**
+ * 给「打开用户程序」这一步算出 execFile 的选项。
+ *
+ * 单独抽出来是为了**能被测试钉住**：这段全是「一个布尔写错的差别」，
+ * 而它只有在真跑子进程时才看得出来 —— 变异检查实测过，
+ * `if (plan.verbatim)` 改成 `if (false)` 时整套测试仍然全绿。
+ * 抽成纯函数之后，测试可以直接断言四个字段，不用起任何进程。
+ *
+ * @param {object} plan buildOpenPlan 的产物
+ * @returns {object} 交给 execFile 的 options
+ */
+export function spawnOptionsFor(plan) {
+  // windowsHide 必须是 false —— 这里打开的是**用户自己的程序**，其中
+  // cmd.exe / powershell.exe 是控制台程序。windowsHide:true 会给子进程
+  // 加 CREATE_NO_WINDOW：进程**确实起来了**，但没有窗口、没有控制台，
+  // 用户看到的是「点了没反应」。而 tasklist 里能看到它、exit 也正常，
+  // 所以这 bug 从进程层面完全看不出来。
+  //
+  // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
+  // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
+  // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
+  const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
+  // 命令类型要 verbatim：命令文本里的引号必须原样到达 shell。
+  // 不加的话 Node 会把 `"` 转义成 `\"`，cmd.exe 不认，报
+  // 「文件名、目录名或卷标语法不正确」（见 openplan.js cmd 分支的实测记录）。
+  // 只认 plan 自己标的这个标志 —— 路径类型的参数**需要**那层自动引号。
+  if (plan && plan.verbatim) opts.windowsVerbatimArguments = true
+  // 「在这个目录开终端」：cwd 才是正确表达。路径本身不进 argv（见
+  // openplan.js 里 isTerminal / terminalArgs 的注释）。
+  if (plan && plan.cwd) opts.cwd = plan.cwd
+  return opts
+}
+
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
-    // windowsHide 必须是 false —— 这里打开的是**用户自己的程序**，其中
-    // cmd.exe / powershell.exe 是控制台程序。windowsHide:true 会给子进程
-    // 加 CREATE_NO_WINDOW：进程**确实起来了**，但没有窗口、没有控制台，
-    // 用户看到的是「点了没反应」。而 tasklist 里能看到它、exit 也正常，
-    // 所以这 bug 从进程层面完全看不出来。
-    //
-    // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
-    // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
-    // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
-    const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
+    const opts = spawnOptionsFor(plan)
     try {
       const child = execFile(plan.file, plan.args, opts, (err) => {
         // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
@@ -5445,10 +5719,18 @@ const __default__ = {
           // 按类型算出来的候选天然有倾向（网址只给浏览器、文件夹只给编辑器），
           // 而「我知道要用哪个，让我自己挑」正好需要反过来：全部列出来。
           const wantApps = q.get('apps') === '1' || q.get('apps') === 'true'
-          const list = wantApps ? installedApps({ platform, learned }) : candidatesFor({ platform, type, target, learned })
+          // shells=1：命令类型专用的「用什么执行」清单。
+          // 命令的语法绑定 shell（`set X=1` 只有 cmd 认），所以 cmd 类型的候选
+          // 不能为空 —— 以前 candidatesFor 对 cmd 直接返回 []，导致这一格
+          // 在界面上根本没有入口（见 openers.js 的 shellCandidates 注释）。
+          const wantShells = q.get('shells') === '1' || q.get('shells') === 'true'
+          let list
+          if (wantShells) list = shellCandidates({ platform, learned })
+          else if (wantApps) list = installedApps({ platform, learned })
+          else list = candidatesFor({ platform, type, target, learned })
           return send(200, {
             platform,
-            scope: wantApps ? 'apps' : 'type',
+            scope: wantShells ? 'shells' : wantApps ? 'apps' : 'type',
             learnedIcons: (store.load().settings?.learned?.icons || []).map((x) => x.icon),
             defaults: {
               url: '系统默认浏览器',
