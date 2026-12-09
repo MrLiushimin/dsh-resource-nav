@@ -133,8 +133,10 @@ it is a terminal emulator whose command-line flags only mean its own things (`-n
 so passing it a command does nothing. It therefore does not appear as a Command shell, but it does
 appear under "open with another program", which is where it belongs.
 
-> **Known limit**: Linux has no installed-app scan at all; the macOS path exists but is exercised
-> less. Command items on macOS / Linux always run through `$SHELL -lc` and are not selectable.
+> **Known limit**: Linux has no installed-app scan at all. Command items default to
+> `/bin/sh -c` on macOS and Linux; on macOS you can switch to `/bin/zsh` or `/bin/bash` (both run
+> with `-lc` so commands installed via `brew` are on PATH). The macOS installed-app scan is a
+> separate code path and is exercised less.
 
 ### Eight starter groups — deletable, and restorable without touching your own work
 

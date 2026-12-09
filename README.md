@@ -121,8 +121,9 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 它自己的 `-newtab` 之类，给它一条命令它不会执行）—— 所以它不会出现在「命令类型」的候选里，
 但会出现在「用其它程序打开」的候选里（那才是它该用的地方）。
 
-> **已知限制**：Linux 没有「已安装应用」扫描；macOS 那条代码路径存在但练得少。
-> 命令类型在 macOS / Linux 上固定走 `$SHELL -lc`，不可选。
+> **已知限制**：Linux 没有「已安装应用」扫描。命令类型的默认 shell 在 macOS / Linux 上是
+> `/bin/sh -c`；macOS 上可以改选 `/bin/zsh`、`/bin/bash`（都会带 `-lc`，让 `brew` 装的命令
+> 在 PATH 里找得到）。macOS 的「已安装应用」扫描是另一条代码路径，练得少。
 
 ### 八个默认分组 —— 能删，也能补回来，但绝不动你自己的东西
 
