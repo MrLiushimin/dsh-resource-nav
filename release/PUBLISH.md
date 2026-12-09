@@ -11,13 +11,12 @@
 | --- | --- |
 | GitHub 仓库 `MrLiushimin/dsh-resource-nav` | 公开，topics 有 `dsh-plugin`，description 已填 |
 | `v1.0.0` Release | 已建，附 `dsh-resource-nav-1.0.0.tgz`（784007 字节） |
-| 代码推到 GitHub | `main` = `f64bcf7` |
-| `npm` 包 | **还没发** —— 卡在 token 缺 2FA 豁免，见下 |
-| dshopen.org | 未提交 |
-| awesome-dsh-plugin | 未提交，且**仓库创建满 1 天**才过 CI |
+| 代码推到 GitHub | `main` = `6c3e183` |
+| `npm` 包 | **已发布** `1.0.0`，`publish-check` 全绿，干净 profile 真装验过 |
+| dshopen.org | **已提交** Issue #1050（2026-12-09 12:44），等审核 |
+| awesome-dsh-plugin | **PR #21974 已提交**（2026-12-09 13:51）<https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21974>；仓库年龄门槛由 `regate.yml`（每 6 小时）自动重跑，无需重推 |
 
-三个中心都要求「公开 npm 版本 或 固定 Git 提交」，所以最后一步一定是 npm 发布
-（或者用固定提交先收录，等 npm 好了再切）。
+三个中心都要求「公开 npm 版本 或 固定 Git 提交」，npm 已经好了，走包名即可。
 
 ---
 
@@ -134,6 +133,11 @@ git -c http.proxy=http://127.0.0.1:7890 -c https.proxy=http://127.0.0.1:7890 pus
 
 Issue 正文用 `release/dshopen-issue.md`（已写好，直接复制）。
 
+> **已提交：Issue #1050**（2026-12-09 12:44，以 `MrLiushimin` 名义）
+> <https://github.com/polang233/dsh-plugin-index/issues/1050>
+> 4 个字段全填，5 张截图用 `raw.githubusercontent.com` 公开直链（已逐个 HEAD 验 200 `image/png`）。
+> 等维护者审核，收录后就能放上面那个徽章。
+
 ### 想先收录、npm 还没好？
 
 dshopen 接受**固定 Git 提交**：填仓库地址 + 版本号 `1.0.0` + 完整 40 位 SHA
@@ -225,8 +229,8 @@ npm publish  →  publish-check 绿  →  dshopen Issue（当天就能收）
 - [x] 镜像同步：`PUT https://registry.npmmirror.com/dsh-resource-nav/sync` → `{"ok":true}`，镜像 `latest` 已跟到 1.0.0
 - [x] 干净 profile 真装一遍：`dsh plugin --profile rn-clean-install add dsh-resource-nav` → `+ dsh-resource-nav 1.0.0`，exit 0（验完已删该 profile）
 - [x] icon 是 png：`assets/icon-180.png`（2556 B，`image/png`，GitHub raw 200）
-- [ ] dshopen Issue（用 `release/dshopen-issue.md`）
-- [ ] 北京时间 20:09 之后提 awesome PR
+- [x] dshopen Issue（用 `release/dshopen-issue.md`）→ **Issue #1050** <https://github.com/polang233/dsh-plugin-index/issues/1050>，2026-12-09 12:44 提交，等审核
+- [x] awesome PR → **#21974** <https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21974>，只加 `data/plugins/MrLiushimin__dsh-resource-nav.yml` 一个文件（不碰 README，`sync-readme.yml` 会重生成）；年龄门槛靠 `regate.yml` 每 6 小时自动重跑，**不需要重推**
 - [ ] 收录后把徽章加进 `README.md` / `README_EN.md`
 
 ### awesome-dsh-plugin 的 7 条硬门槛逐条核验（2026-12-09 测）
