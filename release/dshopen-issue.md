@@ -34,7 +34,8 @@ A sidebar resource navigator for DSH: keep URLs, files, folders, apps, text snip
 
 - Logo：仓库根 `icon.svg`（如需位图我可以补一张 png）
 - 测过的 DSH 版本：`0.2.2-rc.5`（desktop profile，Windows 11）。`engines.dsh` 写的是 `>=0.2.1-rc.5 <0.3.0`
-- 平台：Windows（打开程序/资源管理器定位走 Windows API）；Linux / macOS 未接
+- 平台：主要在 Windows 11 上开发与实测（打开程序选择、资源管理器定位走 Windows 这边最完整）。
+  macOS / Linux 有对应分支（`open` / `xdg-open`）并有单元测试，但没有在真机上跑过 —— 不声称「支持」
 - 许可证：MIT（仓库根 `LICENSE`）
 - 零运行时依赖，`package.json` 声明了 `dsh.bundle.patch`（`./cordis.patch.yml`），`dist/` 构建产物进版本库
 - 本机接口都过 `connection.requestRejection(req)`（`src/host.js:109`）；不写 CORS 通配；
@@ -47,5 +48,7 @@ A sidebar resource navigator for DSH: keep URLs, files, folders, apps, text snip
 
 ### 如果 npm 版本还没好的话（固定 Git 提交）
 
-版本 `1.0.0`，tag `v1.0.0` 指向 `6aa9f2880b832818b835189a7c23133ce78501e3`，
+版本 `1.0.0`，tag `v1.0.0` 指向 `6aa9f2890b832818b835189a7c23133ce78501e3`，
 插件在仓库根目录。仓库归档里含 `package.json`、`cordis.patch.yml` 和 `dist/` 构建产物。
+
+（npm 上 `dsh-resource-nav@1.0.0` 已经上线并验过真装，正常走 npm 包名即可，这一段是备用。）
