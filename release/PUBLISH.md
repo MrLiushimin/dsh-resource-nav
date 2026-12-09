@@ -220,11 +220,29 @@ npm publish  →  publish-check 绿  →  dshopen Issue（当天就能收）
 
 ## 6. 检查清单
 
-- [ ] `npm login --registry=https://registry.npmjs.org`
-- [ ] `npm publish --registry=https://registry.npmjs.org`
-- [ ] `node scripts/publish-check.mjs` → 退出码 0
-- [ ] 镜像同步：`curl.exe -X PUT https://registry.npmmirror.com/dsh-resource-nav/sync`
+- [x] `npm publish`（1.0.0 已上线，`npm publish` 走的是 Trusted Publishing OIDC，仓库不需要配 secret）
+- [x] `node scripts/publish-check.mjs` → 退出码 0（`dist-tags.latest = 1.0.0`、tarball HTTP 200）
+- [x] 镜像同步：`PUT https://registry.npmmirror.com/dsh-resource-nav/sync` → `{"ok":true}`，镜像 `latest` 已跟到 1.0.0
+- [x] 干净 profile 真装一遍：`dsh plugin --profile rn-clean-install add dsh-resource-nav` → `+ dsh-resource-nav 1.0.0`，exit 0（验完已删该 profile）
+- [x] icon 是 png：`assets/icon-180.png`（2556 B，`image/png`，GitHub raw 200）
 - [ ] dshopen Issue（用 `release/dshopen-issue.md`）
 - [ ] 北京时间 20:09 之后提 awesome PR
-- [ ] （可选）icon 转 png 传仓库，补 `icon:` 字段
 - [ ] 收录后把徽章加进 `README.md` / `README_EN.md`
+
+### awesome-dsh-plugin 的 7 条硬门槛逐条核验（2026-12-09 测）
+
+| 门槛 | 状态 |
+| --- | --- |
+| `dsh.bundle` 在 `package.json`（只写 `dsh.client` 会挂） | ✔ `{"patch":"./cordis.patch.yml"}` |
+| 真实可用代码，非占位/纯 README | ✔ `dist/` 533 例测试全绿 |
+| `url` 是 `https://github.com/owner/repo` | ✔ |
+| `description.en` 存在、非空、单行、句号结尾 | ✔ 一行 157 字符，以 `.` 结尾 |
+| `icon` 是 GitHub 托管的**位图**（不收 svg） | ✔ `assets/icon-180.png` |
+| `tarball` 是 `.tgz` | ✔ Release 附件 200 |
+| **仓库创建满 1 天** | ⏳ 建于 `2026-12-08T12:09:02Z`，北京时间 **2026-12-09 20:09** 到点 |
+| 发布包的 `repository` 指回本仓库 | ✔ `git+https://github.com/MrLiushimin/dsh-resource-nav.git` |
+
+`filename` 要与 `url` 推出的 slug 一致 → `MrLiushimin__dsh-resource-nav.yml` ✔
+
+CI 那条 `verify.yml` 已于 `01b120f` 转绿（此前 10 连红是测试写死了 Windows 的
+Chrome 目录、而 Actions 跑 ubuntu）。
