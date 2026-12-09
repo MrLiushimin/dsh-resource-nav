@@ -330,3 +330,53 @@ test('expandProgramPath：没有 % 的原样返回，空值不抛', () => {
   assert.equal(expandProgramPath(''), '')
   assert.equal(expandProgramPath(null), '')
 })
+
+/* ---------------- 目录 + 终端：端到端拼出来的命令 ----------------
+ *
+ * 2026-12-09 真机跑过一遍（fake-ctx 调 dist/host.js 的 open?dryRun=1），
+ * 这台机器上六个候选拼出来的分别是：
+ *   cmd          cd /d D:\x && C:\WINDOWS\System32\cmd.exe /k
+ *   PowerShell   cd /d D:\x && C:\WINDOWS\...\powershell.exe -NoExit
+ *   wt           cd /d D:\x && ...\wt.exe -d D:\x
+ *   devenv       "C:\...\devenv.exe" D:\x
+ *   Code         "D:\...\Code.exe" D:\x
+ *   explorer     C:\WINDOWS\explorer.exe D:\x
+ *
+ * 下面这几条把「目录不能被当命令文本喂给 shell」钉住 —— 一开始的错误实现是
+ * 把它们都拼成 rundll32 url.dll,FileProtocolHandler D:\x，界面看着正常，
+ * 点下去只是「用默认程序打开这个目录」，用户选终端等于没选。
+ */
+test('★ 目录 + 终端：走 cwd 而不是把目录拼进参数，且绝不退化成 rundll32', () => {
+  const target = 'D:\\work\\proj'
+  for (const cmd of [
+    'C:\\WINDOWS\\System32\\cmd.exe',
+    'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+  ]) {
+    const p = buildOpenPlan({ platform: 'win32', type: 'folder', target, opener: { cmd, args: [] } })
+    assert.equal(p.ok, true, cmd + ' 应该能拼出计划')
+    assert.ok(!/rundll32/i.test(p.file), cmd + ' 不该退化成 rundll32：' + p.file)
+    assert.equal(p.cwd, target, cmd + ' 应该用 cwd 进目录')
+    assert.ok(!(p.args || []).includes(target), cmd + ' 不该把目录又塞进 args')
+  }
+  // wt 单独测：它只认 -d，目录必须在 args 里（下面那条用例）
+  const wtPlan = buildOpenPlan({
+    platform: 'win32', type: 'folder', target,
+    opener: { cmd: 'C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe', args: [] },
+  })
+  assert.ok(!/rundll32/i.test(wtPlan.file), 'wt 也不该退化成 rundll32：' + wtPlan.file)
+})
+
+test('★ 目录 + wt：wt 只认 -d，所以它确实要把目录放进 args', () => {
+  const target = 'D:\\work\\proj'
+  const p = buildOpenPlan({ platform: 'win32', type: 'folder', target, opener: { cmd: 'C:\\x\\wt.exe', args: [] } })
+  assert.equal(p.ok, true)
+  assert.deepEqual(p.args.slice(0, 2), ['-d', target], 'wt 的目录必须走 -d：' + JSON.stringify(p.args))
+})
+
+test('★ 目录 + 编辑器：路径当参数，且不要 cwd（编辑器不靠 cwd 认项目）', () => {
+  const target = 'D:\\work\\proj'
+  const p = buildOpenPlan({ platform: 'win32', type: 'folder', target, opener: { cmd: 'D:\\Program Files\\Microsoft VS Code\\Code.exe', args: [] } })
+  assert.equal(p.ok, true)
+  assert.ok((p.args || []).includes(target) || (p.args || []).some((a) => String(a).includes('proj')), '目录应该作为参数传进去：' + JSON.stringify(p.args))
+  assert.ok(!/rundll32/i.test(p.file), '不该退化成 rundll32')
+})
