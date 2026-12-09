@@ -36,7 +36,8 @@
     "README.md",
     "README_EN.md",
     "LICENSE",
-    "screenshots.json"
+    "screenshots.json",
+    "assets"
   ],
   "scripts": {
     "dev": "node scripts/dev.mjs",
