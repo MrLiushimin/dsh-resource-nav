@@ -128,6 +128,8 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 点开候选就是立刻出列表，不会卡。
 
 两个时机会自动重扫：装好这个插件第一次要候选时、以及 DSH 每次启动后第一次要候选时。
+后一次是排在启动之后的预热（`apply` 里用一个 `setTimeout(0)` 排的，**不占启动时间**）——
+所以「刚打开 DSH，第一次点目录」也是立刻出列表。
 **刚装完新软件**（比如 Git Bash、Windows Terminal）不想重启 DSH 的话，设置页有一栏
 「已安装的程序」，点「重新扫描已安装的程序」，它会告诉你这一扫认出了几个能打开目录的程序。
 

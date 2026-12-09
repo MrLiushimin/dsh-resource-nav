@@ -146,7 +146,9 @@ One scan takes about a second and the result is cached for a minute — so openi
 instant almost every time.
 
 Two moments rescans happen automatically: the first time a candidate list is needed after you
-install the plugin, and the first time after each DSH start. If you **just installed something**
+install the plugin, and the first time after each DSH start. The latter is a warm-up queued
+*after* startup with a `setTimeout(0)` in `apply`, so it costs no startup time — which means the
+first directory click right after opening DSH is already instant. If you **just installed something**
 (Git Bash, Windows Terminal) and don't want to restart DSH, the settings page has an
 "Installed programs" section — click **Rescan installed programs** and it tells you how many
 folder-capable programs that scan recognised.
