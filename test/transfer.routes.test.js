@@ -14,6 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
+import { BROWSER_SOURCES, sourceDirs } from '../src/core/browsers.js'
 
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
@@ -273,8 +274,20 @@ test('POST import（老接口）仍然兼容 merge / replace', async () => {
  * home 用临时目录（`ctx.home`）而不是真实用户主目录：挂真机器会把本机的
  * 4 个 Chrome profile 全带进来，断言就没法稳定。路由上的 `?home=` 就是为这个开的。
  */
+/**
+ * 造假目录要按**当前平台**的布局，不能写死 Windows 那套 `AppData/Local/...`。
+ *
+ * 路由里 `scanBrowserProfiles` 拿的是 `process.platform`，在 CI（ubuntu）上
+ * 找的是 `.config/google-chrome`。写死 Windows 路径的后果是：本机绿、CI 红，
+ * 而且红得很难看 —— 4 条用例同时挂，报「要能找到 Default」，看着像功能坏了。
+ *
+ * 路径直接从 `sourceDirs` 推，不再抄一份布局表：抄一份就等于多一处会漂移的
+ * 硬编码，下次改了 BROWSER_SOURCES 这里不会跟着变。
+ */
+const CHROME = BROWSER_SOURCES.find((s) => s.id === 'chrome')
+
 function fakeChrome(home) {
-  const userData = path.join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data')
+  const userData = sourceDirs(CHROME, process.platform, home)[0]
   const mk = (profile, roots) => {
     const dir = path.join(userData, profile)
     fs.mkdirSync(dir, { recursive: true })
