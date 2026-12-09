@@ -402,6 +402,7 @@ const DICT_EN = {
   '」会从资源库里移除。': '" will be removed from the library.',
   '」里': '"',
   '\n参数：': '\nArguments: ',
+  '参数：': 'Arguments: ',
 
   /* ---------------- 客户端 · 短词 ---------------- */
   // （已删重复的裸键 网址：引用版已有，值以引用版为准）
@@ -619,6 +620,13 @@ const DICT_EN = {
   '以后用 ': 'Always use ',
   '以后都用「': 'Always use "',
   '以后都用它打开（会先确认）': 'Always open with it (asks first)',
+  '把「': 'Set "',
+  '」设为默认打开程序？': '" as the default program to open with?',
+  '保存后，这条资源每次「打开」都会用它。':
+    'After saving, every "open" of this item uses it.',
+  '设为默认': 'Set as default',
+  '只想用一次就别在这里选 —— 直接右键「用其它程序打开」。':
+    'Want it just once? Pick it from the right-click menu instead.',
   '点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——':
     'Click "＋ Add" in the top right to collect the URLs, project folders, docs and launch scripts you use —',
   '以后在这个面板里一眼看全、点一下就打开。':
@@ -2255,7 +2263,13 @@ function buildOpenPlan({ platform, type, target, opener = null }) {
     if (isTerminal(cmd) && type === 'folder') {
       const baseArgs = [...(opener.args || [])]
       const args = baseArgs.length ? baseArgs : terminalArgs(cmd, t)
-      return { ok: true, file: cmd, args, cwd: t }
+      // needsConsole: 这一支必须**看得见窗口**，而 detached 的 spawn 拿不到
+      // （DETACHED_PROCESS 不分配控制台，Windows 上会得到一个隐藏的）。
+      // 由 host.js 的 runPlan 改走 `cmd /c start ""`。见那里的长注释。
+      //
+      // 只标终端这一支：`file` 类型配终端、以及各类 GUI 程序都不需要窗口，
+      // 标上去反而会多闪一个 cmd 黑框。
+      return { ok: true, file: cmd, args, cwd: t, needsConsole: true }
     }
     return { ok: true, file: cmd, args: [...(opener.args || []), t] }
   }
@@ -5756,6 +5770,19 @@ export function spawnOptionsFor(plan) {
   // env 用 userProgramEnv() 而不是 minimalChildEnv()：用户点开的可能是
   // `nacos.bat`，它第一行就查 `%JAVA_HOME%\bin\java.exe`，还依赖
   // 一大堆 java / maven / git 的变量。给最小白名单 = 静默坏掉。
+  // 真 bug（2026-12-09 实测，用户原话「目录/项目使用 git-bash 和 powershell 还是打不开」）：
+  //
+  // `detached: true` 在 Windows 上等价于 DETACHED_PROCESS —— 子进程**不继承**父进程
+  // 的控制台，也**不会被分配新的**。控制台程序（cmd / powershell / bash / pwsh）
+  // 于是拿到一个**隐藏**控制台：进程活着、cwd 也对、能执行，但用户屏幕上什么都不出现。
+  // 实测：同一份 powershell，detached 时 GetConsoleWindow 得到一个 handle 但
+  // IsWindowVisible=false；换成 `cmd /c start ""` 才拿到可见窗口。
+  //
+  // 所以这里**不能再用 detached 拉控制台程序**。修法见 terminalLaunch()：
+  // 用 `cmd /c start "" /D "<dir>" <prog> <args>` 把窗口要回来。
+  //
+  // 非控制台程序（记事本、VSCode、浏览器…）不需要这个 —— 它们自己有 GUI，
+  // detached 只影响控制台分配，对它们是有利的（不拖住宿主）。
   const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
   // 命令类型要 verbatim：命令文本里的引号必须原样到达 shell。
   // 不加的话 Node 会把 `"` 转义成 `\"`，cmd.exe 不认，报
@@ -5768,14 +5795,75 @@ export function spawnOptionsFor(plan) {
   return opts
 }
 
+/** 给 `cmd /c start` 拼参数用：带空格的参数必须自己加引号（verbatim 模式下没人替你加） */
+function quoteForCmd(s) {
+  const v = String(s ?? '')
+  return /[\s"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v
+}
+
+/**
+ * 把一个「必须看得见窗口」的计划，改写成 `cmd /c start "" /D <目录> <程序> <参数>`。
+ *
+ * 为什么非这样不可（2026-12-09 真机实测，用户原话「目录/项目使用 git-bash 和
+ * powershell 还是打不开」）：
+ *   - `detached: true` 在 Windows 上 = DETACHED_PROCESS：**既不继承父控制台，
+ *     也不分配新的**。控制台程序于是拿到一个隐藏控制台 —— 进程活着、cwd 正确、
+ *     命令也执行了，但屏幕上什么都不出现。用户看到的就是「点了没反应」。
+ *     实测同一份 powershell：detached 时 GetConsoleWindow 有句柄但
+ *     IsWindowVisible = false；走 `cmd /c start` 才变成可见。
+ *   - 光把 detached 去掉**没用**：实测 detached:false 仍是隐藏窗口（宿主本身
+ *     没有控制台可继承）。
+ *   - `start` 必须带一个空标题 `""`，否则第一个带引号的参数会被当成窗口标题
+ *     吞掉，程序根本不启动。
+ *   - 目录必须用 `/D` 显式给。靠 execFile 的 cwd 不行的实测结果：`start` 用的是
+ *     cmd.exe **自己**的目录，`/c` 作用域里的一切不影响它 —— 探针里 cwd 传了，
+ *     子进程报回来的还是别的目录。
+ *
+ * @param {{file:string, args:string[], cwd?:string}} plan
+ * @returns {{file:string, args:string[], verbatim:true, cwd:null}}
+ */
+export function consoleLaunch(plan) {
+  const parts = ['start', '""']
+  if (plan && plan.cwd) parts.push('/D', quoteForCmd(plan.cwd))
+  parts.push(quoteForCmd(plan.file))
+  for (const a of plan.args || []) parts.push(quoteForCmd(a))
+  // 整串一个参数 + windowsVerbatimArguments：引号必须原样到达 cmd，
+  // 否则 Node 会把它们转义成 \" 然后 cmd 不认（和 cmd 类型那个坑同源）。
+  return {
+    file: process.env.ComSpec || 'cmd.exe',
+    args: ['/c', parts.join(' ')],
+    verbatim: true,
+    cwd: null,
+  }
+}
+
+/**
+ * 决定「真正交给 execFile 的是什么」：原计划，还是换成 `cmd /c start` 那一路。
+ *
+ * 为什么单独抽出来（变异检查实测）：`runPlan` 里那一行 `plan.needsConsole && …`
+ * 改成 `const launch = plan`（拼好了却不用）时，整套测试**仍然全绿** ——
+ * 因为没有人测「runPlan 到底走没走那条路」，只有真机点一下才知道。
+ * 抽成纯函数之后，测试可以直接断言「要窗口的换成 start、不要窗口的保持原样」。
+ *
+ * @param {{file:string,args:string[],cwd?:string,needsConsole?:boolean}} plan
+ * @param {string} [platform]  默认取 process.platform，测试时显式传
+ * @returns {object} 交给 execFile 的计划
+ */
+export function launchFor(plan, platform = process.platform) {
+  if (plan && plan.needsConsole && platform === 'win32') return consoleLaunch(plan)
+  return plan
+}
+
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
-    const opts = spawnOptionsFor(plan)
+    // 要窗口的那一支换条路走（见 consoleLaunch 的注释）
+    const launch = launchFor(plan)
+    const opts = spawnOptionsFor(launch)
     try {
-      const child = execFile(plan.file, plan.args, opts, (err) => {
+      const child = execFile(launch.file, launch.args, opts, (err) => {
         // detached 之后这个回调一般不会来；来了也只是「启动失败」，不是「应用退出了」
-        if (err && err.code === 'ENOENT') resolve({ ok: false, error: `找不到程序 ${plan.file}` })
+        if (err && err.code === 'ENOENT') resolve({ ok: false, error: `找不到程序 ${launch.file}` })
       })
       child.on('error', (err) => {
         resolve({ ok: false, error: err?.code === 'ENOENT' ? `找不到程序 ${plan.file}` : (err?.message || '打开失败') })

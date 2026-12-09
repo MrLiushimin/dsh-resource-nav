@@ -299,7 +299,7 @@ test('文件类型下「用已安装的应用打开」：只改打开程序，�
 
   // 这里会弹一个「以后都用 Typora 打开这类资源？」的确认框 —— 挑打开程序是
   // 落库级别的决定，不能点一下就算数（和右键菜单那条同一个后果）。
-  const ok = MR.byText(view.tree, '就用它')[0]
+  const ok = MR.byText(view.tree, '设为默认')[0]
   assert.ok(ok, '挑完要问一句，不能点一下就记死')
   MR.fire(ok, 'click')
   await settle()
@@ -360,7 +360,7 @@ test('上排「指定程序目录打开」：只当打开方式，绝不改类�
   await settle()
 
   // 这条路会先问一句（落库级别的决定），不会点一下就算数
-  const ok = MR.byText(view.tree, '就用它')[0]
+  const ok = MR.byText(view.tree, '设为默认')[0]
   assert.ok(ok, '挑完要问一句')
   MR.fire(ok, 'click')
   await settle()

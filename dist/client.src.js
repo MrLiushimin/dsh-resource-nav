@@ -3135,15 +3135,24 @@ window.__ModuleLoader__.load({
       // Panel 的 confirmBox 渲染在**编辑器之后**，遮罩天然压在对话框上面；
       // 在这里再套一层 .rnv-mask 会落在 .rnv-dialog 的滚动容器里，
       // 位置和层叠都要另写一套。
+      // 确认框：**只有编辑/新增对话框里才走这条**。
+      //
+      // 用户原话（m28759）：「不是每次选了程序都要提示设置为默认程序,只有
+      // 编辑/新增的时候可以选默认程序,我选择程序只是这一次需要用这个程序打开」。
+      // 所以这里问的必须是「设为默认」，而不是「就用它」—— 在编辑器里点选
+      // 就等于在改这条资源的打开方式，这个后果会被保存，该问清楚。
+      // 右键菜单那一路不经过这里，见 openOnce()：只影响这一次。
       function confirmOpener(cand, next) {
         if (typeof props.onAskOpener !== 'function') { if (next) next(); return }
+        // 文案里刻意不把 `\n` 放进 T(...) 的键里：字典键要跟界面上逐个字符对齐，
+        // 转义符混在键里最容易在翻译时错位。换行单独拼，键就是干净的一句话。
         props.onAskOpener({
-          title: T('以后都用「') + cand.label + T('」打开这类资源？'),
-          text: T('这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n') +
+          title: T('把「') + cand.label + T('」设为默认打开程序？'),
+          text: T('保存后，这条资源每次「打开」都会用它。') + '\n' +
             T('程序：') + String(cand.cmd || T('(没有路径)')) +
-            ((cand.args || []).length ? T('\n参数：') + (cand.args || []).join(' ') : '') +
-            T('\n选错了可以右键「改回系统默认程序」。'),
-          okText: T('就用它'),
+            ((cand.args || []).length ? '\n' + T('参数：') + (cand.args || []).join(' ') : '') +
+            '\n' + T('只想用一次就别在这里选 —— 直接右键「用其它程序打开」。'),
+          okText: T('设为默认'),
           danger: true,
           onOk: function () { if (next) next() },
         })
@@ -4452,53 +4461,67 @@ window.__ModuleLoader__.load({
           .catch(function (e) { flash(T('打开文件夹失败：') + e.message) })
       }
 
-      // 选中某个候选程序：把它记成这个条目的「指定打开方式」并立刻打开。
-      // 注意候选列表整体存下来（openers），只记 index——这样下次右键还能换回来。
+      // 恢复成默认程序打开 —— 用户原话（m28759 末句）「恢复默认打开程序这个还是要啊」。
       //
-      // 为什么这里必须弹确认（STANDARD §3.6.2「特权操作要有显式确认」）：
-      // 这一下点下去之后，**以后每次「打开」都会用这个 exe 以你的权限启动**，
-      // 而用户此刻只是在候选菜单里顺手点了一个名字。打开器是纯粹的代码执
-      // 行面（host 侧 `openplan.js` 直接 spawn `opener.cmd`），选错了没有任何
-      // 兜底，也不会有第二次机会察觉到。所以把完整的 cmd 路径摆出来、把
-      // 「以后都用它」说明白，让确认动作和后果一一对应。
-      function saveAsOpener(item, cand, index, cands) {
-        var list = (cands && cands.length ? cands : [cand]).map(function (c) {
-          return { label: c.label, cmd: c.cmd, args: c.args || [] }
-        })
-        askConfirm({
-          title: T('以后都用「') + cand.label + T('」打开这类资源？'),
-          text: T('这个程序会以你的权限启动，之后这条资源的每次「打开」都会用它。\n') +
-            T('程序：') + String(cand.cmd || T('(没有路径)')) +
-            ((cand.args || []).length ? T('\n参数：') + (cand.args || []).join(' ') : '') +
-            T('\n选错了可以右键「改回系统默认程序」。'),
-          okText: T('就用它'),
-          danger: true,
-          onOk: function () {
-            // 同时记进 learned —— 用户原话（m27882）「选了应用后,后面再选应用,
-            // 之前选过的应用默认应该要在选项中哈,不然有些应用可能每次都还得
-            // 找目录选」。只改这一条的 openers 不会让它进下次的候选列表，
-            // 那正是「每次都还得找」的原因。learn 与 item 各自独立地失败，
-            // 记不住也不该挡着这次打开。
-            req('learn', {
-              method: 'POST',
-              body: { kind: 'opener', type: item.type || 'file', cmd: cand.cmd, label: cand.label },
-            }).catch(function () {})
-            req('item', { method: 'POST', body: { id: item.id, openers: list, openerIndex: index || 0 } })
-              .then(function (next) {
-                applyState(next)
-                setMenu(null)
-                flash(T('以后用 ') + cand.label + T(' 打开'))
-                openItem({ id: item.id, title: item.title, target: item.target }, index || 0)
-              })
-              .catch(function (e) { flash(e.message) })
-          },
-        })
-      }
-
-      // 恢复成系统默认程序打开
+      // 为什么这个动作不需要确认：它只是把「以后用哪个」退回系统决定，
+      // 收回的是一份权限，不是授予。授予才需要问，收回不需要 —— 多问一次
+      // 反而让人以为有风险，于是不敢点，最后卡在一个选错的程序上。
       function useSystemDefault(item) {
         req('item', { method: 'POST', body: { id: item.id, openers: [], openerIndex: 0 } })
           .then(function (next) { applyState(next); setMenu(null); flash(T('改回系统默认程序')) })
+          .catch(function (e) { flash(e.message) })
+      }
+
+      // 「就用这一次」：用某个程序打开，**不改默认**。
+      //
+      // 用户原话（m28759）：「不是每次选了程序都要提示设置为默认程序,只有
+      // 编辑/新增的时候可以选默认程序,我选择程序只是这一次需要用这个程序打开」。
+      //
+      // 所以从右键菜单里选一个程序时：
+      //   1. **不弹**「以后都用它」那个确认框 —— 问的问题和用户当下想做的不一回事；
+      //   2. **不改 openerIndex**（默认打开方式保持原样，下次左键还是原来那个）；
+      //   3. 只把这次要用的程序追加进 openers 池子，然后用它的下标打开。
+      //
+      // 为什么还要写进 openers 池子：host 的 `POST open` 只认库里存的 opener
+      // （安全设计，绝不接受请求里传来的任意路径），所以「用一个不在池子里的
+      // 程序打开」在协议上做不到。追加到池子末尾不影响默认值 —— 默认由
+      // openerIndex 决定，这里原样带回去。
+      //
+      // learn 仍然要记：另一个需求（m27882）「选了应用后,后面再选应用,之前选过
+      // 的应用默认应该要在选项中」。那只影响**候选排序**，与这条资源的默认打开方式无关。
+      function openOnce(item, cand) {
+        setMenu(null)
+        req('learn', {
+          method: 'POST',
+          body: { kind: 'opener', type: item.type || 'file', cmd: cand.cmd, label: cand.label },
+        }).catch(function () {})
+        var pool = (item.openers || []).map(function (o) {
+          return { label: o.label, cmd: o.cmd, args: o.args || [] }
+        })
+        var at = -1
+        for (var i = 0; i < pool.length; i += 1) {
+          if (String(pool[i].cmd || '').toLowerCase() === String(cand.cmd || '').toLowerCase()) { at = i; break }
+        }
+        if (at >= 0) {
+          // 池子里已经有了：直接用它，不落盘
+          openItem(item, at)
+          return
+        }
+        pool.push({ label: cand.label, cmd: cand.cmd, args: cand.args || [] })
+        at = pool.length - 1
+        // openerIndex 原样带回去（没设过就还是没设过）—— 这一步只加选项、不换默认
+        req('item', {
+          method: 'POST',
+          body: {
+            id: item.id,
+            openers: pool,
+            openerIndex: Number.isInteger(item.openerIndex) && item.openerIndex >= 0 ? item.openerIndex : null,
+          },
+        })
+          .then(function (next) {
+            applyState(next)
+            openItem({ id: item.id, title: item.title, target: item.target }, at)
+          })
           .catch(function (e) { flash(e.message) })
       }
 
@@ -5589,6 +5612,14 @@ window.__ModuleLoader__.load({
           if (item.openers && item.openers.length) {
             kidsOut.push(menuBtn(T('↗ 用 ') + ((item.openers[item.openerIndex || 0] || {}).label || T('选定程序')) + T(' 打开'), function () { openItem(item, item.openerIndex); setMenu(null) }))
           }
+          // 「恢复默认」提到外层：原来它埋在「用其它程序打开」子菜单的**展开之后**，
+          // 要先展开候选才看得见 —— 而想恢复默认的人恰恰是「这个程序不对，
+          // 我想回到系统默认」，让他先去翻那份程序清单是没有道理的。
+          // 用户原话（m28759 末句）：「恢复默认打开程序这个还是要啊」。
+          // 只在真的设过打开方式时出现：没设过的时候它是空的，摆在那里只是个死按钮。
+          if (item.openers && item.openers.length) {
+            kidsOut.push(menuBtn(isCmd ? T('↺ 改回系统默认终端') : T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }))
+          }
           // 候选程序收进子菜单：之前 40 个候选直接铺在菜单里，菜单比屏幕还长，
           // 「编辑」「删除」得滚半天才找得到。
           kidsOut.push(menuBtn((m.showCands ? '▾ ' : '▸ ') + (m.loading
@@ -5604,12 +5635,9 @@ window.__ModuleLoader__.load({
             } else {
               var candBox = (m.cands || []).map(function (c, i) {
                 var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
-                return menuBtn((current ? '✓ ' : '') + c.label, function () { saveAsOpener(item, c, i, m.cands) }, { key: 'c' + i, current: current, sub: true })
+                return menuBtn((current ? '✓ ' : '') + c.label, function () { openOnce(item, c) }, { key: 'c' + i, current: current, sub: true })
               })
               kidsOut.push(h('div', { className: 'rnv-menu-cands', 'data-testid': 'menu-shells' }, candBox))
-            }
-            if (item.openers && item.openers.length) {
-              kidsOut.push(menuBtn(isCmd ? T('↺ 改回系统默认终端') : T('↺ 改回系统默认程序'), function () { useSystemDefault(item) }, { sub: true }))
             }
           }
           // 「从已安装应用里挑」—— 主动挑，不是等人从候选里认。
@@ -5635,7 +5663,7 @@ window.__ModuleLoader__.load({
                   var current = (item.openers || [])[0] && ((item.openers[0] || {}).cmd === c.cmd)
                   return menuBtn(
                     (current ? '✓ ' : '') + c.label + (c.learned ? T(' · 你挑过的') : ''),
-                    function () { saveAsOpener(item, c, 0, [c]) },
+                    function () { openOnce(item, c) },
                     { key: 'a' + i, current: current, sub: true },
                   )
                 })

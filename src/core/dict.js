@@ -193,6 +193,7 @@ export const DICT_EN = {
   '」会从资源库里移除。': '" will be removed from the library.',
   '」里': '"',
   '\n参数：': '\nArguments: ',
+  '参数：': 'Arguments: ',
 
   /* ---------------- 客户端 · 短词 ---------------- */
   // （已删重复的裸键 网址：引用版已有，值以引用版为准）
@@ -410,6 +411,13 @@ export const DICT_EN = {
   '以后用 ': 'Always use ',
   '以后都用「': 'Always use "',
   '以后都用它打开（会先确认）': 'Always open with it (asks first)',
+  '把「': 'Set "',
+  '」设为默认打开程序？': '" as the default program to open with?',
+  '保存后，这条资源每次「打开」都会用它。':
+    'After saving, every "open" of this item uses it.',
+  '设为默认': 'Set as default',
+  '只想用一次就别在这里选 —— 直接右键「用其它程序打开」。':
+    'Want it just once? Pick it from the right-click menu instead.',
   '点右上角「＋ 添加」，把常用的网址、项目目录、文档、启动脚本都收进来 ——':
     'Click "＋ Add" in the top right to collect the URLs, project folders, docs and launch scripts you use —',
   '以后在这个面板里一眼看全、点一下就打开。':

@@ -228,7 +228,13 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
     if (isTerminal(cmd) && type === 'folder') {
       const baseArgs = [...(opener.args || [])]
       const args = baseArgs.length ? baseArgs : terminalArgs(cmd, t)
-      return { ok: true, file: cmd, args, cwd: t }
+      // needsConsole: 这一支必须**看得见窗口**，而 detached 的 spawn 拿不到
+      // （DETACHED_PROCESS 不分配控制台，Windows 上会得到一个隐藏的）。
+      // 由 host.js 的 runPlan 改走 `cmd /c start ""`。见那里的长注释。
+      //
+      // 只标终端这一支：`file` 类型配终端、以及各类 GUI 程序都不需要窗口，
+      // 标上去反而会多闪一个 cmd 黑框。
+      return { ok: true, file: cmd, args, cwd: t, needsConsole: true }
     }
     return { ok: true, file: cmd, args: [...(opener.args || []), t] }
   }

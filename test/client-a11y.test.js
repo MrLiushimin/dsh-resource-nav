@@ -149,28 +149,38 @@ test('Esc 的关闭顺序与层级一致', () => {
   )
 })
 
-// §3.6.2 打开器是代码执行面：选定那一刻必须先确认。
+// §3.6.2 的边界：**只有编辑/新增对话框里选打开程序才要确认**。
 //
-// 这一条必须**函数体级**：`saveAsOpener` 与 `browseOpener` 各自的函数体里
-// 都要出现确认调用，且「落库 / 设成当前 opener」那个动作必须挂在确认回调里。
-// 只看全文有没有 askConfirm 的话，一个入口漏了照样通过 —— 而漏的那个入口
-// 就是「换个路就绕过了」。
-test('§3.6.2 选定打开器必须先确认', () => {
-  const saveBody = fnBody(BARE, 'function saveAsOpener(item, cand, index, cands)')
-  assert.ok(saveBody.length > 0, '找得到 saveAsOpener() 的函数体')
-  assert.match(saveBody, /askConfirm\(\{/, '右键菜单选打开器时弹确认')
-  // 落库的那次 POST 必须在 onOk 之后 —— 否则确认框只是个摆设。
-  const iAsk = saveBody.indexOf('askConfirm({')
-  const iPost = saveBody.indexOf("req('item'")
-  assert.ok(iAsk > 0 && iPost > iAsk, 'POST item 在确认回调里，不是在确认之前')
-  assert.match(saveBody, /onOk:/, '确认框带 onOk 回调')
-  // 文案要说清后果，且把完整路径摆出来。
-  assert.match(saveBody, /以后都用/, '文案说明「以后都用它」')
-  assert.match(saveBody, /cand\.cmd/, '文案显示完整 cmd 路径')
+// 用户原话（m28759）：「不是每次选了程序都要提示设置为默认程序,只有编辑/
+// 新增的时候可以选默认程序,我选择程序只是这一次需要用这个程序打开」。
+//
+// 所以这条判据是两条分支，缺一不可：
+//   · 编辑器里点选（pickApp / browseOpener / 候选 chip）→ 必须过 confirmOpener；
+//   · 右键菜单里点选（openOnce）→ **不许**弹确认，也**不许**改 openerIndex。
+// 只钉前面一半的话，用户抱怨的那个「每次都问」会随着重构再回来；
+// 只钉后面一半的话，编辑器里就变成「不明不白地改掉默认程序」—— 两种都算错。
+test('§3.6.2 编辑器里选打开程序要确认，右键菜单里只影响这一次', () => {
+  // ① 右键菜单那条路：不弹确认、不动 openerIndex。
+  const onceBody = fnBody(BARE, 'function openOnce(item, cand)')
+  assert.ok(onceBody.length > 0, '找得到 openOnce() 的函数体')
+  assert.doesNotMatch(onceBody, /askConfirm\(/, '★ 右键选程序不许弹「设为默认」确认框')
+  assert.doesNotMatch(onceBody, /confirmOpener\(/, '★ 右键选程序不走编辑器的确认路径')
+  // openerIndex 只能「原样带回去」，不能写成一个小常量。
+  assert.match(
+    onceBody,
+    /openerIndex: Number\.isInteger\(item\.openerIndex\)/,
+    '★ openOnce 把 openerIndex 原样带回（写成 0 就等于偷偷换了默认程序）',
+  )
+  assert.match(onceBody, /openItem\(/, '选完还是要打开它')
 
+  // 旧的「落库成默认」那条路必须彻底不存在 —— 留着就是「换个人点又来一遍」。
+  assert.ok(!BARE.includes('function saveAsOpener('), '★ saveAsOpener 已移除（右键不再落库）')
+
+  // ② 编辑器那条路：确认仍然在，且文案改成「设为默认」而不是「以后都用」。
   const confirmBody = fnBody(BARE, 'function confirmOpener(cand, next)')
   assert.ok(confirmBody.length > 0, '找得到 confirmOpener() 的函数体')
   assert.match(confirmBody, /props\.onAskOpener/, '编辑器那条路把确认交给 Panel 弹')
+  assert.match(confirmBody, /设为默认/, '文案说的是「设为默认」，不是「就用它」')
   assert.match(confirmBody, /if \(next\) next\(\)/, '确认后才执行下一步')
 
   const browseBody = fnBody(BARE, 'function browseOpener()')
@@ -179,10 +189,8 @@ test('§3.6.2 选定打开器必须先确认', () => {
   const iSet = browseBody.indexOf('setOpener(cand)')
   assert.ok(iCall > 0 && iSet > iCall, 'setOpener 在 confirmOpener 的回调里，不是先设上再问')
 
-  // 反向：不许有「直接 setOpener 就完事」的另一条路。
+  // 反向：编辑器里不许有「直接 setOpener 就完事」的另一条路。
   // （chip 上「取消指定」是 setOpener(null)，把权限收回来不需要确认，所以排除。）
-  // 判据是「每一处都紧跟在 confirmOpener( 后面」，不是数个数 ——
-  // 数个数会在加一条合规入口时变红，也会在「把回调拍平」时保持绿。
   const reSet = /setOpener\((?!null)/g
   let hit = null
   let count = 0
@@ -194,7 +202,15 @@ test('§3.6.2 选定打开器必须先确认', () => {
       '★ 第 ' + count + ' 处 setOpener 必须在 confirmOpener 的回调里（不是先设上再问）',
     )
   }
-  assert.ok(count >= 2, '两条入口都要覆盖（右键候选 / 编辑器挑程序），实际 ' + count + ' 处')
+  assert.ok(count >= 2, '两条入口都要覆盖（编辑器挑程序 / 编辑器候选），实际 ' + count + ' 处')
+
+  // ③ 「恢复默认打开程序」必须还在（用户明说过「这个还是要啊」）。
+  assert.ok(BARE.includes('function useSystemDefault(item)'), '★ 恢复默认程序的能力不能被顺手删掉')
+  assert.match(
+    fnBody(BARE, 'function useSystemDefault(item)'),
+    /openers: \[\], openerIndex: 0/,
+    '★ 恢复默认 = 清空 openers 并把索引归零',
+  )
 })
 
 test('判据灵敏度自证', () => {

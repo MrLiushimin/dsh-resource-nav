@@ -16,7 +16,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { spawnOptionsFor } from '../src/host.js'
+import { consoleLaunch, launchFor, spawnOptionsFor } from '../src/host.js'
+import { buildOpenPlan } from '../src/core/openplan.js'
 import { isHostOnlyEnv, minimalChildEnv, userProgramEnv } from '../src/host/spawn-env.js'
 
 test('★ 命令类型：把 verbatim 交给 execFile（不加的话 cmd 里的引号永远坏）', () => {
@@ -94,4 +95,83 @@ test('★ 两个环境函数对 ELECTRON_ 的判断是同一条规则（不允�
   assert.equal(Object.prototype.hasOwnProperty.call(m, 'ELECTRON_X'), false)
   assert.equal(u.JAVA_HOME, 'C:\\jdk', 'userProgramEnv 要宽（用户程序自己的运行前提）')
   assert.equal(m.JAVA_HOME, undefined, 'minimalChildEnv 要窄（只给我们自己的辅助进程）')
+})
+
+/* ---------------- 控制台程序要「看得见的窗口」 ---------------- */
+
+// 用户原话（m28759）：「目录/项目使用 git-bash 和 powershell 还是打不开」。
+//
+// 这一组是那一轮真机实测的固化。四个事实缺一不可，每一个都是自己单独的失败模式：
+//   ① detached:true = DETACHED_PROCESS，控制台程序拿到**隐藏**控制台（进程活、窗口不出现）；
+//   ② 光去掉 detached 也没用（宿主自己没有控制台可继承）；
+//   ③ 换成 `cmd /c start` 才有可见窗口，但 `start` 必须带空标题 `""`；
+//   ④ 目录必须用 `/D` 显式给 —— `start` 用 cmd.exe 自己的 cwd，execFile 的 cwd 管不着它。
+// 只钉其中一两条的话，随手一次「顺手清理」就能把别的那条删掉，而单测全绿。
+test('★ 控制台窗口：必须走 cmd /c start，且带空标题（不带就吞掉第一个参数）', () => {
+  const launch = consoleLaunch({ file: 'powershell.exe', args: ['-NoExit'], cwd: 'D:\\work\\proj' })
+  assert.match(launch.file, /cmd(\.exe)?$/i, '外壳是 cmd')
+  assert.equal(launch.args[0], '/c', '走 /c')
+  const line = launch.args[1]
+  assert.match(line, /^start "" /, '★ 必须以 `start ""` 开头 —— 少了空标题，第一个带引号的参数会被当窗口标题吞掉')
+  assert.ok(line.includes('/D'), '★ 目录必须用 /D 显式给（execFile 的 cwd 对 start 无效）')
+  assert.ok(line.includes('D:\\work\\proj'), '目录要出现在 /D 后面')
+  assert.ok(line.includes('powershell.exe'), '程序本身要出现')
+  assert.equal(launch.verbatim, true, '引号必须原样到达 cmd（否则 Node 转义成 \\" 而 cmd 不认）')
+  assert.equal(launch.cwd, null, 'cwd 已经变成 /D 参数了，不能再交给 execFile')
+})
+
+test('★ 控制台窗口：带空格的路径要逐个加引号，不是整串加', () => {
+  const launch = consoleLaunch({
+    file: 'C:\\Program Files\\Git\\bin\\bash.exe',
+    args: ['-i'],
+    cwd: 'D:\\a b\\proj',
+  })
+  const line = launch.args[1]
+  assert.ok(line.includes('"/D"') === false, '/D 自己不加引号')
+  assert.ok(line.includes('"D:\\a b\\proj"'), '带空格的目录被引起来')
+  assert.ok(line.includes('"C:\\Program Files\\Git\\bin\\bash.exe"'), '带空格的程序路径被引起来')
+  // 双引号要转义成 "" 而不是 \" —— cmd 只认前者
+  assert.ok(!line.includes('\\"'), '★ 不许出现反斜杠转义的引号')
+})
+
+test('★ 控制台窗口：没有 cwd 时不硬塞 /D（否则 start 会把下一项当目录）', () => {
+  const launch = consoleLaunch({ file: 'cmd.exe', args: ['/k'] })
+  const line = launch.args[1]
+  assert.ok(!line.includes('/D'), '没有目录就别写 /D')
+  assert.match(line, /^start "" cmd\.exe \/k$/)
+})
+
+test('★ 只有 needsConsole 的计划才换路（GUI 程序不该多闪一个黑框）', () => {
+  // 这一组同时守两件事：
+  //   ① 标记是哪个分支打的 —— 目录+终端才标 needsConsole，开文档不标；
+  //   ② runPlan 真的会**用**这个标记（launchFor 是它的判据）。
+  // 为什么②要单独测：`const launch = plan`（拼好了却不用）这种改法
+  // 不会让任何一条测试变红，只有真机点一下才看得见。
+  const term = { file: 'powershell.exe', args: ['-NoExit'], cwd: 'D:\\work\\proj', needsConsole: true }
+  const gui = { file: 'notepad.exe', args: ['D:\\a.txt'] }
+
+  const onWin = launchFor(term, 'win32')
+  assert.match(onWin.file, /cmd(\.exe)?$/i, '★ 要窗口的计划在 Windows 上换成 cmd')
+  assert.equal(launchFor(term, 'darwin'), term, 'mac 不换（open 自己会开窗口）')
+  assert.equal(launchFor(gui, 'win32'), gui, '★ 不要窗口的计划原样交给 execFile')
+  assert.equal(launchFor(term, 'linux'), term, 'linux 不换')
+
+  // 目录+终端才标 needsConsole（用真实的 buildOpenPlan 走一遍，不是手写对象）
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'folder',
+    target: 'D:\\work\\proj',
+    opener: { label: 'PowerShell', cmd: 'powershell.exe', args: [] },
+  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.needsConsole, true, '★ 目录 + 终端 = 要窗口')
+
+  const filePlan = buildOpenPlan({
+    platform: 'win32',
+    type: 'file',
+    target: 'D:\\work\\a.md',
+    opener: { label: 'Notepad', cmd: 'notepad.exe', args: [] },
+  })
+  assert.equal(filePlan.ok, true)
+  assert.ok(!filePlan.needsConsole, '★ 用记事本开文件不需要控制台窗口')
 })
