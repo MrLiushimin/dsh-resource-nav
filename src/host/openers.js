@@ -457,17 +457,33 @@ export function mergeLearned(found, learned, type) {
 
   const seen = new Set(list.map((c) => String(c.cmd || '').toLowerCase()).filter(Boolean))
   const extra = []
+  // 「选过就排前面」不能只对**新出现的**程序生效。
+  // 用户原话（m27882）：「选了应用后,后面再选应用,之前选过的应用默认应该要在选项中哈」。
+  // 老实现只在程序**不在**枚举结果里时把它插到最前（extra），已经在清单里的
+  // 只打了 `learned` 标记、位置不动 —— 于是 PowerShell、cmd 这种本来就扫得到的，
+  // 学十次也还是排在「命令提示符」后面。真机实测：挑 PowerShell 打开目录、
+  // learn 成功、再问候选，第一条仍是「命令提示符」。
+  const learnedOrder = []
   for (const m of mine) {
     const cmd = String(m && m.cmd ? m.cmd : '').trim()
     if (!cmd) continue
     const k = cmd.toLowerCase()
-    if (seen.has(k)) {
-      // 已经在枚举结果里了 —— 只打标记，不重复插一条
-      for (const c of list) {
-        if (String(c.cmd || '').toLowerCase() === k) c.learned = true
+    if (!seen.has(k)) continue
+    // 已经在枚举结果里 —— 打标记，并记进「该往前挪」的名单
+    for (const c of list) {
+      if (String(c.cmd || '').toLowerCase() === k) {
+        c.learned = true
+        c.count = Number(m.count) || 1
       }
-      continue
     }
+    if (!learnedOrder.some((x) => x.toLowerCase() === k)) learnedOrder.push(k)
+  }
+
+  for (const m of mine) {
+    const cmd = String(m && m.cmd ? m.cmd : '').trim()
+    if (!cmd) continue
+    const k = cmd.toLowerCase()
+    if (seen.has(k)) continue
     seen.add(k)
     extra.push({
       label: m.label || path.basename(cmd).replace(/\.exe$/i, ''),
@@ -479,7 +495,17 @@ export function mergeLearned(found, learned, type) {
     })
   }
   extra.sort((a, b) => (b.count || 0) - (a.count || 0))
-  return extra.concat(list)
+  // 把「学过的、本来就在清单里」的那些按学过的顺序提到最前，其余保持原序。
+  // 用稳定排序实现：先按 rank 排，rank 相同的靠原下标决胜。
+  const rankOf = (c) => {
+    const idx = learnedOrder.indexOf(String(c.cmd || '').toLowerCase())
+    return idx < 0 ? learnedOrder.length : idx
+  }
+  const listed = list
+    .map((c, i) => ({ c, i, r: rankOf(c) }))
+    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .map((x) => x.c)
+  return extra.concat(listed)
 }
 
 /**

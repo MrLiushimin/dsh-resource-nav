@@ -12,7 +12,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath, wellKnownTerminals } from '../src/host/openers.js'
+import { parseRegQuery, defaultValueOf, pickExeFromCommand, parseAppPaths, rankCandidates, prettyLabel, isLikelyApp, shapeKnownApps, installedApps, shellCandidates, dirOpeners, expandEnvPath, wellKnownTerminals, mergeLearned } from '../src/host/openers.js'
 import { shellExecArgs, isTerminal } from '../src/core/openplan.js'
 
 /* ---------------- parseRegQuery ---------------- */
@@ -557,4 +557,44 @@ test('★ 预热：apply 里排的那次扫描让第一次问候选变成缓存�
   assert.equal(r.status, 200)
   assert.ok((r.json.candidates || []).length > 0, '得真有候选')
   assert.ok(ms < 800, '第一次问候选应该命中预热缓存，实际 ' + ms + 'ms')
+})
+
+test('★ learned：本来就在枚举清单里的程序，学过之后也要排到第一位', () => {
+  // 真 bug（2026-12-09 探针发现）：mergeLearned 以前只在程序**不在**枚举结果里时
+  // 把它插到最前；已经在清单里的只打 learned 标记、位置不动。
+  // 于是 PowerShell、cmd 这种本来就扫得到的程序，学十次也还排在「命令提示符」后面
+  // —— 用户原话「之前选过的应用默认应该要在选项中哈」直接落空。
+  const found = [
+    { label: '命令提示符', cmd: 'C:\\Windows\\System32\\cmd.exe' },
+    { label: 'Windows PowerShell', cmd: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' },
+    { label: '资源管理器', cmd: 'C:\\Windows\\explorer.exe' },
+  ]
+  const learned = {
+    folder: [{ label: 'Windows PowerShell', cmd: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', count: 3 }],
+  }
+  const out = mergeLearned(found, learned, 'folder')
+  assert.equal(out.length, 3, '不许变多也不许变少')
+  assert.equal(out[0].label, 'Windows PowerShell', '学过的必须在第一位')
+  assert.equal(out[0].learned, true, '得带着 learned 标记，前端画★用')
+  assert.equal(out[0].count, 3)
+  assert.equal(out[1].label, '命令提示符', '其余保持原序')
+  assert.equal(out[2].label, '资源管理器')
+})
+
+test('★ learned：没学过的清单不被 reorder 打乱', () => {
+  const found = [
+    { label: 'A', cmd: 'C:\\a.exe' },
+    { label: 'B', cmd: 'C:\\b.exe' },
+    { label: 'C', cmd: 'C:\\c.exe' },
+  ]
+  const out = mergeLearned(found, { folder: [{ cmd: 'C:\\zzz.exe', count: 9 }] }, 'folder')
+  assert.deepEqual(out.map((x) => x.label), ['zzz', 'A', 'B', 'C'])
+})
+
+test('★ learned：大小写不同的同一个 exe 也算同一个', () => {
+  const found = [{ label: 'PowerShell', cmd: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.EXE' }]
+  const learned = { folder: [{ cmd: 'c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe', count: 2 }] }
+  const out = mergeLearned(found, learned, 'folder')
+  assert.equal(out.length, 1, '不能因为大小写不同多出一条')
+  assert.equal(out[0].learned, true)
 })
