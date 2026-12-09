@@ -1,0 +1,77 @@
+# 用 npm Trusted Publishing（OIDC）发布，不需要任何长期 token。
+#
+# 与 verify.yml 的分工：
+#   - verify.yml       = 每次 push 都跑，回答「代码还健康吗」。由 scripts/ci-steps.mjs 生成。
+#   - 本文件（publish.yml）= 只在打 tag 时跑，回答「能不能发出去」。手写，不属于 CI 清单。
+#   不要把两者合并：verify.yml 是逐字节被 test/ci-workflow.test.js 盯着的生成物，
+#   而发布要能按需单独重跑。
+#
+# 启用前提（npmjs.com 侧，一次性）：
+#   包设置 → Trusted Publisher → GitHub Actions
+#     Organization or user = MrLiushimin
+#     Repository           = dsh-resource-nav
+#     Workflow filename    = publish.yml      ← 必须与本文件名一致
+#     Allowed actions      = 勾 npm publish（默认只给 npm stage publish）
+#   配好后 2 天内必须成功发一次，否则配置过期作废。
+#
+# 发版流程：
+#   1. 改 package.json 的 version
+#   2. git commit && git push
+#   3. git tag v1.0.1 && git push origin v1.0.1
+#   剩下的由本 workflow 完成，并自动生成 provenance 签名。
+name: publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # 允许在 Actions 页面手动点一次，方便首次验证配置
+  workflow_dispatch:
+
+permissions:
+  id-token: write # OIDC 换发布凭据必需，缺这一行会 ENEEDAUTH
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+          # 发布构建绝不用缓存：缓存命中会让「装了什么」变得不可复现
+          package-manager-cache: false
+
+      - name: 装依赖
+        run: npm ci
+
+      - name: 语法门禁
+        run: npm run typecheck
+
+      - name: 构建
+        run: npm run build
+
+      # 发布前的门禁与本地一致：测试不过就不该有版本号被占住。
+      - name: 测试
+        run: npm run test:ci
+
+      - name: 静态契约 + 官方规范
+        run: npm run verify
+
+      # tag 与 package.json 的 version 必须对上，否则会发出一个和 tag 名不符的版本，
+      # 而 npm 的版本号不可复用 —— 那是修不回来的错。
+      - name: tag 与 package.json 版本一致
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          echo "tag=$TAG pkg=$PKG"
+          test "$TAG" = "$PKG"
+
+      - name: 发布（OIDC，无需 token）
+        run: npm publish
+
+      - name: 验证真能装上
+        run: node scripts/publish-check.mjs

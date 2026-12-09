@@ -12,7 +12,7 @@
 | GitHub 仓库 `MrLiushimin/dsh-resource-nav` | 公开，topics 有 `dsh-plugin`，description 已填 |
 | `v1.0.0` Release | 已建，附 `dsh-resource-nav-1.0.0.tgz`（784007 字节） |
 | 代码推到 GitHub | `main` = `f64bcf7` |
-| `npm` 包 | **还没发** —— 本机 `npm login` 未登录 |
+| `npm` 包 | **还没发** —— 卡在 token 缺 2FA 豁免，见下 |
 | dshopen.org | 未提交 |
 | awesome-dsh-plugin | 未提交，且**仓库创建满 1 天**才过 CI |
 
@@ -23,38 +23,77 @@
 
 ## 1. 发布到 npm（必须先做）
 
-```powershell
-cd D:\workspace-exercise\deepseek\resource-nav
-npm login --registry=https://registry.npmjs.org
-npm publish --registry=https://registry.npmjs.org
-node scripts/publish-check.mjs
+### 现在的卡点：不是没登录，是 token 缺 2FA 豁免
+
+`npm publish` 报：
+
+```
+403 Forbidden - PUT https://registry.npmjs.org/dsh-resource-nav -
+Two-factor authentication or granular access token with bypass 2fa enabled is required
 ```
 
-三件事容易踩：
+npm 现在的规则是**二选一**：发布时提供 2FA 验证码，**或者**用一个勾了
+`Bypass two-factor authentication` 的 granular token。你的账号 `simonniu`
+`two-factor auth: disabled`，所以**没有验证码可输** —— 只能走后一条。
 
-1. **`npm login` 要指定 registry**。你本机 `~/.npmrc` 的默认 registry 是
-   `registry.npmmirror.com`（只读镜像，不能发布）。不写 `--registry` 会登错地方。
-2. **公开发布不需要 `--access public`**：`package.json` 里已经有 `publishConfig.access: "public"`。
-3. **`npm publish` 打印 `+ dsh-resource-nav@1.0.0` 不等于装得上**。新包名第一次发布
-   有时只留下一个 `0.0.0-stage` 占位包，或者版本登记了但 tarball 还 404。
-   `node scripts/publish-check.mjs` 查的才是产物：`dist-tags.latest` 是不是 1.0.0、
-   版本有没有登记、tarball 能不能取到。它退出码 0 才算真发成功。
-   如果它说 latest 是 `0.0.0-stage`，把**同一个版本再 `npm publish` 一次**。
+现有那个 token（`npm_BZB…`，40 位）能读（`GET /-/whoami` 回 `simonniu`），
+但创建时没勾那个复选框，所以只能读不能发。
 
-镜像同步（国内用户默认走 npmmirror，它会缓存住那个空壳包）：
+### 修法：重建一个 token，勾上那个框
+
+1. 打开 <https://www.npmjs.com/settings/~/tokens>
+2. **Generate New Token** → **Granular Access Token**
+3. 勾上 **Bypass two-factor authentication** ← 就是这一步，默认不勾
+4. **Permissions** 选 `Read and write (publish and stage)`
+5. **Packages** 选 `All packages`，或只勾 `dsh-resource-nav`
+6. 复制 token（只显示一次），然后：
+
+```powershell
+cd D:\workspace-exercise\deepseek\resource-nav
+$env:NPM_TOKEN = "npm_粘贴到这里"
+node scripts/publish.mjs
+```
+
+`scripts/publish.mjs` 会一次做完：打包预检（46 个文件、市场要的那几个一个不能少）→
+包名/版本是否已被占用 → token 是否真的有效 → 发布 → 跑 `publish-check.mjs` 验产物。
+token 只走环境变量，写进临时 userconfig 后立刻删掉，**不落仓库、不覆盖 `~/.npmrc`**。
+
+想先看会发什么：`node scripts/publish.mjs --dry-run`（已验证能跑通，退出码 0）。
+
+镜像同步（国内用户默认走 npmmirror，它会缓存住空壳包）：
 
 ```powershell
 curl.exe -X PUT https://registry.npmmirror.com/dsh-resource-nav/sync
 ```
 
-### 如果不想在终端登录
+### 更省事的长期方案：Trusted Publishing（连 token 都不用）
 
-去 <https://www.npmjs.com/settings/~/tokens> 建一个 **Granular Access Token**，
-勾 `Read and write`、包范围选 `dsh-resource-nav`（或 All packages）。然后：
+npm 支持从 GitHub Actions 用 OIDC 直接发布，短时凭据、不用管 token 过期，
+而且会自动带 provenance 签名（包页面上会出现「来源：本仓库的某次构建」）。
 
-```powershell
-npm publish --registry=https://registry.npmjs.org --//registry.npmjs.org/:_authToken=<token>
-```
+一次性配置，之后每次发版只是打个 tag：
+
+1. 先去 npm 建**一个**占位版本让包存在（任意方式发一次 0.0.1 或用上面的 token 发 1.0.0）
+2. 包设置页 → **Trusted Publisher** → **GitHub Actions**，填
+   Organization or user = `MrLiushimin`、Repository = `dsh-resource-nav`、
+   Workflow filename = `publish.yml`、Allowed actions 勾上 `npm publish`
+3. 仓库里放 `.github/workflows/publish.yml`（本仓库已备好，见该文件顶部注释）
+4. **2 天内必须成功发一次**，否则这条配置会过期作废
+5. `package.json` 的 `repository.url` 必须与仓库完全一致 —— 已经是了
+
+> 注意：`verify.yml` 是 `scripts/ci-steps.mjs` 生成的、`test/ci-workflow.test.js`
+> 逐字节盯着它，**不要往里加发布步骤**；发布单独一个文件。改它是手改生成的，
+> 会被 `npm run ci:check` 判红。
+
+### 两条都容易踩的坑
+
+1. **本机 `~/.npmrc` 的默认 registry 是 `registry.npmmirror.com`**（只读镜像）。
+   任何 `npm publish` 都要么带 `--registry=https://registry.npmjs.org`，要么用
+   `scripts/publish.mjs`（它已经带上，还会给一个临时 userconfig 挡住镜像）。
+2. **`npm publish` 打印 `+ dsh-resource-nav@1.0.0` 不等于装得上**。新包名第一次发布
+   有时只留下 `0.0.0-stage` 占位包，或版本登记了但 tarball 还 404。
+   `publish-check.mjs` 查的才是产物（`dist-tags.latest`、版本登记、tarball 可 HEAD），
+   退出码 0 才算真发成功。若说 latest 是 `0.0.0-stage`，把**同一版本再发一次**。
 
 ---
 

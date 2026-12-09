@@ -59,6 +59,8 @@
     "seed": "node scripts/demo-seed.mjs",
     "shots": "node scripts/shots.mjs",
     "pack": "npm pack --dry-run",
+    "publish:dry": "node scripts/publish.mjs --dry-run",
+    "publish:now": "node scripts/publish.mjs",
     "test:ci": "node scripts/test.mjs",
     "ci:sync": "node scripts/ci-sync.mjs",
     "ci:check": "node scripts/ci-sync.mjs --check",
