@@ -48,3 +48,6 @@ desktop.ini
 /backups/
 
 dist/_dbg-*.png
+
+# npm pack 产物（发 Release 时手工上传，不进版本库）
+*.tgz
