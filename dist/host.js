@@ -5783,7 +5783,19 @@ export function spawnOptionsFor(plan) {
   //
   // 非控制台程序（记事本、VSCode、浏览器…）不需要这个 —— 它们自己有 GUI，
   // detached 只影响控制台分配，对它们是有利的（不拖住宿主）。
-  const opts = { windowsHide: false, detached: true, stdio: 'ignore', env: userProgramEnv() }
+  // needsConsole 的那一支（已被 consoleLaunch 改写成 `cmd /c start "" …`）
+  // **不能再带 detached**。
+  //
+  // 这是「用 git-bash / powershell 打开目录还是打不开」的第二个根因：
+  // consoleLaunch 把计划换成了 `cmd /c start`，但这里仍然无条件 detached:true —
+  // 于是连那层 cmd.exe 自己都是 DETACHED_PROCESS（不分配控制台），
+  // `start` 只能在那个隐藏的控制台里造窗口，用户屏幕上依然什么都不出现。
+  //
+  // 反过来才对：宿主（Electron）本来没有控制台，不带 DETACHED_PROCESS 时
+  // Windows 会给 cmd.exe **新分配一个**可见控制台，`start` 再由它派生目标窗口。
+  // 带 stdio:'ignore' 已经足够让我们不持有管道、不必等它退出。
+  const needsWindow = Boolean(plan && plan.needsConsole)
+  const opts = { windowsHide: false, detached: !needsWindow, stdio: 'ignore', env: userProgramEnv() }
   // 命令类型要 verbatim：命令文本里的引号必须原样到达 shell。
   // 不加的话 Node 会把 `"` 转义成 `\"`，cmd.exe 不认，报
   // 「文件名、目录名或卷标语法不正确」（见 openplan.js cmd 分支的实测记录）。
@@ -5829,11 +5841,17 @@ export function consoleLaunch(plan) {
   for (const a of plan.args || []) parts.push(quoteForCmd(a))
   // 整串一个参数 + windowsVerbatimArguments：引号必须原样到达 cmd，
   // 否则 Node 会把它们转义成 \" 然后 cmd 不认（和 cmd 类型那个坑同源）。
+  //
+  // needsConsole 要**继续往下传**：spawnOptionsFor 靠它决定别再带
+  // DETACHED_PROCESS（见那里的注释）。原样保留的还有 cwd 的语义 ——
+  // 目录已经进了 `/D`，但 cwd 设成 null 是为了不让 execFile 再 chdir 一次
+  // 影响 cmd 自己（`start` 只用 /D）。
   return {
     file: process.env.ComSpec || 'cmd.exe',
     args: ['/c', parts.join(' ')],
     verbatim: true,
     cwd: null,
+    needsConsole: true,
   }
 }
 

@@ -126,11 +126,22 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 > `DETACHED_PROCESS` —— 子进程既不继承父控制台，也不会被分配新的。于是 cmd / PowerShell /
 > Git Bash 拿到一个**隐藏**控制台：进程活着、目录也对、命令也跑了，但屏幕上什么都不出现，
 > 用户看到的就是「点了没反应」。实测同一份 PowerShell：`detached` 时
-> `GetConsoleWindow()` 有句柄但 `IsWindowVisible = false`；光把 `detached` 去掉仍然隐藏
-> （宿主自己没有控制台可继承）。现在这类「要窗口」的计划改走
-> `cmd /c start "" /D "<目录>" <程序> <参数>` —— 其中空标题 `""` 和显式 `/D` 都是必须的：
-> 少了空标题，第一个带引号的参数会被当成窗口标题吞掉；少了 `/D`，`start` 用的是 cmd.exe
-> 自己的目录而不是你要打开的那个。
+> `GetConsoleWindow()` 有句柄但 `IsWindowVisible = false`。
+>
+> 修法是**两层一起改**，少一层都不行：
+>
+> 1. 这类「要窗口」的计划改走 `cmd /c start "" /D "<目录>" <程序> <参数>`。空标题 `""`
+>    和显式 `/D` 都是必须的：少了空标题，第一个带引号的参数会被当成窗口标题吞掉；
+>    少了 `/D`，`start` 用的是 cmd.exe 自己的目录而不是你要打开的那个。
+> 2. 那层 `cmd.exe` 自己**不能再带 `detached`**（见下面的 `consoleLaunch` 回传
+>    `needsConsole`）。否则它也是 `DETACHED_PROCESS`，`start` 只能在隐藏控制台里造窗口
+>    —— 光改第 1 点仍然什么都看不见。反过来，不 detached 时 Windows 会给 `cmd.exe`
+>    新分配一个可见控制台，`start` 再由它派生目标窗口。
+>
+> 真机验收口径也踩过坑：只能数**可见的 `ConsoleWindowClass` 窗口**。`MainWindowHandle`
+> 数不到控制台窗口（那窗口属于 conhost，不属于控制台进程）；Windows Terminal 会把新起的
+> 终端收成**新标签页**，顶层窗口数不变；而且在有控制台的父进程里手工 A/B `detached`
+> 一定「都能弹窗」，看不出差别 —— 必须在和自己一样**没有控制台**的宿主里验。
 
 怎么判断「这台机器上到底哪些能当 shell」：候选是按**能不能吃命令字符串**筛的。
 `cmd.exe`、`powershell.exe`、`wt.exe` 能吃；**MobaXterm 不吃**（它是终端模拟器，命令行参数只认

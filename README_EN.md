@@ -127,6 +127,40 @@ Three cases are covered:
   runs via `-Command`. Whatever you type reaches the shell verbatim — `&&`, pipes, and `>`
   redirection behave as that shell defines them.
 
+**"This once" and "make it the default" are different things:**
+
+- Picking a program from the right-click menu means **this once only**. No confirmation dialog, the
+  item's default opener is untouched, and a plain left-click still uses the old one. The program you
+  picked is remembered and sorted to the front of the candidate list next time.
+- Only the **edit / add dialog** asks "Make this the default program?" — that's the place where the
+  choice actually gets saved.
+- Picked wrong? Right-click → **"↺ Back to the system default program"** (top level of the menu, no
+  submenu to expand).
+
+> **A real bug fixed in this version (console window never appeared)**: `detached: true` on Windows
+> means `DETACHED_PROCESS` — the child neither inherits the parent's console nor is given a new one.
+> So cmd / PowerShell / Git Bash get a **hidden** console: the process is alive, the directory is
+> right, the command runs, and nothing at all shows up on screen. Measured on the same PowerShell:
+> with `detached`, `GetConsoleWindow()` returns a handle but `IsWindowVisible = false`.
+>
+> The fix is **two layers, and neither works alone**:
+>
+> 1. Window-needing plans go through `cmd /c start "" /D "<dir>" <prog> <args>`. Both the empty
+>    title `""` and the explicit `/D` are required: without the empty title the first quoted
+>    argument gets swallowed as the window title; without `/D`, `start` uses cmd.exe's own
+>    directory instead of the one you asked for.
+> 2. That wrapping `cmd.exe` must **not** be `detached` (see `consoleLaunch` forwarding
+>    `needsConsole`). Otherwise it is a `DETACHED_PROCESS` too, and `start` can only create its
+>    window inside a hidden console — layer 1 alone still shows nothing. Conversely, when it is not
+>    detached, Windows allocates `cmd.exe` a fresh **visible** console and `start` spawns the target
+>    window from it.
+>
+> The verification method has its own traps: count **visible `ConsoleWindowClass` windows**.
+> `MainWindowHandle` cannot see console windows (they belong to conhost, not the console process);
+> Windows Terminal turns newly started terminals into **new tabs**, so the top-level window count
+> stays flat; and A/B testing `detached` by hand from a parent that *has* a console will always
+> "show a window" for both — it must be verified inside a host that has **no console**, like DSH.
+
 How "which programs here can act as a shell" is decided: candidates are filtered by **whether they
 can consume a command string**. `cmd.exe`, `powershell.exe`, and `wt.exe` can. **MobaXterm can't** —
 it is a terminal emulator whose command-line flags only mean its own things (`-newtab` and friends),

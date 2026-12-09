@@ -141,6 +141,43 @@ test('★ 控制台窗口：没有 cwd 时不硬塞 /D（否则 start 会把下�
   assert.match(line, /^start "" cmd\.exe \/k$/)
 })
 
+test('★ 要窗口的计划绝不能 detached（DETACHED_PROCESS = 隐藏控制台，进程活窗口不出现）', () => {
+  // 这条是本轮「git-bash / powershell 打不开」的直接原因。
+  // detached:true 在 Windows 上就是 DETACHED_PROCESS —— 新进程**拿不到**可见控制台，
+  // 于是 `cmd /c start` 只能在那个隐藏控制台里造窗口，用户看到的是「点了没反应」。
+  // 而 detached:false 会继承父进程控制台（Electron 宿主没有），所以也不是答案 ——
+  // 真正的答案是「不 detached + 外层 cmd /c start」（wrap 之后父进程是那个 cmd，
+  // 它自己有控制台，start 才有窗口可造）。
+  const term = { ok: true, file: 'cmd.exe', args: ['/c', 'start "" x'], verbatim: true, needsConsole: true }
+  assert.equal(spawnOptionsFor(term).detached, false, '★ 要窗口 → 不 detached')
+  assert.equal(spawnOptionsFor(term).windowsHide, false, '隐藏窗口就白干了')
+
+  // 反面：普通程序仍然 detached（父进程退出不连累它），别一刀切成 false
+  const gui = { ok: true, file: 'Code.exe', args: ['D:\\a'] }
+  assert.equal(spawnOptionsFor(gui).detached, true, '★ 不要窗口 → 照旧 detached')
+})
+
+test('★ consoleLaunch 必须把 needsConsole 传下去（不传 = 上一条的修复完全失效）', () => {
+  // 为什么单独一条：`launchFor` 把 plan 换成 cmd 包装层，
+  // 而 `spawnOptionsFor` 只认 plan.needsConsole。包装层漏掉这个字段时，
+  // 上面那条 detached 断言照样绿（它手写了 needsConsole），真机才炸。
+  const wrapped = consoleLaunch({ file: 'powershell.exe', args: ['-NoExit'], cwd: 'D:\\work\\proj' })
+  assert.equal(wrapped.needsConsole, true, '★ 包装层要保留 needsConsole')
+  assert.equal(spawnOptionsFor(wrapped).detached, false, '端到端：换路之后也不 detached')
+
+  // 从真 plan 走一遍，确认整条链（buildOpenPlan → launchFor → spawnOptionsFor）
+  const plan = buildOpenPlan({
+    platform: 'win32',
+    type: 'folder',
+    target: 'D:\\work\\proj',
+    opener: { label: 'Git Bash', cmd: 'C:\\Program Files\\Git\\bin\\bash.exe', args: ['-i'] },
+  })
+  const opts = spawnOptionsFor(launchFor(plan, 'win32'))
+  assert.equal(opts.detached, false, '★ 目录 + git-bash 全链路口径一致')
+  const wrapped2 = launchFor(plan, 'win32')
+  assert.match(String(wrapped2.args?.[1] || ''), /start ""/, '走的是 cmd /c start')
+})
+
 test('★ 只有 needsConsole 的计划才换路（GUI 程序不该多闪一个黑框）', () => {
   // 这一组同时守两件事：
   //   ① 标记是哪个分支打的 —— 目录+终端才标 needsConsole，开文档不标；
