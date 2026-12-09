@@ -281,7 +281,7 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 这两层根本用不到浏览器：
 
 ```powershell
-node scripts/dev.mjs          # 全绿约 15 秒：静态契约 + 563 个用例
+node scripts/dev.mjs          # 全绿约 28 秒：静态契约 + 606 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js（含语法与契约检查）
@@ -297,6 +297,7 @@ node scripts/shots.mjs --keep # 拿你库里的真实内容重拍预览图，一
 别的都不允许为了浏览器付费。
 
 这页是主 README（中文）；英文版见 [`README_EN.md`](./README_EN.md)。
+每个版本改了什么、为什么改，见 [`docs/CHANGELOG.md`](./docs/CHANGELOG.md)。
 长篇工程笔记（测试分层、为什么不用 `node --test`、会动数据脚本的安全门、
 一个查了很久的缓存 bug）放在发布包外面，不随 npm 包发出去。
 

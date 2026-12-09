@@ -326,7 +326,7 @@ The loop is deliberately much faster than the workbench-hub one (191 suites / 48
 wrong", and neither layer needs a browser:
 
 ```powershell
-node scripts/dev.mjs          # everything green in ~15 s: static contracts + 563 cases
+node scripts/dev.mjs          # everything green in ~28 s: static contracts + 606 cases
 node scripts/dev.mjs --watch  # rerun on save
 node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)
@@ -342,9 +342,10 @@ with fake `req`/`res` (no port), UI *logic* through a mini React in Node, and ex
 Playwright scripts to prove the panel really mounts — nothing else gets to pay for a browser.
 
 The Chinese README is the primary one ([`README.md`](./README.md)); this page is its English
-translation. The long engineering notes (test taxonomy, why not `node --test`, the
-destructive-script guard, a caching bug that took a while) are kept outside the published
-package.
+translation. What changed in each version, and why, is in
+[`docs/CHANGELOG.md`](./docs/CHANGELOG.md) (Chinese). The long engineering notes (test taxonomy,
+why not `node --test`, the destructive-script guard, a caching bug that took a while) are kept
+outside the published package.
 
 ---
 
