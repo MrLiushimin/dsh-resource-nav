@@ -477,7 +477,7 @@ test('★ wellKnownTerminals：从 PATH 反推 Git 的安装根（装在哪个�
   try {
     // 本机 Git 在 D 盘，PATH 里是 D:\Program Files\Git\cmd
     process.env.PATH = 'D:\\Program Files\\Git\\cmd;C:\\Windows\\System32'
-    const out = wellKnownTerminals({ platform: 'win32' })
+    const out = wellKnownTerminals({ platform: 'win32', mustExist: false })
     const gb = out.filter((x) => x.label === 'Git Bash')
     assert.ok(gb.length > 0, '本机 PATH 有 Git\cmd，应该推出至少一条 Git Bash')
     for (const g of gb) {
@@ -489,22 +489,29 @@ test('★ wellKnownTerminals：从 PATH 反推 Git 的安装根（装在哪个�
 })
 
 /**
- * 只会写死 C 盘的老实现，在这条用例下必挂：
- * 把 PATH 换成 Z 盘（不存在），老实现仍会去试 %ProgramFiles%\Git\git-bash.exe，
- * 推出来的是 C 盘路径；新实现推出来的是 Z 盘路径（随后被 existsLoose 挡掉）。
- * 判据用「推出来的路径里不许出现 C:\Program Files\Git」。
+ * 只会写死 C 盘的老实现，在这条用例下必挂。
+ *
+ * 老实现只有那张硬编码表（`%ProgramFiles%\Git\...` 等等），没有从 PATH 反推；
+ * 新实现会把 PATH 里的 `Z:\Somewhere\Git\cmd` 反推成 `Z:\Somewhere\Git\bin\bash.exe`。
+ *
+ * 判据用「Z 盘路径必须出现」—— **不能用**「C 盘路径不许出现」。
+ * 后者在 Linux 宿主上会误报：那里 `mustExist` 为 false（不做存在性校验），
+ * 表里那条 `C:\Program Files\Git\bin\bash.exe` 会照常留下，而它本来就在设计里
+ * （那是 Git 的默认安装位置）。CI 的 ubuntu runner 就这么红过一次。
+ * 前一种判据与宿主无关，而且正好抓住「去掉 PATH 反推」这个变异。
  */
 test('★ wellKnownTerminals：安装根跟着 PATH 走，不写死 C 盘', () => {
   const saved = process.env.PATH
   try {
     process.env.PATH = 'Z:\\Somewhere\\Git\\cmd'
-    const out = wellKnownTerminals({ platform: 'win32' })
-    for (const g of out.filter((x) => x.label === 'Git Bash')) {
-      assert.ok(
-        !/^c:\\program files\\git[\\/]/i.test(g.cmd),
-        '不该还推出 C 盘 Git（PATH 里根本没有它）：' + g.cmd,
-      )
-    }
+    const out = wellKnownTerminals({ platform: 'win32', mustExist: false })
+    const fromZ = out.filter((x) => /^z:\\somewhere\\git\\bin\\bash\.exe$/i.test(x.cmd))
+    assert.ok(
+      fromZ.length > 0,
+      'PATH 里的 Z:\\Somewhere\\Git\\cmd 必须被反推成 Z 盘的 Git Bash：' +
+        JSON.stringify(out.map((x) => x.cmd)),
+    )
+    assert.equal(fromZ[0].label, 'Git Bash')
   } finally {
     process.env.PATH = saved
   }
@@ -521,7 +528,7 @@ test('★ wellKnownTerminals：Git Bash 绝不能是 git-bash.exe（GUI wrapper 
   const saved = process.env.PATH
   try {
     process.env.PATH = saved + ';D:\\Program Files\\Git\\cmd'
-    const out = wellKnownTerminals({ platform: 'win32' })
+    const out = wellKnownTerminals({ platform: 'win32', mustExist: false })
     for (const g of out.filter((x) => x.label === 'Git Bash')) {
       assert.doesNotMatch(g.cmd, /git-bash\.exe$/i, '不该出现 gui wrapper：' + g.cmd)
     }
@@ -534,7 +541,7 @@ test('★ wellKnownTerminals：不管 PATH 怎么脏，产出的 cmd 都不能�
   const saved = process.env.PATH
   try {
     process.env.PATH = 'Q:\\Tools\\PowerShell\\7;;;' + saved
-    const out = wellKnownTerminals({ platform: 'win32' })
+    const out = wellKnownTerminals({ platform: 'win32', mustExist: false })
     for (const a of out) {
       assert.ok(a.cmd && typeof a.cmd === 'string', '每条候选都得有 cmd')
       assert.ok(!a.cmd.startsWith('\\'), '不该出现以反斜杠开头的拼接残渣：' + a.cmd)
@@ -656,7 +663,7 @@ test('★ wellKnownTerminals：PATH 用分号切，不能被盘符里的冒号�
   const saved = process.env.PATH
   try {
     process.env.PATH = 'D:\\Program Files\\Git\\cmd;C:\\tools\\Git\\bin'
-    const out = wellKnownTerminals({ platform: 'win32' })
+    const out = wellKnownTerminals({ platform: 'win32', mustExist: false })
     const gb = out.filter((x) => x.label === 'Git Bash')
     assert.ok(gb.length >= 1, '两段 PATH 都该推出 Git Bash：' + JSON.stringify(out.map((x) => x.cmd)))
     for (const g of gb) {

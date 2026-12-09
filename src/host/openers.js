@@ -696,14 +696,18 @@ function existsLoose(p) {
  * 做「装了哪些 Windows 终端」的推导本来就是个假设检验（测试就是这么用的）。
  * 真机上不传这个参数，行为和以前完全一样（照旧只列真实存在的）。
  *
- * @param {{ platform?: string }} [opts]
+ * @param {{ platform?: string, mustExist?: boolean }} [opts]
+ *   platform   —— 按哪个平台的语义推导这张表（默认真宿主）
+ *   mustExist  —— 要不要做存在性校验。默认「真宿主是 Windows 才做」：
+ *                 非 Windows 上一个盘符路径必然不存在，做校验等于把整张表滤空。
+ *                 测试想验「推导逻辑」时显式传 false，就与宿主彻底无关了。
  */
-export function wellKnownTerminals({ platform } = {}) {
+export function wellKnownTerminals({ platform, mustExist } = {}) {
   const host = platform || process.platform
   // 不是 Windows 宿主、也没被要求按 Windows 推导 —— 这张表整体不成立
   if (host !== 'win32') return []
   // 只有「在真的 Windows 上跑」才做存在性校验；跨平台推导时一律放行
-  const mustExist = process.platform === 'win32'
+  const checkExists = typeof mustExist === 'boolean' ? mustExist : process.platform === 'win32'
   const env = process.env
   const local = env.LOCALAPPDATA || ''
   const roaming = env.APPDATA || ''
@@ -779,7 +783,7 @@ export function wellKnownTerminals({ platform } = {}) {
     if (!cmd || cmd.startsWith('\\') || cmd.startsWith('/')) continue
     if (seen.has(cmd.toLowerCase())) continue
     let ok = false
-    if (!mustExist) ok = true
+    if (!checkExists) ok = true
     else {
       try { ok = existsLoose(cmd) } catch { ok = false }
     }
