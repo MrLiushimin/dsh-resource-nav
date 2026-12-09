@@ -1,219 +1,195 @@
-# dsh-resource-nav · resource board for DeepSeek Harness
+# dsh-resource-nav · 资源导航
 
-🌏 [中文](./README_ZH.md) · **English**
+🌏 **中文** · [English](./README_EN.md)
 
-One sidebar entry in DSH that holds **URLs, files, folders, apps, text snippets and commands**
-in a single infinitely nestable group tree: tag them, search them, drag them around, and open
-any of them with one click. Each item can also name **its own opener** instead of being stuck
-with the system default.
+给 DeepSeek Harness 用的侧栏入口：把**网址、文件、文件夹、应用、文本片段、命令**收进一棵
+可无限嵌套的分组树里，打标签、搜索、拖着排序，点一下就打开。每个条目还能单独指定
+「用哪个程序打开」，不必死守系统默认。
 
-It is a *fixed navigation board* in the spirit of Beekmark or browser bookmarks — not a
-keyboard-first launcher like Raycast. You look at it, you see everything, you click.
+定位上更接近 Beekmark / 浏览器书签那种**固定导航看板**，不是 Raycast 的「唤起→搜索→执行」。
+你看着它，一览无余，点一下就开。
 
-![Board view: a group tree on the left, resource cards on the right](dist/preview-board.png)
+![看板视图：左栏分组树，右侧资源卡片](dist/preview-board.png)
 
 ---
 
-## What it is / what it is not
+## 它是什么 / 不是什么
 
-| It is | It is not |
+| 是 | 不是 |
 | --- | --- |
-| A permanent DSH sidebar entry — open a project folder, a reference URL or a start script without leaving the conversation | A global keyboard launcher (use Raycast / PowerToys Run for that) |
-| Mixed storage: URL / file / folder / app / text / command in one tree | A URL-only bookmark plugin, or a file-only bookmark plugin |
-| Unlimited nesting + tags + drag reordering + pinning | A file manager (deleting and renaming files is still Explorer's job) |
-| Per-item "open with another program" | A content index / full-text search (it searches titles, paths, notes, tags) |
-| A single JSON file you can export, import, or keep in git | A cloud sync service |
+| DSH 左侧栏常驻入口 —— 在会话旁边就能点开项目目录、参考网址、启动脚本 | 全局键盘启动器（那用 Raycast / PowerToys Run） |
+| 混合收纳：网址 / 文件 / 文件夹 / 应用 / 文本 / 命令，一棵树里 | 只收网址的书签插件，或只收文件的书签插件 |
+| 无限层级 + 标签 + 拖拽排序 + 置顶 | 文件管理器（删文件、重命名仍旧是资源管理器的活） |
+| 每条资源可选「用别的程序打开」 | 内容索引 / 全文搜索（这里只搜标题、路径、备注、标签） |
+| 单文件 JSON，可以整体导出、导入、放 git | 云同步服务 |
 
 ---
 
-## Install
+## 安装
 
 ```powershell
-# As a standalone DSH plugin (this folder *is* the package; link-install, edits apply live)
+# 装成独立 DSH 插件（本目录就是插件包，link 安装，改代码即生效）
 dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 
-# A "资源导航" entry appears in the left sidebar.
-# pnpm also writes it into the profile's dsh.profile.bundles, and DSH hot-mounts the new
-# slot — measured: no process restart needed, it is there as soon as install finishes.
+# 左侧栏出现「资源导航」。
+# pnpm 安装时会把它同时写进 profile 的 dsh.profile.bundles，DSH 热装载新的插入点 ——
+# 实测不需要重启进程，装完就有。
 ```
 
-Both hosts are supported and independent of each other:
+两种宿主都支持，互不影响：
 
-- **Standalone DSH plugin** — backend prefix `/resource-nav`, data in
-  `%DSH_HOME%\resource-nav\state.json`.
-- **Inside a workbench hub** — the hub copies/links the plugin into
-  `~/.dsh/workbench-hub/plugins/`, routes go through
-  `/workbench-hub/plugin/<id>/resource-nav`, and data is isolated into
-  `~/.dsh/workbench-hub/data/<id>/plugin-home/resource-nav/state.json`.
-  The hub copy and the outer copy are **two separate datasets**, which is the whole point
-  of the hub.
+- **独立 DSH 插件**：后端前缀 `/resource-nav`，数据存 `%DSH_HOME%\resource-nav\state.json`。
+- **工作台集合内**：集合把插件复制/链接进 `~/.dsh/workbench-hub/plugins/`，路由走
+  `/workbench-hub/plugin/<id>/resource-nav`，数据被隔离到
+  `~/.dsh/workbench-hub/data/<id>/plugin-home/resource-nav/state.json`。
+  集合里那份和外面的那份是**两套数据**，这正是集合的设计前提。
 
-To add it to a hub: *Add workbench → enter the directory*, or
-`POST /workbench-hub/hub/add-plugin {"entryPath":"D:\\work\\dsh-resource-nav"}`.
+放进集合：*添加工作台 → 填目录*，或
+`POST /workbench-hub/hub/add-plugin {"entryPath":"D:\\work\\dsh-resource-nav"}`。
 
 ---
 
-## What you get
+## 有什么
 
-### Six kinds of resource
+### 六种资源类型
 
-| Type | Target | Click does |
+| 类型 | 目标填什么 | 点一下做什么 |
 | --- | --- | --- |
-| 🌐 URL | `https://…` | Opens in the default / your chosen browser |
-| 📄 File | full path | Opens with the system default, or the app you picked |
-| 📁 Folder | full path | Opens in Explorer / Finder |
-| 🚀 App | exe / `.lnk` / bundle | Launches it, optionally with arguments |
-| ✎ Text | any text, may contain images and newlines | Copies it to the clipboard |
-| ⌘ Command | a full command line | Runs it in a terminal |
+| 🌐 网址 | `https://…` | 用默认浏览器 / 你指定的浏览器打开 |
+| 📄 文件 | 完整路径 | 用系统默认程序，或你指定的程序打开 |
+| 📁 文件夹 | 完整路径 | 在资源管理器 / Finder 里打开 |
+| 🚀 应用 | exe / `.lnk` / bundle | 启动它，可以带参数 |
+| ✎ 文本 | 任意文本，可以含图和换行 | 复制到剪贴板 |
+| ⌘ 命令 | 一条完整命令行 | 在终端里执行 |
 
-Any item can override its opener. Pick from the apps actually installed on the machine, or
-type a command yourself; the ones you pick get ranked to the front next time.
+任何条目都能覆盖自己的打开程序。可以从**真正装在这台机器上的应用**里挑，也可以自己手填命令；
+挑过的下次会排到候选前面。
 
-### Eight starter groups — deletable, and restorable without touching your own work
+### 八个默认分组 —— 能删，也能补回来，但绝不动你自己的东西
 
-A brand-new library opens with **Projects / Tools / Bookmarks bar / Directories / Files /
-Text / Frequently used sites / Spare** already there, so a first-time user is not staring at
-an empty tree wondering what a group even is. Three rules make this safe rather than
-annoying:
+全新的库打开就有 **项目 / 工具 / 书签栏 / 目录 / 文件 / 文本 / 常用网站 / 备用**，
+新用户不至于对着空树发愣、不知道「分组」是干什么的。三条规矩让它安全而不烦人：
 
-- They are **ordinary groups** — no system flag, no special privileges. Delete them freely.
-- Deleting them does **not** make them grow back on the next read. Only an empty library
-  gets them, plus an explicit *Restore default groups*.
-- *Restore* **only adds the ones that are missing** and never edits a field on a group that
-  already exists (matched by id *or* by same-name-under-the-same-parent). If you renamed or
-  re-iconed one of them, restoring will not quietly undo it — which is what makes it safe to
-  press twice.
+- 它们是**普通分组**，没有系统标记、没有特权。想删就删。
+- 删掉之后不会在下次读盘时长回来。只有空库，以及你显式点「还原默认分组」才有。
+- 「还原」**只补缺的那几个**，已经存在的一个字段都不改（按 id **或**「同父同名」判重）。
+  你改过的名字、换过的图标，还原不会悄悄改回去 —— 这才是它敢被点第二次的原因。
 
-### Groups, tags, search, views
+### 分组、标签、搜索、视图
 
-Unlimited nesting, drag to reorder inside a group or to move between groups, pinning,
-per-group collapse state that is remembered, and a search box that looks at title, path,
-note and tags. Selecting a parent group shows its subtree **segmented by child group** on
-the right — a flat list would leave you unable to tell which subgroup an item belongs to.
+无限嵌套；拖拽可以在组内排序，也可以拖进别的组；有置顶；每个分组的折叠状态会被记住；
+搜索框看标题、路径、备注、标签。选中父分组时，右侧**按子分组分段**显示整个子树 ——
+拍平成一列会让人分不清哪条属于哪个子组。
 
-![List view](dist/preview-list.png)
+![列表视图](dist/preview-list.png)
 
-![Four levels of nesting in the left column](dist/preview-node.png)
+![左栏四层嵌套](dist/preview-node.png)
 
-![Searching groups from the left column](dist/preview-side-search.png)
+![左栏搜分组](dist/preview-side-search.png)
 
-Batch operations (retag, move, delete) run on a multi-select rather than a second modal.
-Duplicate detection refuses to let the same target sneak in twice.
-Sorting can be manual (your drag order) or by recent use.
+批量操作（改标签、移动、删除）走多选，不另开一套弹窗。查重会拦住同一个目标被悄悄存两份。
+排序可以按手动顺序（你拖出来的），也可以按最近打开。
 
-### Rich text without a single dependency
+### 富文本，零依赖
 
-Text items hold images and multiple lines. There is no markdown library and no rich-text
-editor package in here: the client bundle is a bare script loaded through
-`new Function(source)` with no module system, so a third-party editor was never an option.
-Instead images are stored on the backend under content-hashed names and referenced as
-`![alt](asset:<16 hex>.png)`; the editor keeps a plain `<textarea>` on purpose, which buys
-system undo/redo and IME behaviour for free.
+文本条目能放图、能多行。这里没有任何 markdown 库，也没有富文本编辑器包：
+客户端 bundle 是一个 `new Function(source)` 加载的裸脚本、没有模块系统，
+第三方编辑器从一开始就不可能。于是图存在后端、按内容哈希命名，
+正文里写 `![alt](asset:<16 位 hex>.png)`；编辑器**故意**保留 `<textarea>`，
+白拿系统级撤销重做和输入法行为。
 
-Right-click gives you *copy as one tall image* for the apps that strip HTML out of the
-clipboard, *copy rich* for the ones that keep it, and *view full text* — while a plain left
-click stays "copy this".
+右键给你「复制成整段图」（给会剥掉 HTML 的软件用）、「复制富文本」（给能识图的软件用）、
+「看全文」；而普通左键始终是「点一下就复制」。
 
-### Import and export that never silently overwrite
+### 导入导出：绝不粗暴覆盖
 
-- **Full backup** — the whole library as one JSON file.
-- **Export a selection** — tick groups (whole subtree comes along) and/or individual items.
-  A child you did not tick does not get dropped, it gets lifted to the top level and is
-  counted so you know it happened.
-- **Import** — first a preview that computes the whole plan *without writing anything*, then
-  a per-row decision: **skip / overwrite / add under a new name** (`X (2)`, like Explorer's
-  file copy). Merge-same-named-groups is opt-in and only applies within one parent.
-- **Browser bookmarks** — read Chrome / Edge / Brave `Bookmarks` files directly (multiple
-  profiles, multiple files at once), or paste a bookmarks HTML file. The folder structure
-  becomes the group tree; you choose the parent group or leave it at the top level.
-- **Export to bookmarks HTML** — a real `Bookmarks`-compatible file, folder and item order
-  interleaved exactly as in the tree so a round trip does not reshuffle anything.
+- **全量备份** —— 整个库一个 JSON。
+- **挑着导出** —— 勾分组（连同整棵子树）和/或单条资源。没勾的子分组不会被丢掉，
+  会被提到最外层，并且**计数告诉你发生了这件事**。
+- **导入** —— 先出一份「只算不写」的预览，然后逐条决定：**跳过 / 覆盖 / 改名新增**
+  （`X (2)`，和资源管理器复制文件一个逻辑）。「同名分组合并」是勾选项，且只在同一个父下生效。
+- **浏览器书签** —— 直接读 Chrome / Edge / Brave 的 `Bookmarks` 文件（多 profile、
+  可一次选多份），也可以粘一份书签 HTML。里面的目录结构就是分组树；父分组选或不选都行。
+- **导出成书签 HTML** —— 真正的 `Bookmarks` 兼容文件，文件夹与条目按树里的顺序混排，
+  往返一趟不会打乱任何顺序。
 
-### Interface language
+### 界面语言
 
-Three settings: **Follow DSH** (default — DSH is Chinese, the panel is Chinese; DSH switches
-to English and the panel follows), **Chinese**, or **English**. Every string in the UI, every
-error message and every hint goes through the dictionary. Group names you invent are never
-translated.
+三档：**跟随 DSH**（默认 —— DSH 是中文就是中文，它切英文面板也跟着切）、**中文**、**English**。
+界面上每个字符串、每条报错、每句提示都走字典。你自己起的分组名永远不会被翻译。
 
-### Data safety by design
+### 数据安全上的刻意设计
 
-- One JSON file, written through a single serialized path; a corrupt file is repaired field
-  by field on read instead of throwing.
-- Browser `Bookmarks` files are opened **read-only, never written back** — the browser keeps
-  a checksum and rewrites the whole file while running, so a write there can wipe bookmarks.
-- The bookmarks import endpoint only accepts paths that came back from its own scan; that
-  check is what stops it from being an arbitrary-file-read primitive.
-- Assets are content-addressed and validated against a strict name regex; SVG is refused on
-  purpose (it is XML that can carry script).
-- Scripts that would clear your library must export it to `backups/` **first** and stop,
-  and need an explicit flag to continue.
+- 一个 JSON 文件，只走一条序列化的写入路径；读盘时逐字段修复而不是抛错。
+- 浏览器的 `Bookmarks` 文件**只读，永不写回** —— 浏览器自己带着 checksum、运行时整份重写，
+  往那儿写一次就可能把书签全弄没。
+- 书签导入接口只接受它自己扫描返回过的路径；这条断言就是它不当「任意文件读取器」的唯一防线。
+- 图片按内容寻址，名字过严格正则；**刻意不收 SVG**（它是能带脚本的 XML）。
+- 会清空资源库的脚本必须先导出到 `backups/` 再停下，还得显式加 flag 才继续。
 
 ---
 
-## Screenshots
+## 截图
 
-![Item context menu](dist/preview-menu-item.png)
+![条目右键菜单](dist/preview-menu-item.png)
 
-![Group context menu](dist/preview-menu-node.png)
+![分组右键菜单](dist/preview-menu-node.png)
 
-![Picking from installed apps in the editor](dist/preview-app-picker.png)
+![编辑器里从已安装应用里挑](dist/preview-app-picker.png)
 
-`dist/smoke.png` and `dist/smoke-hub.png` are smoke-test shots produced by
-`scripts/smoke-ui.mjs` and `scripts/smoke-ui-hub.mjs`.
-
----
-
-## Data and privacy
-
-Everything stays on the machine. The plugin adds no network calls, no telemetry, no model
-requests. It reads: its own `state.json`, the assets directory next to it, and — only when
-you explicitly ask for a bookmark import — the browser profile's `Bookmarks` file. Turning
-the plugin off leaves those files untouched and removes only the sidebar entry.
+`dist/smoke.png` 与 `dist/smoke-hub.png` 由 `scripts/smoke-ui.mjs` 与
+`scripts/smoke-ui-hub.mjs` 自动产出。
 
 ---
 
-## Known limits (stated plainly)
+## 数据与隐私
 
-- It indexes titles, paths, notes and tags. It does not read file contents, so there is no
-  full-text search.
-- It never touches the files themselves: no delete, no rename, no move. It only opens.
-- App items are platform-dependent. `.lnk` / `.exe` on Windows; the macOS app scan is a
-  different code path and less exercised; Linux has no "installed apps" scan at all.
-- Nesting depth is unlimited, but rendering gets slow past a few thousand nodes.
-- Opening things is done by the host process with your user environment, so *anything you
-  put in here can be launched with one click* — that is the feature, and also the risk.
+一切都在本机。插件不加任何网络请求、没有埋点、不发模型请求。它只读：自己的 `state.json`、
+旁边的 assets 目录，以及 —— **只在你明确点「导入浏览器书签」时** —— 浏览器 profile 里的
+`Bookmarks` 文件。关掉插件这些文件一个字节都不动，只是侧栏入口消失。
 
 ---
 
-## Developing
+## 边界与已知限制（如实说明）
 
-The loop is deliberately much faster than the workbench-hub one (191 suites / 4827 items /
-200 s plus Electron and CDP). Most mistakes here are "the logic is wrong" or "the contract is
-wrong", and neither layer needs a browser:
+- 只索引标题、路径、备注、标签，不读文件内容，所以没有全文搜索。
+- 不碰文件本身：不删、不改名、不移动，只做「打开」。
+- 应用条目依赖平台。Windows 上 `.lnk` / `.exe`；macOS 的应用扫描是另一条代码路径、
+  练得少；Linux 根本没有「已安装应用」扫描。
+- 层级不设上限，但几千个节点之后渲染会变慢。
+- 打开动作由宿主机带着你的用户环境执行 —— 放进来的一切都能一键启动。
+  这是功能，同时也是风险。
+
+---
+
+## 开发
+
+这条流水线刻意比 workbench-hub 那套快得多（那边 191 套 / 4827 项 / 200 秒，
+还要起 Electron 做 CDP）。这里绝大多数改动的错误层次是「逻辑算错了」和「契约写错了」，
+这两层根本用不到浏览器：
 
 ```powershell
-node scripts/dev.mjs          # everything green in ~15 s: static contracts + 533 cases
-node scripts/dev.mjs --watch  # rerun on save
-node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
-node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)
-node scripts/build-host.mjs   # src/**/*.js -> dist/host.js (single-file backend bundle)
-node scripts/verify.mjs       # static contracts only (~60 ms)
-node scripts/test.mjs         # logic tests only
-node scripts/smoke-ui.mjs     # one real-browser pass on the standalone plugin
-node scripts/shots.mjs --keep # regenerate preview images from your real data, touching nothing
+node scripts/dev.mjs          # 全绿约 15 秒：静态契约 + 533 个用例
+node scripts/dev.mjs --watch  # 改文件自动重跑
+node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测
+node scripts/build-client.mjs # dist/client.src.js -> dist/client.js（含语法与契约检查）
+node scripts/build-host.mjs   # src/**/*.js -> dist/host.js（单文件后端产物）
+node scripts/verify.mjs       # 只跑静态契约（约 60ms）
+node scripts/test.mjs         # 只跑逻辑测试
+node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件
+node scripts/shots.mjs --keep # 拿你库里的真实内容重拍预览图，一个字都不改
 ```
 
-Four layers, cheapest first: pure functions (no process), route handlers invoked in-process
-with fake `req`/`res` (no port), UI *logic* through a mini React in Node, and exactly two
-Playwright scripts to prove the panel really mounts — nothing else gets to pay for a browser.
+四层，从便宜到贵：纯函数（不起进程）、进程内直调路由 handler（假 `req`/`res`，不监听端口）、
+用迷你 React 在 Node 里测界面**逻辑**、以及只有两个 Playwright 脚本证明面板真能挂载 ——
+别的都不允许为了浏览器付费。
 
-The Chinese README is a translation of this page; the long engineering notes (test taxonomy,
-why not `node --test`, the destructive-script guard, a caching bug that took a while) are
-kept outside the published package.
+这页是主 README（中文）；英文版见 [`README_EN.md`](./README_EN.md)。
+长篇工程笔记（测试分层、为什么不用 `node --test`、会动数据脚本的安全门、
+一个查了很久的缓存 bug）放在发布包外面，不随 npm 包发出去。
 
 ---
 
-## License
+## 许可
 
-MIT © 2026 MrLiushimin. See [LICENSE](./LICENSE).
+MIT © 2026 MrLiushimin，见 [LICENSE](./LICENSE)。

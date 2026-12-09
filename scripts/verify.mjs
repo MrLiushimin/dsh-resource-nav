@@ -218,10 +218,10 @@ const collectRef = (abs) => {
   try { refTexts.push(fs.readFileSync(abs, 'utf8')) } catch { /* 读不到跳过 */ }
 }
 collectRef(path.join(ROOT, 'README.md'))
-// README_ZH.md 是 README.md 的中文版，也是交付物（`files` 里会带出去）。
-// 它引的图同样算「被引用」—— 否则中文版写了一句英文版没提的图名,
+// README_EN.md 是主 README（中文）的英文版，也是交付物（`files` 里会带出去）。
+// 它引的图同样算「被引用」—— 否则英文版写了一句中文版没提的图名,
 // 那张图就会被判成孤儿，明明有人在用。
-collectRef(path.join(ROOT, 'README_ZH.md'))
+collectRef(path.join(ROOT, 'README_EN.md'))
 collectRef(path.join(ROOT, 'package.json'))
 for (const dir of ['docs', 'src', 'scripts', 'test']) {
   const abs = path.join(ROOT, dir)

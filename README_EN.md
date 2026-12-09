@@ -1,0 +1,220 @@
+# dsh-resource-nav · resource board for DeepSeek Harness
+
+🌏 [中文](./README.md) · **English**
+
+One sidebar entry in DSH that holds **URLs, files, folders, apps, text snippets and commands**
+in a single infinitely nestable group tree: tag them, search them, drag them around, and open
+any of them with one click. Each item can also name **its own opener** instead of being stuck
+with the system default.
+
+It is a *fixed navigation board* in the spirit of Beekmark or browser bookmarks — not a
+keyboard-first launcher like Raycast. You look at it, you see everything, you click.
+
+![Board view: a group tree on the left, resource cards on the right](dist/preview-board.png)
+
+---
+
+## What it is / what it is not
+
+| It is | It is not |
+| --- | --- |
+| A permanent DSH sidebar entry — open a project folder, a reference URL or a start script without leaving the conversation | A global keyboard launcher (use Raycast / PowerToys Run for that) |
+| Mixed storage: URL / file / folder / app / text / command in one tree | A URL-only bookmark plugin, or a file-only bookmark plugin |
+| Unlimited nesting + tags + drag reordering + pinning | A file manager (deleting and renaming files is still Explorer's job) |
+| Per-item "open with another program" | A content index / full-text search (it searches titles, paths, notes, tags) |
+| A single JSON file you can export, import, or keep in git | A cloud sync service |
+
+---
+
+## Install
+
+```powershell
+# As a standalone DSH plugin (this folder *is* the package; link-install, edits apply live)
+dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
+
+# A "资源导航" entry appears in the left sidebar.
+# pnpm also writes it into the profile's dsh.profile.bundles, and DSH hot-mounts the new
+# slot — measured: no process restart needed, it is there as soon as install finishes.
+```
+
+Both hosts are supported and independent of each other:
+
+- **Standalone DSH plugin** — backend prefix `/resource-nav`, data in
+  `%DSH_HOME%\resource-nav\state.json`.
+- **Inside a workbench hub** — the hub copies/links the plugin into
+  `~/.dsh/workbench-hub/plugins/`, routes go through
+  `/workbench-hub/plugin/<id>/resource-nav`, and data is isolated into
+  `~/.dsh/workbench-hub/data/<id>/plugin-home/resource-nav/state.json`.
+  The hub copy and the outer copy are **two separate datasets**, which is the whole point
+  of the hub.
+
+To add it to a hub: *Add workbench → enter the directory*, or
+`POST /workbench-hub/hub/add-plugin {"entryPath":"D:\\work\\dsh-resource-nav"}`.
+
+---
+
+## What you get
+
+### Six kinds of resource
+
+| Type | Target | Click does |
+| --- | --- | --- |
+| 🌐 URL | `https://…` | Opens in the default / your chosen browser |
+| 📄 File | full path | Opens with the system default, or the app you picked |
+| 📁 Folder | full path | Opens in Explorer / Finder |
+| 🚀 App | exe / `.lnk` / bundle | Launches it, optionally with arguments |
+| ✎ Text | any text, may contain images and newlines | Copies it to the clipboard |
+| ⌘ Command | a full command line | Runs it in a terminal |
+
+Any item can override its opener. Pick from the apps actually installed on the machine, or
+type a command yourself; the ones you pick get ranked to the front next time.
+
+### Eight starter groups — deletable, and restorable without touching your own work
+
+A brand-new library opens with **Projects / Tools / Bookmarks bar / Directories / Files /
+Text / Frequently used sites / Spare** already there, so a first-time user is not staring at
+an empty tree wondering what a group even is. Three rules make this safe rather than
+annoying:
+
+- They are **ordinary groups** — no system flag, no special privileges. Delete them freely.
+- Deleting them does **not** make them grow back on the next read. Only an empty library
+  gets them, plus an explicit *Restore default groups*.
+- *Restore* **only adds the ones that are missing** and never edits a field on a group that
+  already exists (matched by id *or* by same-name-under-the-same-parent). If you renamed or
+  re-iconed one of them, restoring will not quietly undo it — which is what makes it safe to
+  press twice.
+
+### Groups, tags, search, views
+
+Unlimited nesting, drag to reorder inside a group or to move between groups, pinning,
+per-group collapse state that is remembered, and a search box that looks at title, path,
+note and tags. Selecting a parent group shows its subtree **segmented by child group** on
+the right — a flat list would leave you unable to tell which subgroup an item belongs to.
+
+![List view](dist/preview-list.png)
+
+![Four levels of nesting in the left column](dist/preview-node.png)
+
+![Searching groups from the left column](dist/preview-side-search.png)
+
+Batch operations (retag, move, delete) run on a multi-select rather than a second modal.
+Duplicate detection refuses to let the same target sneak in twice.
+Sorting can be manual (your drag order) or by recent use.
+
+### Rich text without a single dependency
+
+Text items hold images and multiple lines. There is no markdown library and no rich-text
+editor package in here: the client bundle is a bare script loaded through
+`new Function(source)` with no module system, so a third-party editor was never an option.
+Instead images are stored on the backend under content-hashed names and referenced as
+`![alt](asset:<16 hex>.png)`; the editor keeps a plain `<textarea>` on purpose, which buys
+system undo/redo and IME behaviour for free.
+
+Right-click gives you *copy as one tall image* for the apps that strip HTML out of the
+clipboard, *copy rich* for the ones that keep it, and *view full text* — while a plain left
+click stays "copy this".
+
+### Import and export that never silently overwrite
+
+- **Full backup** — the whole library as one JSON file.
+- **Export a selection** — tick groups (whole subtree comes along) and/or individual items.
+  A child you did not tick does not get dropped, it gets lifted to the top level and is
+  counted so you know it happened.
+- **Import** — first a preview that computes the whole plan *without writing anything*, then
+  a per-row decision: **skip / overwrite / add under a new name** (`X (2)`, like Explorer's
+  file copy). Merge-same-named-groups is opt-in and only applies within one parent.
+- **Browser bookmarks** — read Chrome / Edge / Brave `Bookmarks` files directly (multiple
+  profiles, multiple files at once), or paste a bookmarks HTML file. The folder structure
+  becomes the group tree; you choose the parent group or leave it at the top level.
+- **Export to bookmarks HTML** — a real `Bookmarks`-compatible file, folder and item order
+  interleaved exactly as in the tree so a round trip does not reshuffle anything.
+
+### Interface language
+
+Three settings: **Follow DSH** (default — DSH is Chinese, the panel is Chinese; DSH switches
+to English and the panel follows), **Chinese**, or **English**. Every string in the UI, every
+error message and every hint goes through the dictionary. Group names you invent are never
+translated.
+
+### Data safety by design
+
+- One JSON file, written through a single serialized path; a corrupt file is repaired field
+  by field on read instead of throwing.
+- Browser `Bookmarks` files are opened **read-only, never written back** — the browser keeps
+  a checksum and rewrites the whole file while running, so a write there can wipe bookmarks.
+- The bookmarks import endpoint only accepts paths that came back from its own scan; that
+  check is what stops it from being an arbitrary-file-read primitive.
+- Assets are content-addressed and validated against a strict name regex; SVG is refused on
+  purpose (it is XML that can carry script).
+- Scripts that would clear your library must export it to `backups/` **first** and stop,
+  and need an explicit flag to continue.
+
+---
+
+## Screenshots
+
+![Item context menu](dist/preview-menu-item.png)
+
+![Group context menu](dist/preview-menu-node.png)
+
+![Picking from installed apps in the editor](dist/preview-app-picker.png)
+
+`dist/smoke.png` and `dist/smoke-hub.png` are smoke-test shots produced by
+`scripts/smoke-ui.mjs` and `scripts/smoke-ui-hub.mjs`.
+
+---
+
+## Data and privacy
+
+Everything stays on the machine. The plugin adds no network calls, no telemetry, no model
+requests. It reads: its own `state.json`, the assets directory next to it, and — only when
+you explicitly ask for a bookmark import — the browser profile's `Bookmarks` file. Turning
+the plugin off leaves those files untouched and removes only the sidebar entry.
+
+---
+
+## Known limits (stated plainly)
+
+- It indexes titles, paths, notes and tags. It does not read file contents, so there is no
+  full-text search.
+- It never touches the files themselves: no delete, no rename, no move. It only opens.
+- App items are platform-dependent. `.lnk` / `.exe` on Windows; the macOS app scan is a
+  different code path and less exercised; Linux has no "installed apps" scan at all.
+- Nesting depth is unlimited, but rendering gets slow past a few thousand nodes.
+- Opening things is done by the host process with your user environment, so *anything you
+  put in here can be launched with one click* — that is the feature, and also the risk.
+
+---
+
+## Developing
+
+The loop is deliberately much faster than the workbench-hub one (191 suites / 4827 items /
+200 s plus Electron and CDP). Most mistakes here are "the logic is wrong" or "the contract is
+wrong", and neither layer needs a browser:
+
+```powershell
+node scripts/dev.mjs          # everything green in ~15 s: static contracts + 533 cases
+node scripts/dev.mjs --watch  # rerun on save
+node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
+node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)
+node scripts/build-host.mjs   # src/**/*.js -> dist/host.js (single-file backend bundle)
+node scripts/verify.mjs       # static contracts only (~60 ms)
+node scripts/test.mjs         # logic tests only
+node scripts/smoke-ui.mjs     # one real-browser pass on the standalone plugin
+node scripts/shots.mjs --keep # regenerate preview images from your real data, touching nothing
+```
+
+Four layers, cheapest first: pure functions (no process), route handlers invoked in-process
+with fake `req`/`res` (no port), UI *logic* through a mini React in Node, and exactly two
+Playwright scripts to prove the panel really mounts — nothing else gets to pay for a browser.
+
+The Chinese README is the primary one ([`README.md`](./README.md)); this page is its English
+translation. The long engineering notes (test taxonomy, why not `node --test`, the
+destructive-script guard, a caching bug that took a while) are kept outside the published
+package.
+
+---
+
+## License
+
+MIT © 2026 MrLiushimin. See [LICENSE](./LICENSE).
