@@ -1600,7 +1600,13 @@ function emptyState() {
       // 找得到才开这一条很重要：存档里的条目可能已经被删了，
       // 硬把一份旧的抄回来，用户保存时会得到一个孤魂条目。
       openPanel: null,
-      confirmOpen: false,
+      // 曾经有一个 confirmOpen（「每次打开都先问一句」）。
+      // 用户用了一句更清楚的规则把它取代了（m28759）：
+      // 「不是每次选了程序都要提示设置为默认程序，只有编辑/新增的时候可以选默认程序，
+      //   我选择程序只是这一次需要用这个程序打开」。
+      // 于是「问不问」不再是一个可配置项，而是由**入口**决定：
+      // 编辑器里挑程序 → 问「设为默认？」；右键挑程序 → 只用这一次，不问。
+      // 这里不再保留字段：留着就会有人以为它还管用，而界面已经没有开关了。
       // 复制带图正文时，剪贴板里放不放图片字节。
       //
       // 两个取值各有各的代价，而且是互斥的 —— 这不是我们能自己决定的事，
@@ -1955,7 +1961,6 @@ function normalizeState(raw) {
     lastNode: lastNodeOf(s.lastNode, nodeIds),
     scroll: scrollOf(s.scroll),
     openPanel: openPanelOf(s.openPanel, nodeIds, seenItemIds),
-    confirmOpen: Boolean(s.confirmOpen),
     // 只认这三个值，别的一律回落到缺省档 rich。写成白名单而不是
     // `s.clipMode || 'rich'`：存档里出现过 'true' / 1 / 'BOTH' 这类脏值时，
     // 后者会把垃圾值原样带下去，于是每条复制都要在「放不放 png」上抛一次异常。
@@ -6701,7 +6706,7 @@ const __default__ = {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode', 'lang']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'collapsed', 'learned', 'clipMode', 'lang']) {
             if (body[k] === undefined) continue
             if (k === 'lang') {
               // 'auto' 是「跟着 DSH 走」，不是缺一个值。这里不能把 auto 当垃圾

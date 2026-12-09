@@ -1085,7 +1085,7 @@ export default {
           const body = await readBody(req)
           const cur = store.load()
           const settings = { ...cur.settings }
-          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'confirmOpen', 'collapsed', 'learned', 'clipMode', 'lang']) {
+          for (const k of ['view', 'sort', 'theme', 'defaultNodeId', 'lastNode', 'scroll', 'openPanel', 'collapsed', 'learned', 'clipMode', 'lang']) {
             if (body[k] === undefined) continue
             if (k === 'lang') {
               // 'auto' 是「跟着 DSH 走」，不是缺一个值。这里不能把 auto 当垃圾
