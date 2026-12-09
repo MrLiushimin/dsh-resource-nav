@@ -204,6 +204,32 @@ export default {
     // 系统对话框的同步锁：一个面板连点两次会弹两个窗口，第二个藏在第一个后面。
     let picking = false
 
+    /**
+     * 启动时预热一次「已安装的程序」扫描。
+     *
+     * 用户原话（m27882）：「不是每次打开路径都扫描,是安装这个插件或者打开
+     * dsh,或者什么时候需要扫描一下」。三处缺一不可：
+     *   - 装插件 / 打开 DSH → 这里（apply 被调用的那一刻）
+     *   - 刚装完新软件 → 设置页的「重新扫描」
+     *   - 平时 → 候选缓存一分钟
+     *
+     * 为什么用 setTimeout(0) 而不是直接调：apply 期间 DSH 正在装插件、注册
+     * 路由，这时候去跑三个 `reg query`（每个上限 2.5 秒）会把启动拖慢 ——
+     * 而启动慢是用户能直接感觉到的。推迟一拍，让它落在 idle 里。
+     *
+     * 为什么吞掉一切异常：预热失败只意味着「第一次点候选会现场再扫」，
+     * 那本来就是缓存未命中的正常路径。为它抛错等于把可选优化变成启动故障。
+     */
+    const warmTimer = setTimeout(() => {
+      try {
+        dirOpeners({ platform })
+      } catch {
+        /* 预热失败无所谓，候选缺失时会现场再算 */
+      }
+    }, 0)
+    // 插件卸载/热重载时别留一个已经排队的钩子
+    ctx.effect(() => () => clearTimeout(warmTimer), 'dsh-resource-nav: warm opener scan')
+
     const state = () => {
       const s = store.load()
       return {

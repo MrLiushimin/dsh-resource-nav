@@ -539,3 +539,22 @@ test('★ wellKnownTerminals：不管 PATH 怎么脏，产出的 cmd 都不能�
     process.env.PATH = saved
   }
 })
+
+test('★ 预热：apply 里排的那次扫描让第一次问候选变成缓存命中', async () => {
+  // 用户原话（m27882）：「不是每次打开路径都扫描,是安装这个插件或者打开 dsh」
+  // 判据不是「有没有调 dirOpeners」，是「第一次问候选到底快不快」——
+  // 预热没生效时这里要现场跑三个 reg query（每个最多 2.5 秒）。
+  const { mountPlugin } = await import('./helpers/fake-ctx.js')
+  const os = await import('node:os')
+  const fs2 = await import('node:fs')
+  const path2 = await import('node:path')
+  const home = fs2.mkdtempSync(path2.join(os.tmpdir(), 'rn-warm-'))
+  const { call } = await mountPlugin({ dshHome: home })
+  await new Promise((r) => setTimeout(r, 1200))
+  const t0 = Date.now()
+  const r = await call('opener-candidates?dirs=1')
+  const ms = Date.now() - t0
+  assert.equal(r.status, 200)
+  assert.ok((r.json.candidates || []).length > 0, '得真有候选')
+  assert.ok(ms < 800, '第一次问候选应该命中预热缓存，实际 ' + ms + 'ms')
+})
