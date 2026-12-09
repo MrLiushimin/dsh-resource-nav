@@ -95,6 +95,21 @@ npm 支持从 GitHub Actions 用 OIDC 直接发布，短时凭据、不用管 to
    `publish-check.mjs` 查的才是产物（`dist-tags.latest`、版本登记、tarball 可 HEAD），
    退出码 0 才算真发成功。若说 latest 是 `0.0.0-stage`，把**同一版本再发一次**。
 
+### 推 GitHub 连不上时
+
+本机的系统代理在 `127.0.0.1:7890`，但 `git` 没配它，直连 github.com:443 会
+`Failed to connect` / `Connection was reset`。**不要改全局 git 配置**（会影响别的仓库），
+用一次性的：
+
+```powershell
+cd D:\workspace-exercise\deepseek\resource-nav
+git -c http.proxy=http://127.0.0.1:7890 -c https.proxy=http://127.0.0.1:7890 push github main
+```
+
+或者用它：`.\release\push-github.ps1`（自动检测端口，连不通就直连）。
+
+`origin`（私有 Gitea `47.106.136.163`）不需要代理，直接用 `git push origin main`。
+
 ---
 
 ## 2. dshopen.org（开放插件市场，1630 个插件）
