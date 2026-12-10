@@ -83,6 +83,28 @@ test('不写 setup-node 不认识的输入', () => {
   assert.ok(!/^\s*cache:\s*['"]?npm/m.test(live), '发布构建不该开 npm 缓存（不可复现）')
 })
 
+// 第 4 个坑（2026-12-10 现学）：
+//   Trusted Publisher 的 `Allowed actions` 默认只勾 `npm stage publish`（暂存），
+//   这时 `npm publish` 会被**静默降级成暂存**：命令成功、退出码 0、日志里有
+//   `+ name@version`，但 registry 上根本没有这个版本。
+//   → 「发布」这一步的结论**不能作为判据**，唯一的裁判是后面的「验证真能装上」。
+//   → 而它失败时必须说人话：job 日志要 admin 权限（403），注解是唯一谁都读得到的通道。
+test('发布失败要能自己说清原因，而不是只留一个 exit code 1', () => {
+  const script = stepScript('验证真能装上')
+  assert.ok(script, '找不到「验证真能装上」这一步')
+
+  // 必须是「判失败 → 打注解 → exit 1」，而不是让 publish-check 自己退出
+  assert.match(script, /::error title=/, '失败时没打 ::error 注解，日志 403 的人只能看到 exit code 1')
+  assert.match(script, /exit 1/, '判失败之后没有 exit 1，这一步会静默变绿')
+  // 注解里必须点名那个具体配置项 —— 否则看的人不知道去哪改
+  assert.match(script, /Trusted Publisher|stage publish/, '注解没点出「Trusted Publisher / stage publish」这个具体原因')
+
+  // 反向：不能只裸跑 publish-check（那样失败就只剩 exit code）
+  const bareOnly = /run:\s*node scripts\/publish-check\.mjs[^\n]*\s*$/m.test(script)
+  const guarded = /if ! node scripts\/publish-check\.mjs/.test(script)
+  assert.ok(!bareOnly || guarded, '「验证真能装上」仍是裸跑，失败原因会被吞掉')
+})
+
 test('OIDC 两个必需项都在', () => {
   // 缺 id-token: write 会 ENEEDAUTH；缺 registry-url 会发到默认以外的源
   assert.match(yml, /id-token:\s*write/, '缺 id-token: write，OIDC 换不到凭据')
