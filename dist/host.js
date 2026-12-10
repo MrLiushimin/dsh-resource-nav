@@ -6018,6 +6018,36 @@ export function launchFor(plan, platform = process.platform) {
   return plan
 }
 
+/**
+ * 把「真正要交给 execFile 的东西」摘成可公开的形状，给 dryRun 用。
+ *
+ * 为什么需要（2026-12-10 实测）：`command` 走的是 planToCommand()，那是
+ * **给人复制到终端里**的可读形式 —— 它按原始 plan 拼，看不到 launchFor()
+ * 之后的换路（`cmd /c start` + 环境变量）。拿它当探针判据会得出
+ * 「修复没生效」的假结论（本机实际就是这么误红过一次）。
+ *
+ * ★ 只摘 RNV_LAUNCH_* 这几个自己造的变量，**绝不**把整个 env 发出去 ——
+ * 那里有用户的 JAVA_HOME、代理口令等等，dryRun 是给探针看的，不是给导出用的。
+ *
+ * @param {object} launch launchFor() 的结果
+ * @returns {{file:string,args:string[],verbatim:boolean,needsConsole:boolean,cwd:string|null,launchEnv:Record<string,string>}}
+ */
+export function publicExec(launch) {
+  const l = launch && typeof launch === 'object' ? launch : {}
+  const launchEnv = {}
+  for (const [k, v] of Object.entries((l && l.launchEnv) || {})) {
+    if (/^RNV_LAUNCH_/.test(k)) launchEnv[k] = String(v)
+  }
+  return {
+    file: String(l.file || ''),
+    args: Array.isArray(l.args) ? l.args.map(String) : [],
+    verbatim: Boolean(l.verbatim),
+    needsConsole: Boolean(l.needsConsole),
+    cwd: l.cwd === null ? null : (l.cwd ? String(l.cwd) : null),
+    launchEnv,
+  }
+}
+
 function runPlan(plan) {
   return new Promise((resolve) => {
     if (!plan || !plan.ok) return resolve({ ok: false, error: plan?.error || '无法打开' })
@@ -7109,7 +7139,18 @@ const __default__ = {
           if (!plan.ok) return send(400, { error: plan.error, plan })
 
           if (body.dryRun) {
-            return send(200, { ok: true, dryRun: true, command: planToCommand(plan), plan })
+            // `command` 是给人复制到终端里用的**可读**形式（见 planToCommand），
+            // 它和真正交给 execFile 的东西不是一回事 —— 真正执行的是
+            // launchFor(plan) 之后的结果（目录+终端会被换成 `cmd /c start`，
+            // 路径改经环境变量传）。所以这里额外给 `exec`，让探针能验真身，
+            // 而不是验那行给人看的字符串。
+            return send(200, {
+              ok: true,
+              dryRun: true,
+              command: planToCommand(plan),
+              exec: publicExec(launchFor(plan)),
+              plan,
+            })
           }
 
           const result = await runPlan(plan)

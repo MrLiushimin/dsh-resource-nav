@@ -11,6 +11,9 @@
 // 「真浏览器里白不白屏」确实只能真点，所以留一个可选的 --cdp 开关，
 // 按需跑，不进日常循环。
 import { connect } from './live.mjs'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 const argv = process.argv.slice(2)
 const viaHub = argv.includes('--via')
@@ -106,6 +109,55 @@ if (pid) {
 console.log('\n[5] 拒绝路径注入 —— open 只认库里的 id，不接受请求传路径')
 const inj = await post('/open', { target: 'C:\\Windows\\System32\\calc.exe' })
 check(inj.status >= 400, '没有 id 的 open 被拒（' + inj.status + '）')
+
+// [6] 带 cmd 元字符的目录：命令串里不许出现路径，路径必须走环境变量。
+//
+// 这一条是 1.0.3 的核心回归点。维护者 polang233 在插件索引复核时要求
+// 「将目录作为独立参数传给终端，避免把文件夹路径拼进 shell 命令」。
+// 业务逻辑在单测里已经钉过（test/spawn-options.test.js），这里再走一遍
+// **真后端**：确认装上去的那份 dist/host.js 也是这个行为，而不只是源码。
+//
+// 为什么用 `%USERNAME%` 而不是 `&`：`&` 在内联形式下会把命令切成两半、
+// 直接报错，很容易被"看起来修好了"掩盖；`%USERNAME%` 在内联形式下
+// **加了引号也照样展开**，是唯一能证明"路径确实没进命令串"的那一个。
+console.log('\n[6] 元字符目录：命令串里不许出现路径（1.0.3 的回归点）')
+if (process.platform === 'win32') {
+  const nasty = path.join(os.tmpdir(), 'rnv-live', 'lit%USERNAME%dir')
+  fs.mkdirSync(nasty, { recursive: true })
+
+  const mk = await post('/item', {
+    type: 'folder',
+    title: 'metachar-probe',
+    target: nasty,
+    openers: [{ label: 'Git Bash', cmd: 'C:\\Program Files\\Git\\bin\\bash.exe', args: [] }],
+    // ★ openerIndex 必须显式给 0。只给 openers 而不给索引时，条目会存下候选项
+    // 但「当前用哪个」仍是 null，于是 open 走系统默认（rundll32 / explorer）——
+    // 那条路根本不进 cmd，探针会假绿：它验的压根不是 consoleLaunch。
+    openerIndex: 0,
+  })
+  const mid = mk.json && mk.json.createdId
+  if (mid) {
+    const dry = await post('/open', { id: mid, dryRun: true })
+    // ★ 要看的是 `exec`（真正交给 execFile 的东西），不是 `command`。
+    // `command` 是给人复制到终端里的可读形式，按原始 plan 拼，看不到
+    // launchFor() 的换路 —— 拿它当判据会误红。这个坑本机实测踩过一次。
+    const ex = (dry.json && dry.json.exec) || {}
+    const argv = [ex.file, ...(ex.args || [])].join(' ')
+    const env = ex.launchEnv || {}
+    check(dry.status === 200, 'dryRun 返回 200')
+    check(ex.needsConsole === true, '目录 + 终端 → 标了 needsConsole')
+    check(/cmd(\.exe)?$/i.test(ex.file || ''), '★ Windows 上换成 cmd 外壳（' + ex.file + '）')
+    check(argv.includes('%RNV_LAUNCH_DIR%'), '★ 目录经环境变量传：命令里出现 %RNV_LAUNCH_DIR%')
+    check(!argv.includes('%USERNAME%'), '★ 命令串里没有会把路径展开坏的 %USERNAME%')
+    check(!argv.includes(nasty), '★ 整条路径一个字都没进命令串')
+    check(env.RNV_LAUNCH_DIR === nasty, '★ 路径原样落在 launchEnv.RNV_LAUNCH_DIR（值为 ' + env.RNV_LAUNCH_DIR + '）')
+    await post('/item', { id: mid, delete: true })
+  } else {
+    bad('没能建出元字符目录探针条目')
+  }
+} else {
+  console.log('  · 跳过（cmd 元字符是 Windows 专有问题）')
+}
 
 console.log('')
 if (failed) {
