@@ -69,6 +69,16 @@ check(meta.status === 200, 'HTTP 200')
 check(!!(meta.json && meta.json.platform), 'platform = ' + (meta.json && meta.json.platform))
 check(!!(meta.json && meta.json.dataFile), '知道自己的数据文件在哪：' + (meta.json && meta.json.dataFile))
 
+// ★ 后端是不是「磁盘上那一份」。host 路由表在 DSH 启动时固定，改完源码重启
+// 之前，跑着的仍是旧代码 —— 那时 [6] 会红，但红的是**环境陈旧**，不是代码坏。
+// 拿运行中的 version 跟 package.json 对一下，对不上就把 [6] 标成「跳过」而不是
+// 「失败」：一个验环境的手段，不该把「你还没重启」报成「功能坏了」。
+const pkgVersion = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version
+const liveVersion = (meta.json && meta.json.version) || '(未报)'
+const backendStale = liveVersion !== pkgVersion
+
 console.log('\n[3] 写一条真数据 → 读回来 → 删掉（不留痕迹）')
 const before = (st.json && st.json.items ? st.json.items.length : 0)
 // 新建的响应是整份 state + createdId（不是 {item}）
@@ -121,7 +131,13 @@ check(inj.status >= 400, '没有 id 的 open 被拒（' + inj.status + '）')
 // 直接报错，很容易被"看起来修好了"掩盖；`%USERNAME%` 在内联形式下
 // **加了引号也照样展开**，是唯一能证明"路径确实没进命令串"的那一个。
 console.log('\n[6] 元字符目录：命令串里不许出现路径（1.0.3 的回归点）')
-if (process.platform === 'win32') {
+if (backendStale) {
+  // 跑着的后端还是旧代码。这一节验的是 1.0.3 的修复，旧后端当然不满足 ——
+  // 但那是「还没重启」，不是「代码坏了」。标成跳过，并说清怎么让它真跑起来。
+  console.log('  · 跳过：跑着的后端是 ' + liveVersion + '，磁盘上是 ' + pkgVersion)
+  console.log('    这一节验的是 ' + pkgVersion + ' 的修复，旧后端必然不满足。')
+  console.log('    让它真跑：你自己完全退出 DSH（关窗口不算，旧进程还占着端口），再重新打开，然后重跑本脚本。')
+} else if (process.platform === 'win32') {
   const nasty = path.join(os.tmpdir(), 'rnv-live', 'lit%USERNAME%dir')
   fs.mkdirSync(nasty, { recursive: true })
 
