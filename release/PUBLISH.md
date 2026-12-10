@@ -11,11 +11,11 @@
 
 | 项目 | 状态 |
 | --- | --- |
-| npm 包 `dsh-resource-nav` | **已发布 `1.0.2`**（`latest`），带完整 `dshWorkshop` 清单，`publish-check` 全绿 |
-| GitHub Release | `v1.0.0` / `v1.0.1` / `v1.0.2` 三条都在，各附一个 `.tgz` |
+| npm 包 `dsh-resource-nav` | **已发布 `1.0.3`**（`latest`），带完整 `dshWorkshop` 清单，`publish-check` 全绿 |
+| GitHub Release | `v1.0.0` / `v1.0.1` / `v1.0.2` / `v1.0.3` 四条都在，各附一个 `.tgz` |
 | GitHub 仓库 | <https://github.com/MrLiushimin/dsh-resource-nav>，公开，topics 含 `dsh-plugin` |
-| awesome-dsh-plugin | **PR #21974** 已提，open；gate 只差「仓库满 1 天」 |
-| dshopen.org | **Issue #1050** 已提，open，等人工复核 |
+| awesome-dsh-plugin | **PR #21974** 已提，open；`Submission gate` 已 **success**（2026-12-10），等合并 |
+| dsh-plugin-index（dshopen） | **Issue #1050** 已提，open，等人工复核 |
 | OMDSH Hub | **Issue #190** 已提，open，等人工复核 |
 
 发布方式已改成 GitHub Actions + npm Trusted Publishing（OIDC），**不需要任何长期 token**。
