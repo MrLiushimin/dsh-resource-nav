@@ -39,6 +39,21 @@ git tag vX.Y.Z && git push github vX.Y.Z
 **注意 `git push` 的远程名**：`origin` 是私有 Gitea，`github` 才是 GitHub。
 写成 `git push origin <tag>` 会把 tag 推到 Gitea 上去。
 
+**注意 GitHub 走哪条通道**（2026-12-10 实测）：HTTPS 已经完全不通 ——
+`https://github.com:443` 直接连不上（`Failed to connect ... after 21035 ms`），
+而 `https://api.github.com` 却是 200，所以「curl 能通」不代表 git 能推。
+`github` remote 已经改成 **SSH over 443**：
+
+```
+ssh://git@ssh.github.com:443/MrLiushimin/dsh-resource-nav.git
+```
+
+这条通道实测可用（`ssh -T -p 443 git@ssh.github.com` → `Hi MrLiushimin!`）。
+用法不变，还是 `git push github main` / `git push github vX.Y.Z`。
+API 侧（建 issue、读 check-runs、改 fork 文件）用 `gh api`；
+**不要用 `git credential fill`** —— 它在本机会挂住几分钟不返回，把所有调用它的
+脚本一起卡死。
+
 ### 两个已经踩过的坑
 
 1. **`npm publish` 退出码 0 之后，registry 还要好几分钟才登记这一版。**
