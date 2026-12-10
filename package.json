@@ -80,6 +80,41 @@
       "panelId": "resource-nav"
     }
   },
+  "dshWorkshop": {
+    "schema": "omdsh-workshop-package/v1",
+    "type": "plugin",
+    "integration": {
+      "protocol": "harness-cordis",
+      "artifact": "dist/host.js"
+    },
+    "install": {
+      "mode": "guided",
+      "adapter": "harness-cordis",
+      "failurePolicy": "manual",
+      "touchesCurrentBeforeActivation": false
+    },
+    "lifecycle": {
+      "activation": "restart-host",
+      "dispose": "supported"
+    },
+    "permissions": [
+      "fs:read",
+      "fs:write",
+      "process:spawn"
+    ],
+    "compatibility": {
+      "dshVersions": [
+        "0.2.1-rc.5",
+        "0.2.2-rc.5"
+      ]
+    },
+    "evidence": {
+      "install": null,
+      "failureIsolation": null,
+      "hotReload": null,
+      "remove": null
+    }
+  },
   "engines": {
     "node": ">=20",
     "dsh": ">=0.2.1-rc.5 <0.3.0"
