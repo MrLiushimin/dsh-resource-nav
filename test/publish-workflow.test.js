@@ -61,6 +61,11 @@ test('发布后自检要带 --wait，不能同秒就去查 registry 然后判红
   assert.match(script, /publish-check\.mjs/, '这一步没跑 publish-check.mjs')
   assert.match(script, /--wait\s+\d+/, 'publish-check 没带 --wait，索引延迟会被当成失败')
 
+  // 等待上限必须是分钟级：实测 registry 索引可以慢到 6 分钟才登记（2026-12-10 发 1.0.2），
+  // 给 180 秒会把「已经发出去」误判成红。这一点用秒数断言，而不是断言某个字面量。
+  const wait = Number(script.match(/--wait\s+(\d+)/)[1])
+  assert.ok(wait >= 600000, `--wait 只有 ${wait}ms，短于实测的索引延迟（6 分钟）`)
+
   // 脚本侧必须真的实现了等待：--wait 被解析、并且有轮询循环
   const checker = fs.readFileSync(path.join(ROOT, 'scripts', 'publish-check.mjs'), 'utf8')
   assert.match(checker, /indexOf\('--wait'\)/, 'publish-check.mjs 没解析 --wait')
@@ -83,12 +88,13 @@ test('不写 setup-node 不认识的输入', () => {
   assert.ok(!/^\s*cache:\s*['"]?npm/m.test(live), '发布构建不该开 npm 缓存（不可复现）')
 })
 
-// 第 4 个坑（2026-12-10 现学）：
-//   Trusted Publisher 的 `Allowed actions` 默认只勾 `npm stage publish`（暂存），
-//   这时 `npm publish` 会被**静默降级成暂存**：命令成功、退出码 0、日志里有
-//   `+ name@version`，但 registry 上根本没有这个版本。
-//   → 「发布」这一步的结论**不能作为判据**，唯一的裁判是后面的「验证真能装上」。
-//   → 而它失败时必须说人话：job 日志要 admin 权限（403），注解是唯一谁都读得到的通道。
+// 第 4 个坑（2026-12-10 现学，并且我自己先判错过一次）：
+//   `npm publish` 退出码 0 之后，registry 索引可能还要好几分钟才登记这一版。
+//   发 1.0.2 时我把它误判成「Trusted Publisher 只勾了 stage publish，发布被静默降级成暂存」，
+//   真正原因是时间：publish 步 04:27:29Z 退出 0，registry 04:33:37Z 才登记，而 --wait 只给了 180 秒。
+//   → 所以两件事都要：① --wait 给到分钟级；② 失败注解不能只咬一个原因，要把「latest 现在是谁」
+//     印出来，让看的人一眼分得清「没发出去」和「自检自己坏了」。
+//   → 另外注解是唯一谁都读得到的通道：job 日志要 admin 权限（403）。
 test('发布失败要能自己说清原因，而不是只留一个 exit code 1', () => {
   const script = stepScript('验证真能装上')
   assert.ok(script, '找不到「验证真能装上」这一步')
@@ -98,6 +104,8 @@ test('发布失败要能自己说清原因，而不是只留一个 exit code 1',
   assert.match(script, /exit 1/, '判失败之后没有 exit 1，这一步会静默变绿')
   // 注解里必须点名那个具体配置项 —— 否则看的人不知道去哪改
   assert.match(script, /Trusted Publisher|stage publish/, '注解没点出「Trusted Publisher / stage publish」这个具体原因')
+  // 但也不能只咬这一个原因：要现场查一次 latest，让人分得清「没发出去」与「自检坏了」
+  assert.match(script, /registry\.npmjs\.org/, '注解没有现场查 registry，分不清「没发出去」和「自检自己坏了」')
 
   // 反向：不能只裸跑 publish-check（那样失败就只剩 exit code）
   const bareOnly = /run:\s*node scripts\/publish-check\.mjs[^\n]*\s*$/m.test(script)
