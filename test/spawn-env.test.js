@@ -203,7 +203,15 @@ test('打开用户程序时用的是 userProgramEnv()，不是最小白名单（
   // 必须是「全量透传 + 按名字挡凭据」，不是白名单。
   const src = read('src/host.js')
   assert.match(src, /import\s*\{\s*userProgramEnv\s*\}\s*from\s*'\.\/host\/spawn-env\.js'/)
-  assert.match(src, /const opts = \{[^}]*env:\s*userProgramEnv\(\)/)
+  // 这里原来钉的是 `env: userProgramEnv()`；2026-12-10 起改成
+  // `env: { ...userProgramEnv(), ...launchEnv }`（路径经环境变量传给 cmd /c start，
+  // 见 src/host.js 的 launchEnvFor）。所以要钉的是「userProgramEnv() 仍是每个
+  // 打开动作的环境底座」，而不是它是不是唯一一项。
+  assert.match(
+    src,
+    /env:\s*\{[^}]*userProgramEnv\(\)/,
+    '打开用户程序时**必须**以 userProgramEnv() 为环境底座（不是最小白名单）',
+  )
   assert.ok(
     !/env:\s*minimalChildEnv\(\)/.test(src),
     'src/host.js 里不该再有 minimalChildEnv() —— 打开用户程序的地方必须用 userProgramEnv()',

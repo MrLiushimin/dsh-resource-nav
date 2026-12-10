@@ -114,13 +114,54 @@ test('★ 控制台窗口：必须走 cmd /c start，且带空标题（不带就
   const line = launch.args[1]
   assert.match(line, /^start "" /, '★ 必须以 `start ""` 开头 —— 少了空标题，第一个带引号的参数会被当窗口标题吞掉')
   assert.ok(line.includes('/D'), '★ 目录必须用 /D 显式给（execFile 的 cwd 对 start 无效）')
-  assert.ok(line.includes('D:\\work\\proj'), '目录要出现在 /D 后面')
-  assert.ok(line.includes('powershell.exe'), '程序本身要出现')
+  assert.ok(line.includes('"%RNV_LAUNCH_DIR%"'), '目录经环境变量到 /D 后面')
+  assert.ok(line.includes('"%RNV_LAUNCH_PROG%"'), '程序经环境变量给')
+  // 路径本身落在 launchEnv 里，不落在命令串里（见下一条）
+  assert.equal(launch.launchEnv.RNV_LAUNCH_DIR, 'D:\\work\\proj')
+  assert.equal(launch.launchEnv.RNV_LAUNCH_PROG, 'powershell.exe')
+  assert.equal(launch.launchEnv.RNV_LAUNCH_ARG0, '-NoExit')
   assert.equal(launch.verbatim, true, '引号必须原样到达 cmd（否则 Node 转义成 \\" 而 cmd 不认）')
   assert.equal(launch.cwd, null, 'cwd 已经变成 /D 参数了，不能再交给 execFile')
 })
 
-test('★ 控制台窗口：带空格的路径要逐个加引号，不是整串加', () => {
+test('★ 命令串里绝不许出现用户路径（维护者点名的 bug：路径拼进 shell 命令）', () => {
+  // 2026-12-10 维护者 polang233 复核插件索引时要求「将目录作为独立参数传给终端，
+  // 避免把文件夹路径拼进 shell 命令」。这条钉的就是那一句。
+  //
+  // 为什么非改不可（本机逐条实测）：
+  //   内联 `start "" /D "D:\a & b" prog` → `&` 切成两半，报「'h' 不是内部或外部命令」；
+  //   内联 `D:\x^y` → `^` 是转义符，目录直接不存在；
+  //   内联 `D:\lit%USERNAME%dir` → **在引号内照样**被展开成用户名。
+  // 元字符解析早于引号，加引号和转义都挡不住，唯一的路是「路径不进命令串」。
+  const nasty = 'D:\\a & b\\x^y\\lit%USERNAME%dir'
+  const launch = consoleLaunch({ file: nasty + '\\git-bash.exe', args: ['-i'], cwd: nasty })
+  const line = launch.args[1]
+  assert.ok(!line.includes('&'), '★ 命令串里不能有 &')
+  assert.ok(!line.includes('^'), '★ 命令串里不能有 ^')
+  assert.ok(!line.includes('%USERNAME%'), '★ 命令串里不能有会把路径展开坏的 %VAR%')
+  assert.ok(!line.includes(nasty), '★ 整条路径一个字都不许进命令串')
+  // 值原样落在环境里，cmd 展开 %VAR% 时不会再拿它解析元字符
+  assert.equal(launch.launchEnv.RNV_LAUNCH_DIR, nasty)
+  assert.equal(launch.launchEnv.RNV_LAUNCH_PROG, nasty + '\\git-bash.exe')
+})
+
+test('★ launchEnv 必须被 spawnOptionsFor 并进 env（漏了 %RNV_LAUNCH_*% 展开成空）', () => {
+  // 漏传的表现不是报错：命令串里的 %RNV_LAUNCH_DIR% 展开成空字符串，
+  // `start` 把空参数当目录 —— 又一次「点了没反应」。
+  const launch = consoleLaunch({ file: 'cmd.exe', args: ['/k'], cwd: 'D:\\work\\proj' })
+  const opts = spawnOptionsFor(launch)
+  assert.equal(opts.env.RNV_LAUNCH_DIR, 'D:\\work\\proj')
+  assert.equal(opts.env.RNV_LAUNCH_PROG, 'cmd.exe')
+  assert.equal(opts.env.RNV_LAUNCH_ARG0, '/k')
+  // 但也不能只留 launchEnv：用户程序的环境（JAVA_HOME 等）要一起在。
+  // 用大小写不敏感找 PATH：Windows 上 process.env 的原始键名是 `Path`，
+  // 直接读 `.PATH` 会拿到 undefined（那会让这条断言在别的机器上假绿）。
+  const pathKey = Object.keys(opts.env).find((k) => /^path$/i.test(k))
+  assert.ok(pathKey, '★ 合成而不是覆盖 —— 用户程序的环境必须还在')
+  assert.equal(typeof opts.env[pathKey], 'string')
+})
+
+test('★ 带空格的路径：%VAR% 外面必须自己加引号（verbatim 模式没人替你加）', () => {
   const launch = consoleLaunch({
     file: 'C:\\Program Files\\Git\\bin\\bash.exe',
     args: ['-i'],
@@ -128,9 +169,9 @@ test('★ 控制台窗口：带空格的路径要逐个加引号，不是整串�
   })
   const line = launch.args[1]
   assert.ok(line.includes('"/D"') === false, '/D 自己不加引号')
-  assert.ok(line.includes('"D:\\a b\\proj"'), '带空格的目录被引起来')
-  assert.ok(line.includes('"C:\\Program Files\\Git\\bin\\bash.exe"'), '带空格的程序路径被引起来')
-  // 双引号要转义成 "" 而不是 \" —— cmd 只认前者
+  assert.ok(line.includes('"%RNV_LAUNCH_DIR%"'), '★ %VAR% 整体被引号包住 —— 环境变量展开后空白才不会被当分隔符')
+  assert.ok(line.includes('"%RNV_LAUNCH_PROG%"'), '程序同理')
+  // 双引号要原样到达 cmd，不能是反斜杠转义后的 \" —— cmd 只认前者
   assert.ok(!line.includes('\\"'), '★ 不许出现反斜杠转义的引号')
 })
 
@@ -138,7 +179,8 @@ test('★ 控制台窗口：没有 cwd 时不硬塞 /D（否则 start 会把下�
   const launch = consoleLaunch({ file: 'cmd.exe', args: ['/k'] })
   const line = launch.args[1]
   assert.ok(!line.includes('/D'), '没有目录就别写 /D')
-  assert.match(line, /^start "" cmd\.exe \/k$/)
+  assert.equal(launch.launchEnv.RNV_LAUNCH_DIR, undefined, '没有目录就别造这个变量')
+  assert.match(line, /^start "" "%RNV_LAUNCH_PROG%" "%RNV_LAUNCH_ARG0%"$/)
 })
 
 test('★ 要窗口的计划绝不能 detached（DETACHED_PROCESS = 隐藏控制台，进程活窗口不出现）', () => {

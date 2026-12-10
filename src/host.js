@@ -201,7 +201,16 @@ export function spawnOptionsFor(plan) {
   // Windows 会给 cmd.exe **新分配一个**可见控制台，`start` 再由它派生目标窗口。
   // 带 stdio:'ignore' 已经足够让我们不持有管道、不必等它退出。
   const needsWindow = Boolean(plan && plan.needsConsole)
-  const opts = { windowsHide: false, detached: !needsWindow, stdio: 'ignore', env: userProgramEnv() }
+  const opts = {
+    windowsHide: false,
+    detached: !needsWindow,
+    stdio: 'ignore',
+    // launchEnv 要和用户程序环境合并，不能二选一：前者只装「这次 start 要展开的
+    // 那几个路径」，后者是「用户程序能跑起来所需的整台机器环境」。丢掉任何一边
+    // 都会静默坏 —— 丢 launchEnv 是路径展开成空，丢 userProgramEnv 是 nacos.bat
+    // 找不到 %JAVA_HOME% 直接 EXIT /B 1。
+    env: { ...userProgramEnv(), ...((plan && plan.launchEnv) || {}) },
+  }
   // 命令类型要 verbatim：命令文本里的引号必须原样到达 shell。
   // 不加的话 Node 会把 `"` 转义成 `\"`，cmd.exe 不认，报
   // 「文件名、目录名或卷标语法不正确」（见 openplan.js cmd 分支的实测记录）。
@@ -213,10 +222,70 @@ export function spawnOptionsFor(plan) {
   return opts
 }
 
-/** 给 `cmd /c start` 拼参数用：带空格的参数必须自己加引号（verbatim 模式下没人替你加） */
+/**
+ * 给 `cmd /c start` 拼参数用：带空格的参数必须自己加引号（verbatim 模式下没人替你加）。
+ *
+ * ★ 这里**只处理空白与引号**，不负责挡 cmd 元字符 —— 因为挡不住。
+ * 元字符（`& | ^ % ( ) !`）在 cmd 的解析顺序里比引号更早生效，加引号也不安全
+ * （实测：`cd /D "D:\a|b"` 仍然报「文件名、目录名或卷标语法不正确」；
+ * `"D:\lit%USERNAME%dir"` 在引号内**照样**被展开成用户名）。
+ * 所以真正的防线不是转义，而是**用户路径根本不进命令串** —— 见 launchEnvFor()。
+ */
 function quoteForCmd(s) {
   const v = String(s ?? '')
   return /[\s"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v
+}
+
+/**
+ * 计划里的用户路径 → 一组只给这次 spawn 用的环境变量，命令串里只留 `%名字%`。
+ *
+ * 为什么非这样不可（2026-12-10 维护者 polang233 在插件索引复核时点名要求，
+ * 原话「新版请将目录作为独立参数传给终端，避免把文件夹路径拼进 shell 命令」）：
+ *
+ * 原来 consoleLaunch 把目录与程序路径**直接拼进** `start "" /D <目录> <程序>`。
+ * 只要路径里有一个 cmd 元字符，那条命令就散了。实测（本机逐条跑过）：
+ *
+ *   D:\a & b\demo   → `&` 把命令切成两半，报「'h' 不是内部或外部命令」，
+ *                     窗口开在别处 —— 用户看到的是「点了没反应」
+ *   D:\x^y\demo     → `^` 是转义符，把后面的字符吃掉，目录不存在
+ *   D:\100%cert     → 单个 `%` 侥幸活着；但成对的 `%USERNAME%` 会被展开成用户名
+ *   D:\a|b          → 即使加引号也报「语法不正确」（管道符在引号外仍被解析）
+ *
+ * 而这些路径**是合法的**：Windows 只禁 `\ / : * ? " < > |`，`& ^ % ( ) !`
+ * 全都能出现在真实的目录名里（`D:\AT&T`、`C:\100%完工` 都很常见）。
+ *
+ * 为什么用环境变量而不是别的路：
+ *   - 实测 `cd /D "%RNV_CWD%"` / `start "" /D "%RNV_CWD%"` 八种元字符路径全部正确
+ *     —— cmd 展开 `%VAR%` 得到的是**参数值**，不会再拿它去解析元字符，
+ *     也不会二次展开里面的 `%`（`%RNV_CWD%` 展开出 `lit%USERNAME%dir` 时，
+ *     那个 `%USERNAME%` 保持字面量）。
+ *   - `windowsVerbatimArguments` 保住的是「整串原样到达 cmd」，
+ *     环境变量保住的是「值不被当命令解析」，两层互补，缺一层就漏。
+ *
+ * 为什么不干脆不用 `start`（那就不需要拼串了）：`start` 是 Windows 上让
+ * 控制台程序拿到**可见窗口**的唯一可靠办法（见 consoleLaunch 的注释），
+ * 而它偏偏是 cmd 内建命令，只能走命令串。
+ *
+ * @param {{file?:string, args?:string[], cwd?:string|null}} plan
+ * @returns {{args:string[], env:Record<string,string>}} 命令串片段 + 要注入的环境
+ */
+export function launchEnvFor(plan) {
+  const env = {}
+  const args = []
+  if (plan && plan.cwd) {
+    env.RNV_LAUNCH_DIR = String(plan.cwd)
+    args.push('/D', '"%RNV_LAUNCH_DIR%"')
+  }
+  if (plan && plan.file) {
+    env.RNV_LAUNCH_PROG = String(plan.file)
+    args.push('"%RNV_LAUNCH_PROG%"')
+  }
+  for (const [i, a] of (plan && plan.args ? plan.args : []).entries()) {
+    const name = 'RNV_LAUNCH_ARG' + i
+    env[name] = String(a)
+    args.push('"%' + name + '%"')
+  }
+  return { args, env }
 }
 
 /**
@@ -241,23 +310,29 @@ function quoteForCmd(s) {
  * @returns {{file:string, args:string[], verbatim:true, cwd:null}}
  */
 export function consoleLaunch(plan) {
-  const parts = ['start', '""']
-  if (plan && plan.cwd) parts.push('/D', quoteForCmd(plan.cwd))
-  parts.push(quoteForCmd(plan.file))
-  for (const a of plan.args || []) parts.push(quoteForCmd(a))
+  // ★ 目录与程序路径**不进命令串**，全部经环境变量传（见 launchEnvFor 的注释）。
+  // 拼进命令串时，路径里一个 `&` 就能把窗口开到别处、一个 `%USERNAME%`
+  // 就能把目录变成用户名 —— 而这在界面上只表现为「点了没反应」。
+  const built = launchEnvFor(plan)
+  const parts = ['start', '""', ...built.args]
   // 整串一个参数 + windowsVerbatimArguments：引号必须原样到达 cmd，
   // 否则 Node 会把它们转义成 \" 然后 cmd 不认（和 cmd 类型那个坑同源）。
   //
   // needsConsole 要**继续往下传**：spawnOptionsFor 靠它决定别再带
   // DETACHED_PROCESS（见那里的注释）。原样保留的还有 cwd 的语义 ——
-  // 目录已经进了 `/D`，但 cwd 设成 null 是为了不让 execFile 再 chdir 一次
+  // 目录已经进了 /D，但 cwd 设成 null 是为了不让 execFile 再 chdir 一次
   // 影响 cmd 自己（`start` 只用 /D）。
+  //
+  // launchEnv 同样是「继续往下传」的字段：spawnOptionsFor 会把它并进
+  // userProgramEnv()。漏传的话命令串里的 %RNV_LAUNCH_*% 展开成空，
+  // start 会把空参数当目录 —— 表现又是一次「点了没反应」。
   return {
     file: process.env.ComSpec || 'cmd.exe',
     args: ['/c', parts.join(' ')],
     verbatim: true,
     cwd: null,
     needsConsole: true,
+    launchEnv: built.env,
   }
 }
 

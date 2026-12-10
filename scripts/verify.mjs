@@ -265,8 +265,13 @@ for (const [rel, want, what] of spawnSites) {
   )
 }
 const hostSourceCode = readText('src/host.js')
+// 2026-12-10 起环境不再是 `env: userProgramEnv()` 一项，而是
+// `env: { ...userProgramEnv(), ...launchEnv }` —— 路径改走环境变量传给
+// `cmd /c start`（见 src/host.js 的 launchEnvFor；维护者 polang233 点名要求）。
+// 所以这里要守的是「userProgramEnv() 仍是底座，且**只出现一次**」，
+// 而不是它是不是唯一一项 —— 后者会让这条门禁在正确代码上永远红。
 check(
-  (hostSourceCode.match(/env:\s*userProgramEnv\(\)/g) || []).length === 1,
+  (hostSourceCode.match(/env:\s*\{[^}]*userProgramEnv\(\)/g) || []).length === 1,
   'src/host.js 打开用户程序时用的是 userProgramEnv()（不裁用户环境，否则 .bat 静默退出）',
 )
 check(
