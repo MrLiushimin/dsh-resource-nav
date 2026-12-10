@@ -89,13 +89,19 @@
     },
     "install": {
       "mode": "guided",
-      "adapter": "harness-cordis",
+      "adapter": "third-party",
       "failurePolicy": "manual",
       "touchesCurrentBeforeActivation": false
     },
     "lifecycle": {
       "activation": "restart-host",
       "dispose": "supported"
+    },
+    "capability": {
+      "id": "resource-nav-panel",
+      "kind": "ui",
+      "invocation": "Open the DSH sidebar, click the 资源导航 entry, and read the group tree rendered by the panel.",
+      "expected": "The sidebar panel lists the user's groups and resources, and clicking an item opens its target."
     },
     "permissions": [
       "fs:read",
