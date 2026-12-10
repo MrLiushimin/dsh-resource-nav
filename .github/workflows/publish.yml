@@ -11,14 +11,17 @@
 #     Organization or user = MrLiushimin
 #     Repository           = dsh-resource-nav
 #     Workflow filename    = publish.yml      ← 必须与本文件名一致
-#     Allowed actions      = 勾 npm publish（默认只给 npm stage publish）
-#   配好后 2 天内必须成功发一次，否则配置过期作废。
+#     Allowed actions      = 勾 npm publish（默认只给 npm stage publish，
+#                            不勾的话 npm publish 会被降级成暂存，包发不出去）
 #
 # 发版流程：
 #   1. 改 package.json 的 version
 #   2. git commit && git push
-#   3. git tag v1.0.1 && git push origin v1.0.1
+#   3. git tag v1.0.2 && git push origin v1.0.2
 #   剩下的由本 workflow 完成，并自动生成 provenance 签名。
+#
+# 也可以在 Actions 页面手动点一次 publish（workflow_dispatch）：那次会按
+# package.json 里的版本发，用来单独验证「配置能不能发出去」，不需要打 tag。
 name: publish
 
 on:
@@ -38,12 +41,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 发布构建绝不用缓存：缓存命中会让「装了什么」变得不可复现。
+      # 别写 package-manager-cache（setup-node 没这个输入，会报 Unexpected input），
+      # 也别写 cache: 'npm' —— 不写就等于不缓存。
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
-          # 发布构建绝不用缓存：缓存命中会让「装了什么」变得不可复现
-          package-manager-cache: false
 
       - name: 装依赖
         run: npm ci
@@ -63,15 +67,28 @@ jobs:
 
       # tag 与 package.json 的 version 必须对上，否则会发出一个和 tag 名不符的版本，
       # 而 npm 的版本号不可复用 —— 那是修不回来的错。
+      #
+      # 手动触发（workflow_dispatch）时没有 tag，GITHUB_REF_NAME 会是分支名（如 main），
+      # 直接拿它比版本必然会红。这时从 GITHUB_REF 里取 tag 名；取不到就退回到
+      # package.json 自己的版本（手动触发的用途是「验配置能不能发出去」，
+      # 不是「验这个 tag 对不对」—— 后者由 push tag 那条路径负责）。
       - name: tag 与 package.json 版本一致
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
+          case "$GITHUB_REF" in
+            refs/tags/*) TAG="${GITHUB_REF_NAME#v}" ;;
+            *)
+              TAG="$(node -p "require('./package.json').version")"
+              echo "手动触发：没有 tag，按 package.json 的版本走"
+              ;;
+          esac
           PKG="$(node -p "require('./package.json').version")"
-          echo "tag=$TAG pkg=$PKG"
+          echo "tag=$TAG pkg=$PKG ref=$GITHUB_REF"
           test "$TAG" = "$PKG"
 
       - name: 发布（OIDC，无需 token）
         run: npm publish
 
+      # npm 打印 `+ name@version` 之后，registry 索引还要几十秒才追上。
+      # 这几步是「等它出现」，不是「出现不了就失败」——所以必须带 --wait。
       - name: 验证真能装上
-        run: node scripts/publish-check.mjs
+        run: node scripts/publish-check.mjs --wait 180000

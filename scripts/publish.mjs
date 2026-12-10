@@ -183,8 +183,9 @@ if (dryRun) {
 // npm 打印 `+ name@version` 不等于别人能装上（曾出现过只留 0.0.0-stage 占位的情况）。
 // 用产物验证，不用提示验证。
 console.log('')
-const check = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'publish-check.mjs')], {
-  cwd: ROOT,
-  stdio: 'inherit',
-})
+const check = spawnSync(
+  process.execPath,
+  [path.join(ROOT, 'scripts', 'publish-check.mjs'), '--wait', '180000'],
+  { cwd: ROOT, stdio: 'inherit' },
+)
 process.exit(check.status === 0 ? 0 : 1)

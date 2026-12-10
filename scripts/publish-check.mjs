@@ -9,6 +9,7 @@
  * 用法：
  *   node scripts/publish-check.mjs              # 查 npm 上的 dsh-resource-nav
  *   node scripts/publish-check.mjs --registry https://registry.npmjs.org
+ *   node scripts/publish-check.mjs --wait 180000   # 索引没追上时最多等 3 分钟再判
  *
  * 退出码 0 = 可以对外说「装了能用」；非 0 = 还不能。
  */
@@ -48,6 +49,22 @@ async function json(url, timeoutMs = 15000) {
   }
 }
 
+// 刚发完的那几十秒里 registry 索引还没追上：`npm publish` 已经打印了 `+ name@version`，
+// 但 GET 到的文档里 latest 仍是上一版、versions 里也还查不到新版。这是正常延迟，不是失败。
+// 所以「还没看到这一版」要等它出现，而不是当场判红 —— 判红的后果是 CI 绿不回来，
+// 而真正的失败（版本号被占、权限不够）在 publish 那一步就已经报了。
+const WAIT_MS = (() => {
+  const i = argv.indexOf('--wait')
+  if (i < 0) return 0
+  const v = Number(argv[i + 1])
+  return Number.isFinite(v) && v > 0 ? v : 180000
+})()
+
+function versionLanded(doc) {
+  if (doc.error) return false
+  return doc['dist-tags']?.latest === version && Boolean(doc.versions?.[version])
+}
+
 console.log(`检查 ${name}@${version} 于 ${registry}`)
 
 // 本机到 registry 的连接会偶发超时（同一秒内重试就通），一次失败不代表没发布，
@@ -62,7 +79,20 @@ async function jsonRetry(url, tries = 3) {
   return last
 }
 
-const doc = await jsonRetry(`${registry.replace(/\/$/, '')}/${encodeURIComponent(name)}`)
+const pkgUrl = `${registry.replace(/\/$/, '')}/${encodeURIComponent(name)}`
+let doc = await jsonRetry(pkgUrl)
+if (WAIT_MS > 0 && !versionLanded(doc)) {
+  const deadline = Date.now() + WAIT_MS
+  let round = 0
+  while (Date.now() < deadline && !versionLanded(doc)) {
+    round++
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000))
+    console.log(`… 索引还没追上（第 ${round} 次，最多再等 ${left}s）`)
+    await new Promise((r) => setTimeout(r, Math.min(15000, Math.max(1000, deadline - Date.now()))))
+    doc = await jsonRetry(pkgUrl)
+  }
+}
+
 if (doc.error === 'HTTP 404') {
   say(false, `registry 上没有 ${name} —— 还没发布过`)
   problems.push('先 npm publish —— 这个包还没发到 npm')
