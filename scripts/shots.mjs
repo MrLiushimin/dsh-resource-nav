@@ -14,7 +14,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { pathToFileURL, fileURLToPath } from 'node:url'
 import { connect, readSecret, makeCookie } from './live.mjs'
 import { guardDestructive } from './lib/destructive-guard.mjs'
 
@@ -56,8 +56,12 @@ async function seed() {
   const web = await node('常用网站', '🌐')
   const tool = await node('系统工具', '🛠')
 
-  await item({ type: 'folder', target: 'D:\\work\\dsh-resource-nav', title: '资源导航（本插件）', nodeId: proj, tags: ['插件'], pinned: true })
-  await item({ type: 'folder', target: 'D:\\work\\workbench-hub', title: 'workbench-hub 集合插件', nodeId: proj, tags: ['插件', '工作区'] })
+  // 示例条目必须指向**真实存在**的目录，否则卡片上会挂一条红字「找不到」。
+  // 这两条原来写死 D:\work\...，在没那个盘的机器上必然红 —— 改成从脚本位置推出来。
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const sibling = path.join(path.dirname(repoRoot), 'workbench-hub')
+  await item({ type: 'folder', target: repoRoot, title: '资源导航（本插件）', nodeId: proj, tags: ['插件'], pinned: true })
+  await item({ type: 'folder', target: fs.existsSync(sibling) ? sibling : repoRoot, title: 'workbench-hub 集合插件', nodeId: proj, tags: ['插件', '工作区'] })
   await item({ type: 'url', target: 'https://github.com/deepseek-ai', title: 'DeepSeek GitHub', nodeId: ds, tags: ['参考', '开发'], pinned: true })
   await item({ type: 'url', target: 'https://github.com', title: 'GitHub', nodeId: web, tags: ['开发'] })
   await item({ type: 'url', target: 'https://stackoverflow.com', title: 'Stack Overflow', nodeId: web, tags: ['开发', '参考'] })
@@ -66,7 +70,7 @@ async function seed() {
   await item({ type: 'folder', target: 'C:\\Windows\\System32', title: 'System32', nodeId: tool, tags: ['系统'] })
   await item({ type: 'cmd', target: 'dir', title: '列当前目录（命令示例）', nodeId: tool, tags: ['命令'] })
   await item({ type: 'text', target: '这是一条纯文本片段：点一下会复制到剪贴板。', title: '文本片段示例', nodeId: tool, tags: ['示例'] })
-  await item({ type: 'folder', target: 'D:\\work', title: '工作区根目录', nodeId: null, tags: ['工作区'] })
+  await item({ type: 'folder', target: path.dirname(repoRoot), title: '工作区根目录', nodeId: null, tags: ['工作区'] })
   await item({ type: 'url', target: 'https://www.deepseek.com', title: 'DeepSeek 官网', nodeId: null, tags: ['参考'] })
   return { proj, ds, web, tool }
 }
@@ -134,6 +138,35 @@ console.log('打开面板…')
 if (!(await openPanel())) throw new Error('面板没打开')
 await page.waitForTimeout(600)
 
+// 截图是给文档用的，外壳自己的浮层不能进画面：
+// - `.dmg-launcher` 右下角小游戏悬浮球（z-index 2147482900）
+// - 左下角「小游戏新版本可用」提示条（z-index 2147483000，一个没有稳定 class 的匿名 div）
+// 这两样都不是本插件的 UI，留着会让读者以为是资源导航的一部分。
+// 先按选择器压，再按文案兜底（提示条是内联样式的匿名节点，选择器抓不住）。
+async function hideShellNoise() {
+  await page.evaluate(() => {
+    if (!document.getElementById('rnv-shot-hide')) {
+      const s = document.createElement('style')
+      s.id = 'rnv-shot-hide'
+      s.textContent = '.dmg-launcher{display:none!important}'
+      document.head.appendChild(s)
+    }
+    for (const el of document.querySelectorAll('body > div')) {
+      const t = el.textContent || ''
+      if (!/小游戏/.test(t) || !/可用/.test(t)) continue
+      const r = el.getBoundingClientRect()
+      if (r.height > 0 && r.height < 80) el.style.setProperty('display', 'none', 'important')
+    }
+  })
+}
+
+/** 统一出口：先压掉外壳噪声再拍，省得每个调用点各写一遍。 */
+async function shoot(name) {
+  await hideShellNoise()
+  await page.waitForTimeout(150)
+  await page.screenshot({ path: path.join(OUT, name) })
+}
+
 // 展开所有分组，让缩进层级看得见
 await page.evaluate(() => {
   const b = Array.from(document.querySelectorAll('.rnv-side button')).find((x) => /全部展开/.test(x.textContent || ''))
@@ -142,7 +175,7 @@ await page.evaluate(() => {
 await page.waitForTimeout(400)
 
 console.log('拍看板…')
-await page.screenshot({ path: path.join(OUT, 'preview-board.png') })
+await shoot('preview-board.png')
 
 console.log('拍列表…')
 await page.evaluate(() => {
@@ -151,7 +184,7 @@ await page.evaluate(() => {
 })
 await page.waitForSelector('.rnv-row', { timeout: 8000 })
 await page.waitForTimeout(300)
-await page.screenshot({ path: path.join(OUT, 'preview-list.png') })
+await shoot('preview-list.png')
 
 // 切回看板再拍应用挑选器（挑选器只在「添加」弹窗里）
 await page.evaluate(() => {
@@ -167,12 +200,12 @@ await page.evaluate(() => {
 })
 await page.waitForSelector('.rnv-dialog', { timeout: 8000 })
 await page.evaluate(() => {
-  const b = Array.from(document.querySelectorAll('.rnv-dialog button')).find((x) => /从已安装应用里选/.test(x.textContent || ''))
+  const b = Array.from(document.querySelectorAll('.rnv-dialog button')).find((x) => /已安装的应用|从已安装应用里选/.test(x.textContent || ''))
   if (b) b.click()
 })
 await page.waitForSelector('.rnv-applist .rnv-chip', { timeout: 15000 })
 await page.waitForTimeout(300)
-await page.screenshot({ path: path.join(OUT, 'preview-app-picker.png') })
+await shoot('preview-app-picker.png')
 
 // 关掉弹窗，别让它留在库里
 await page.evaluate(() => {
@@ -194,7 +227,7 @@ await page.evaluate(() => {
   if (b) b.click()
 })
 await page.waitForTimeout(500)
-await page.screenshot({ path: path.join(OUT, 'preview-node.png') })
+await shoot('preview-node.png')
 
 // 清掉刚加的两个演示分组，别污染用户的库
 await conn.request(API + '/node', 'POST', { id: deep1, delete: true, cascade: true })
@@ -221,7 +254,7 @@ await page.waitForFunction(
   null, { timeout: 20000, polling: 50 },
 ).catch(() => {})
 await page.waitForTimeout(250)
-await page.screenshot({ path: path.join(OUT, 'preview-menu-item.png') })
+await shoot('preview-menu-item.png')
 
 // 关掉条目菜单，再右键一个分组行
 await page.evaluate(() => {
@@ -243,7 +276,7 @@ await page.evaluate(() => {
   }))
 })
 await page.waitForTimeout(300)
-await page.screenshot({ path: path.join(OUT, 'preview-menu-node.png') })
+await shoot('preview-menu-node.png')
 await page.evaluate(() => {
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 })
@@ -277,7 +310,7 @@ await page.evaluate(() => {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 })
 await page.waitForTimeout(700)
-await page.screenshot({ path: path.join(OUT, 'preview-side-search.png') })
+await shoot('preview-side-search.png')
 await conn.request(API + '/node', 'POST', { id: so, delete: true, cascade: true })
 
 console.log('完成。')
