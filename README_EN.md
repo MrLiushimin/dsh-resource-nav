@@ -50,6 +50,10 @@ A "资源导航" (Resource navigation) entry appears in the left sidebar. **New 
 restart** — quit DSH completely (closing the window is not enough, the old process still holds the
 port) and open it again.
 
+**Supported DSH versions**: `>=0.2.1-rc.5 <0.4.0`. 0.2.1 / 0.2.2 are the long-lived ones;
+0.3.0-alpha.1 was installed and exercised for real — panel, Host routes and the client bundle
+all worked (`docs/CHANGELOG.md` has the measurements).
+
 ### Step 2 (optional) — add the community markets as index sources
 
 DSH's Discover page accepts format-1 index sources; add either market to browse and install plugins
