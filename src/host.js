@@ -496,9 +496,20 @@ export default {
       const q = url.searchParams
       const method = (req.method || 'GET').toUpperCase()
 
-      // 冒烟动作先于鉴权，原因见上面 SMOKE 的注释
-      if (method === 'GET' && Object.hasOwn(SMOKE, route)) {
-        return sendJson(res, 200, SMOKE[route]())
+      // 冒烟动作先于鉴权，原因见上面 SMOKE 的注释。
+      //
+      // 这里刻意放宽两处，都是为了「我们控制不了探针怎么发请求」：
+      //   - **HEAD 也算**。探针先 HEAD 探活、再 GET 取 body 是常见写法，
+      //     而 HEAD 被 401 挡回去的话，站点会记成「无响应」，和真失败一样。
+      //   - **名字不分大小写**。`Ping` / `PING` 都认（正规化成小写再查表）。
+      // 放宽的只有这四个常量名，别的路由一个字节没动。
+      //
+      // 必须 `Object.hasOwn` 而不是直接取下标：`SMOKE['constructor']` 会沿原型链
+      // 拿到 `Object` 的构造函数（真值！），那会把一个攻击者可控的名字变成 200。
+      const smokeKey = route.toLowerCase()
+      const smoke = Object.hasOwn(SMOKE, smokeKey) ? SMOKE[smokeKey] : null
+      if ((method === 'GET' || method === 'HEAD') && smoke) {
+        return sendJson(res, 200, smoke())
       }
 
       const rejection = requestRejection(ctx, req)

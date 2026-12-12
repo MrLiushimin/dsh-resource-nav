@@ -290,12 +290,20 @@ GET /resource-nav/metadata  → {"name":…,"version":…,"route":…,"types":[�
 GET /resource-nav/fixture   → {"fixture":true,"empty":true}
 ```
 
+Because the probe decides how it sends the request and we cannot change it, these four also
+tolerate a few harmless shapes: `HEAD` counts (probing liveness with HEAD before fetching
+with GET is common, and a 401 there reads as "no response" on the site — indistinguishable
+from real failure), names are case-insensitive (`Ping` / `PING` both work), and query
+strings and an optional trailing slash are all answered.
+
 These four answer **before** the auth check, because the sandbox probe is plain HTTP and has
 no session cookie. The price is pinned to exactly one thing: a constant identity card.
 They do not read your library, list directories, or write any file — `fixture` does not
 fabricate test data either (that would turn a verification run into junk in your library).
 Auth on every other route is unchanged; a test asserts that "smoke passes" does not imply
-"`state` passes".
+"`state` passes", and that prototype-chain names such as `constructor` / `__proto__` are
+not let through by the smoke path (a plain subscript lookup would resolve
+`SMOKE['constructor']` to `Object`'s constructor).
 
 ---
 

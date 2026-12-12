@@ -306,6 +306,35 @@ test('冒烟动作不会把真正要鉴权的路由带开', async () => {
   assert.equal((await call('open', { method: 'POST', body: { id: 'x' } })).status, 401)
 })
 
+test('冒烟动作放宽到 HEAD 与大小写：都是无害的只读探测', async () => {
+  // 探针怎么发请求由站点说了算，我们改不了它，只能保证每种合理形态都应答。
+  // 这一条是 1.0.4 发出去之后才补的：真机边缘测试发现 HEAD /ping 被 401 挡回去了，
+  // 而「先 HEAD 探活、再 GET 取 body」是很常见的写法 —— 被挡的话站点记成「无响应」，
+  // 和真失败长得一模一样。
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  for (const p of ['ping', 'health', 'metadata', 'fixture']) {
+    assert.equal((await call(p, { method: 'HEAD' })).status, 200, `HEAD ${p} 应 200`)
+    assert.equal((await call(p.toUpperCase())).status, 200, `大写 ${p} 应 200`)
+  }
+  // 回的内容和 GET 完全一样（同一张常量身份卡），HEAD 不多泄露任何东西。
+  // 「HEAD 的 body 该是空的」这一层由 Node 的 http 服务器负责（它对 HEAD 请求
+  // 设 `_hasBody = false`，写进去的字节直接丢弃）—— 这里不重复断言，
+  // 因为我们的假 res 不模拟那一条，断言它只会验到假 res 自己。
+  assert.deepEqual(
+    JSON.parse((await call('ping', { method: 'HEAD' })).text),
+    JSON.parse((await call('ping')).text),
+  )
+})
+
+test('冒烟名字走 hasOwn，不能沿原型链拿到 Object.constructor', async () => {
+  // `SMOKE['constructor']` 直接取下标会拿到 Object 的构造函数（真值！），
+  // 那等于把一个攻击者可控的名字变成 200 —— 必须 hasOwn 挡掉。
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  for (const bad of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    assert.equal((await call(bad)).status, 401, `${bad} 不许被冒烟放行`)
+  }
+})
+
 test('SMOKE 白名单就是这四个词，不多不少', async () => {
   // 多一个词 = 多一条绕过鉴权的路。名字写死在这里，改动必须是有意的。
   const src = fs.readFileSync(new URL('../src/host.js', import.meta.url), 'utf8')

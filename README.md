@@ -242,17 +242,23 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 本插件按这个口径接了：
 
 ```
-GET /resource-nav/ping      → {"pong":true,"name":"dsh-resource-nav","version":"…"}
-GET /resource-nav/health    → {"ok":true}
-GET /resource-nav/metadata  → {"name":…,"version":…,"route":…,"types":[…],"platform":…,"schemaVersion":…}
-GET /resource-nav/fixture   → {"fixture":true,"empty":true}
+GET  /resource-nav/ping      → {"pong":true,"name":"dsh-resource-nav","version":"…"}
+GET  /resource-nav/health    → {"ok":true}
+GET  /resource-nav/metadata  → {"name":…,"version":…,"route":…,"types":[…],"platform":…,"schemaVersion":…}
+GET  /resource-nav/fixture   → {"fixture":true,"empty":true}
 ```
+
+因为探针怎么发请求由站点说了算、我们改不了它，这四条额外容忍几种无害姿态：
+`HEAD` 也算（「先 HEAD 探活、再 GET 取 body」很常见，而 HEAD 被 401 挡回去
+在站点那边会记成「无响应」，与真失败没法区分）、名字不分大小写（`Ping` / `PING`
+都认）、带查询串、带或不带尾部斜杠，都应答。
 
 这四条**在鉴权之前**应答，因为沙盒里的探针是裸 HTTP、拿不到会话 cookie。
 代价被刻意钉死在「一张常量身份卡」：不读存档、不列目录、不写任何文件 ——
 `fixture` 也不会去造测试数据（那等于把一次验证变成用户库里的脏数据）。
 其余每一条路由的鉴权一个字节都没放宽；测试里专门断言了
-「冒烟过 ≠ `state` 放行」。
+「冒烟过 ≠ `state` 放行」，以及 `constructor` / `__proto__` 这类原型链名字
+不会被冒烟放行（直接取下标会让 `SMOKE['constructor']` 拿到 `Object` 的构造函数）。
 
 ---
 
