@@ -70,13 +70,6 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 # pnpm 安装时会把它同时写进 profile 的 dsh.profile.bundles，DSH 热装载新的插入点 ——
 # 实测不需要重启进程，装完就有。但 host 路由的变更仍然要重启。
 ```
-# 装成独立 DSH 插件（本目录就是插件包，link 安装，改代码即生效）
-dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
-
-# 左侧栏出现「资源导航」。
-# pnpm 安装时会把它同时写进 profile 的 dsh.profile.bundles，DSH 热装载新的插入点 ——
-# 实测不需要重启进程，装完就有。
-```
 
 两种宿主都支持，互不影响：
 

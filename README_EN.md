@@ -74,13 +74,6 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 # pnpm also writes it into the profile's dsh.profile.bundles and DSH hot-mounts the new slot —
 # measured: no process restart for that. Host route changes still need one.
 ```
-# As a standalone DSH plugin (this folder *is* the package; link-install, edits apply live)
-dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
-
-# A "资源导航" entry appears in the left sidebar.
-# pnpm also writes it into the profile's dsh.profile.bundles, and DSH hot-mounts the new
-# slot — measured: no process restart needed, it is there as soon as install finishes.
-```
 
 Both hosts are supported and independent of each other:
 
