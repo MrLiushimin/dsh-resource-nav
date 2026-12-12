@@ -235,6 +235,25 @@ dsh plugin --profile desktop add link:D:\work\dsh-resource-nav
 - 图片按内容寻址，名字过严格正则；**刻意不收 SVG**（它是能带脚本的 XML）。
 - 会清空资源库的脚本必须先导出到 `backups/` 再停下，还得显式加 flag 才继续。
 
+### 安装验证用的四个只读端点
+
+生态里的安装验证（dsh.so 的「L5 安装已验证」）会在沙盒里真启动一次 DSH，
+然后拿 `ping` / `health` / `metadata` / `fixture` 这四个名字探一探插件认不认。
+本插件按这个口径接了：
+
+```
+GET /resource-nav/ping      → {"pong":true,"name":"dsh-resource-nav","version":"…"}
+GET /resource-nav/health    → {"ok":true}
+GET /resource-nav/metadata  → {"name":…,"version":…,"route":…,"types":[…],"platform":…,"schemaVersion":…}
+GET /resource-nav/fixture   → {"fixture":true,"empty":true}
+```
+
+这四条**在鉴权之前**应答，因为沙盒里的探针是裸 HTTP、拿不到会话 cookie。
+代价被刻意钉死在「一张常量身份卡」：不读存档、不列目录、不写任何文件 ——
+`fixture` 也不会去造测试数据（那等于把一次验证变成用户库里的脏数据）。
+其余每一条路由的鉴权一个字节都没放宽；测试里专门断言了
+「冒烟过 ≠ `state` 放行」。
+
 ---
 
 ## 截图

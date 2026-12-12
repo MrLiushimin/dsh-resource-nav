@@ -247,6 +247,74 @@ test('鉴权：connection 不存在（缺服务）时给 403 而不是放行', a
   assert.equal(r.status, 403)
 })
 
+/* ##smoke-actions
+ *
+ * dsh 生态的安装验证（dsh.so 的 L5「安装已验证」）会加载插件并执行
+ * **白名单内的受限冒烟动作**：`ping` / `health` / `metadata` / `fixture`。
+ * 名字是那边的口径，我们原来一个都没有，于是探针打过来全是 404
+ * 「没有这个接口：ping」，L5 一律 failed —— 插件是好的，是没接这个话。
+ *
+ * 这四条必须在**没有会话凭证**的情况下也应答：沙盒里的探针是裸 HTTP，
+ * 拿不到 cookie。但代价只能是「回一张常量身份卡」：
+ * 一条用户数据都不许读出去。
+ */
+
+test('冒烟动作 ping：没有凭证也应答 pong，且不读存档', async () => {
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  const r = await call('ping')
+  assert.equal(r.status, 200)
+  assert.equal(r.json.pong, true)
+  assert.equal(r.json.name, 'dsh-resource-nav')
+})
+
+test('冒烟动作 health / metadata / fixture：都应答 200', async () => {
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  for (const route of ['health', 'metadata', 'fixture']) {
+    const r = await call(route)
+    assert.equal(r.status, 200, route + ' 应该 200')
+  }
+})
+
+test('★ 冒烟动作只回身份卡：一条用户数据都不许带出去', async () => {
+  // 库里放一条只有本机知道的条目，再以「未授权」的 ctx 打这四个动作。
+  const { call } = await fresh({ empty: true })
+  await call('item', { method: 'POST', body: { type: 'url', target: 'https://secret.invalid', name: 'SECRET-NAME' } })
+
+  const { call: unauth } = await fresh({ empty: true, connection: { requestRejection: () => 401 } })
+  for (const route of ['ping', 'health', 'metadata', 'fixture']) {
+    const r = await unauth(route)
+    const body = JSON.stringify(r.json)
+    assert.equal(r.json.items, undefined, route + ' 不许回条目列表')
+    assert.equal(body.includes('SECRET-NAME'), false, route + ' 不许回条目名')
+    assert.equal(body.includes('secret.invalid'), false, route + ' 不许回条目地址')
+  }
+})
+
+test('冒烟动作不写库：打完四个动作，存档文件的 mtime 不变', async () => {
+  const { call, stateFile } = await fresh({ empty: true })
+  const before = fs.existsSync(stateFile) ? fs.statSync(stateFile).mtimeMs : null
+  for (const route of ['ping', 'health', 'metadata', 'fixture']) await call(route)
+  const after = fs.existsSync(stateFile) ? fs.statSync(stateFile).mtimeMs : null
+  assert.equal(after, before, '冒烟动作必须是只读的，不能落盘')
+})
+
+test('冒烟动作不会把真正要鉴权的路由带开', async () => {
+  // 同一个 ctx（401）下：冒烟过，state 必须还是被挡住。
+  const { call } = await fresh({ connection: { requestRejection: () => 401 } })
+  assert.equal((await call('ping')).status, 200)
+  assert.equal((await call('state')).status, 401)
+  assert.equal((await call('open', { method: 'POST', body: { id: 'x' } })).status, 401)
+})
+
+test('SMOKE 白名单就是这四个词，不多不少', async () => {
+  // 多一个词 = 多一条绕过鉴权的路。名字写死在这里，改动必须是有意的。
+  const src = fs.readFileSync(new URL('../src/host.js', import.meta.url), 'utf8')
+  const m = src.match(/const SMOKE = Object\.freeze\(\{([\s\S]*?)\n {4}\}\)/)
+  assert.ok(m, '找不到 SMOKE 定义')
+  const keys = [...m[1].matchAll(/^ {6}(\w+):/gm)].map((x) => x[1]).sort()
+  assert.deepEqual(keys, ['fixture', 'health', 'metadata', 'ping'])
+})
+
 test('新建分组 → 新建条目 → 存档落盘', async () => {
   const { call, stateFile } = await fresh({ empty: true })
   const g = await call('node', { method: 'POST', body: { name: '项目' } })

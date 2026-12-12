@@ -277,6 +277,26 @@ translated.
 - Scripts that would clear your library must export it to `backups/` **first** and stop,
   and need an explicit flag to continue.
 
+### The four read-only endpoints install verification probes
+
+Ecosystem install verification (what dsh.so calls "L5 install verified") boots a real DSH
+in a sandbox and then pokes the plugin with `ping` / `health` / `metadata` / `fixture`.
+This plugin speaks that dialect:
+
+```
+GET /resource-nav/ping      → {"pong":true,"name":"dsh-resource-nav","version":"…"}
+GET /resource-nav/health    → {"ok":true}
+GET /resource-nav/metadata  → {"name":…,"version":…,"route":…,"types":[…],"platform":…,"schemaVersion":…}
+GET /resource-nav/fixture   → {"fixture":true,"empty":true}
+```
+
+These four answer **before** the auth check, because the sandbox probe is plain HTTP and has
+no session cookie. The price is pinned to exactly one thing: a constant identity card.
+They do not read your library, list directories, or write any file — `fixture` does not
+fabricate test data either (that would turn a verification run into junk in your library).
+Auth on every other route is unchanged; a test asserts that "smoke passes" does not imply
+"`state` passes".
+
 ---
 
 ## Screenshots

@@ -461,7 +461,46 @@ export default {
       }
     }
 
+    /**
+     * dsh 生态的安装验证流水线会加载插件并执行**白名单内的受限冒烟动作** ——
+     * 官方口径是 `ping` / `health` / `metadata` / `fixture` 四个词
+     * （dsh.so 的 L5「安装已验证」就是这么判的：沙盒里 `dsh web` 真启动、
+     * 探针打这几个名字、要求 HTTP 可访问 + 插件清单 active）。
+     *
+     * 原来这四个名字我们一个都没有，探针打过来全是 `没有这个接口：ping`，
+     * 于是 L5 一律 failed —— 插件本身是好的，是我们没接这个话。
+     *
+     * 之所以敢让它们在**鉴权之前**应答：回的是一张**常量身份卡**，
+     * 一条用户数据都不含 —— 不读存档、不列目录、不碰任何文件。
+     * `fixture` 也不写任何东西（名字听着像「造测试数据」，但沙盒要的只是
+     * 「这个插件认这个词」；真去写等于把一次验证变成用户库里的脏数据）。
+     * 真正读数据的路由（`state`、`item`、`open`、`asset`……）一个字节都没放宽。
+     */
+    const SMOKE = Object.freeze({
+      ping: () => ({ pong: true, name, version: versionOfThisPlugin() }),
+      health: () => ({ ok: true }),
+      metadata: () => ({
+        name,
+        version: versionOfThisPlugin(),
+        route: ROUTE,
+        types: ITEM_TYPES,
+        platform,
+        schemaVersion: SCHEMA_VERSION,
+      }),
+      fixture: () => ({ fixture: true, empty: true }),
+    })
+
     const handler = async (req, res) => {
+      const url = new URL(req.url, 'http://placeholder')
+      const route = routeNameOf(url)
+      const q = url.searchParams
+      const method = (req.method || 'GET').toUpperCase()
+
+      // 冒烟动作先于鉴权，原因见上面 SMOKE 的注释
+      if (method === 'GET' && Object.hasOwn(SMOKE, route)) {
+        return sendJson(res, 200, SMOKE[route]())
+      }
+
       const rejection = requestRejection(ctx, req)
       if (rejection) {
         // 这一条在 LANG 算出来之前就要回，所以自己算一遍。
@@ -480,10 +519,6 @@ export default {
         return sendJson(res, rejection, { error: makeT(rejectLang)('未授权') })
       }
 
-      const url = new URL(req.url, 'http://placeholder')
-      const route = routeNameOf(url)
-      const q = url.searchParams
-      const method = (req.method || 'GET').toUpperCase()
       const isPrivileged = PRIVILEGED.has(route) && method === 'POST'
 
       // ---- 这一条请求用哪国话答 ----
