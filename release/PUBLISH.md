@@ -7,16 +7,36 @@
 
 ---
 
-## 0. 现状（2026-12-10）
+## 0. 现状（2026-12-12）
 
 | 项目 | 状态 |
 | --- | --- |
-| npm 包 `dsh-resource-nav` | **已发布 `1.0.3`**（`latest`），带完整 `dshWorkshop` 清单，`publish-check` 全绿 |
-| GitHub Release | `v1.0.0` / `v1.0.1` / `v1.0.2` / `v1.0.3` 四条都在，各附一个 `.tgz` |
+| npm 包 `dsh-resource-nav` | **已发布 `1.0.4`**（`latest`），带完整 `dshWorkshop` 清单 |
+| GitHub Release | `v1.0.0` / `v1.0.1` / `v1.0.2` / `v1.0.3` / `v1.0.4` 五条都在，各附一个 `.tgz` |
 | GitHub 仓库 | <https://github.com/MrLiushimin/dsh-resource-nav>，公开，topics 含 `dsh-plugin` |
 | awesome-dsh-plugin | **PR #21974** 已提，open；`Submission gate` 已 **success**（2026-12-10），等合并 |
 | dsh-plugin-index（dshopen） | **Issue #1050** 已提，open，等人工复核 |
 | OMDSH Hub | **Issue #190** 已提，open，等人工复核 |
+| dsh.so | 归档里有记录，但 `installTest.state = stale`：实测的是 **v1.0.0 @ dsh 0.2.3-alpha.4**，结论 `L5 failed`。**1.0.4 起补了白名单冒烟动作（见下）**，等它按新版重测 |
+| plugin.dshx.dev | **整站数据停在 2026-11-18**，比本仓库的 `created_at`（2026-12-08）还早，所以搜不到。按 GitHub topic 自动采集，等下一轮 |
+| dshplugin.store | 首页写 `synced 2026-12-05` / 35426 仓库，同样早于建仓。它按 **GitHub `dsh-plugin` topic** 同步，等下一轮 |
+
+### 1.0.4 为什么值得发：L5 的接口名
+
+dsh.so 的「L5 安装已验证」口径原文是：沙盒里真启动 dsh，
+「执行**白名单内的受限冒烟动作（`ping` / `health` / `metadata` / `fixture`）**、
+web 启动就绪、HTTP 可访问、插件清单 active」。
+
+这四个名字我们原来**一个都没接** —— 探针打过来全是 `404 没有这个接口：ping`。
+插件本身是好的，是没接这个话。1.0.4 接了，并且：
+
+- 四条都在**鉴权之前**应答（沙盒探针是裸 HTTP，没有会话 cookie）；
+- 回的只有常量身份卡：不读存档、不列目录、不写文件；
+- `fixture` **不造测试数据**（否则一次验证会往用户库里塞脏数据）；
+- 其余路由鉴权一个字节没放宽。
+
+对应测试在 `test/host.routes.test.js` 的 `##smoke-actions` 一节。
+
 
 发布方式已改成 GitHub Actions + npm Trusted Publishing（OIDC），**不需要任何长期 token**。
 
