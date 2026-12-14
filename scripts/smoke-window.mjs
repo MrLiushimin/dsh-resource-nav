@@ -20,12 +20,21 @@
 //     DSH，**宿主主窗口**被当成「这次点击开的」→ 假绿。
 //
 // 只看 A 会漏掉「点了没反应」；只看 B 会漏掉「窗口开了但命令没跑」。
+//
+// 只在 Windows 上跑：枚举可见顶层窗口走的是 user32（EnumWindows + IsWindowVisible），
+// 而 `cmd /c start ""` 这套「要个可见控制台」的思路本身也是 Windows 的。
+// 别的平台直接跳过并说明原因 —— 跳过去不算通过，但也不该伪造一个红。
 import { buildOpenPlan } from '../src/core/openplan.js'
 import { launchFor, spawnOptionsFor } from '../src/host.js'
 import { execFile, execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+
+if (process.platform !== 'win32') {
+  console.log('（跳过：这条只能在 Windows 真桌面上判，当前平台 ' + process.platform + '）')
+  process.exit(0)
+}
 
 const ENUM = path.join('scripts', 'win-probe', 'enumerate.ps1')
 const SETTLE_MS = 4000
@@ -136,6 +145,18 @@ for (const [name, opener] of CASES) {
   if (killed) console.log(`    清理进程 ${killed} 个`)
   await new Promise((r) => setTimeout(r, 800))
   try { fs.unlinkSync(outFile) } catch {}
+}
+
+// 落盘的脚本也自己收：产品代码的 10 分钟 TTL 是给异步起来的 shell 留读取时间，
+// 这里进程已经杀干净了，再留就只是在 %TEMP% 里攒 rnv-cmd-*（一轮 5 个）。
+// 只收**本进程 pid** 的，碰不到用户正在跑的 DSH 留下的那些。
+{
+  const prefix = `rnv-cmd-${process.pid}-`
+  let names = []
+  try { names = fs.readdirSync(os.tmpdir()) } catch {}
+  for (const n of names) {
+    if (n.startsWith(prefix)) { try { fs.unlinkSync(path.join(os.tmpdir(), n)) } catch {} }
+  }
 }
 
 console.log('\n=== 汇总 ===')
