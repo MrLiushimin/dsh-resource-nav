@@ -2,6 +2,58 @@
 
 版本号是 `MAJOR.MINOR.PATCH`。这里只写**用户能感知到的变化**，不写内部重构。
 
+## 未发布（计划 1.0.9）
+
+1.0.8 发出去之后又修了几处**只有真机上点一次才看得见**的问题。这一版没有新类型、
+没有新配置项，全是「点了还是不太对」的收尾。
+
+### Git Bash：窗口不再一闪就没
+
+1.0.8 让命令真的开出窗口了，但**指定 Git Bash** 时窗口起来、脚本读完就退，
+窗口跟着关掉 —— 看起来还是「点了没反应」。POSIX shell 没有 cmd 的 `/k`、
+PowerShell 的 `-NoExit` 那种「跑完留窗口」开关（`-i` 不接受命令文本），
+所以现在在脚本末尾 `exec` 一个交互式 shell，让窗口有个活着的进程撑着：
+
+```sh
+# rnv:keep-alive —— 命令跑完停在这个窗口里。
+if [ -z "$RNV_NO_KEEPALIVE" ]; then exec "${RNV_LAUNCH_PROG:-${SHELL:-sh}}" -i; fi
+```
+
+`RNV_NO_KEEPALIVE=1` 是逃生阀：e2e 测试要的是「命令跑完就退、拿得到退出码」，
+设了就跳过收尾（否则测试永远等不到回调）。
+
+### 选了哪个终端，就用哪个终端开
+
+以前选了 iTerm 也还是弹系统 Terminal、选了 GNOME Terminal 也还是
+`x-terminal-emulator` —— 选择区白选。现在「终端」是**一层**，组成
+「终端 → shell → 脚本」三层交给它：`wt` / `cmd` / PowerShell / Git Bash / iTerm2 /
+Warp / kitty / konsole / gnome-terminal / xfce4-terminal 各按自己的参数接。
+
+### 默认终端和默认 shell 跟随系统
+
+- **默认 shell**：Windows 取 `%ComSpec%`（拿不到才退回 `System32\cmd.exe`），
+  macOS / Linux 取 `$SHELL`。不再写死 `/bin/sh`。
+- **默认终端**：macOS 认 `TERM_PROGRAM`（iTerm2 / Warp / Alacritty / kitty / WezTerm /
+  Hyper / Ghostty），取不到才回系统 Terminal；Linux 认 `$TERMINAL`，
+  取不到才依次退 `x-terminal-emulator` / `gnome-terminal`。
+
+### 命令正文里的 Windows 路径自动补引号
+
+`cd 'D:\Program Files'` 这类带空格的路径，以前要么按空格被 cmd 切词、
+要么在 Git Bash 里反斜杠被当成转义符（`\P`、`\x` 全被吃掉）。现在按 shell 家族
+分别补引号：cmd 补一对，PowerShell 走 `& "…"`，POSIX 家族补双引号并保住反斜杠。
+
+### 验收方式：`npm run smoke:window`
+
+真桌面上点一遍（默认 / 命令提示符 / Windows PowerShell / Git Bash / Windows Terminal），
+判据是两条，缺一不可：**A 命令真的执行了**（唯一标记文件写出来了）、
+**B 屏幕上真的多了一个可见窗口**（点击前后各枚举一次顶层可见窗口，取新增的 `hwnd`）。
+
+为什么不是「按进程找窗口」：控制台窗口属于 `conhost.exe` / `WindowsTerminal.exe`，
+不属于我们 spawn 的 `cmd.exe`；`start ""` 故意传空标题；按命令行子串找还会命中
+探针自己的命令行、把 DSH 宿主窗口算成「这次开的」—— 三条都误判过，判据写在
+`scripts/smoke-window.mjs` 顶部，别再凭感觉改。
+
 ## 1.0.8 — 2026-12-14
 
 这一版主要是把「命令」这个类型从**看着能点、点了没反应**修成真能跑，顺带把 Mac /
@@ -12,11 +64,15 @@ Linux 上的终端找全、让默认分组名跟着界面语言走。
 之前三条路（默认命令行 / 指定 PowerShell / 指定 Git Bash）**都是点完什么都不发生**。
 命令其实执行了 —— 只是被当成后台进程起了，没给它窗口，所以你看不见。现在：
 
-| 场景 | 之前 | 现在 |
+| 场景 | 之前 | 现在（1.0.8） |
 | --- | --- | --- |
-| 默认命令行 | 没有窗口，像没反应 | 弹一个 cmd 窗口，跑完停在那（`pause`）等你看输出 |
-| 指定 PowerShell | 同上 | 弹 PowerShell 窗口 |
-| 指定 Git Bash | 同上 | 弹 Git Bash 窗口 |
+| 默认命令行 | 没有窗口，像没反应 | 弹一个 cmd 窗口，`/k` 留在提示符上等你看输出 |
+| 指定 PowerShell | 同上 | 弹 PowerShell 窗口，`-NoExit` 留在提示符上 |
+| 指定 Git Bash | 同上 | 弹 Git Bash 窗口 —— **但脚本读完就退，窗口跟着关**（见下） |
+
+> Git Bash 那条这一版**没修完**：POSIX shell 没有 `/k`、`-NoExit` 这种开关，
+> 窗口会一闪就没，看起来和「打不开」一样。收尾要在脚本末尾 `exec` 一个交互式
+> shell，那条改动在这一版之后。**用 Git Bash 请等「未发布」那一节的内容。**
 
 编辑器里的命令框也从**单行**变成**多行**：一段命令经常是 `cd /d D:\xxx` 换行再
 `npm run dev`，原来回车被当成「确认」，只能写一行。现在可以写多行，按你选的终端
@@ -37,6 +93,12 @@ Linux 上的终端找全、让默认分组名跟着界面语言走。
   xfce4-terminal / tilix / terminator / alacritty / kitty / wezterm / xterm。
 - **默认 shell 跟随系统**：Windows 取 `%ComSpec%`（拿不到才退回 `System32\cmd.exe`），
   mac / Linux 取 `$SHELL`。不再写死 `/bin/sh` —— 你日常用什么，命令就在什么里面跑。
+
+> 候选表是这一版补的，但**「命令」类型开窗那一支还是写死的**：mac 一律
+> `open -a Terminal`、Linux 一律 `x-terminal-emulator` —— 在候选里选了 iTerm 或
+> GNOME Terminal，命令还是弹系统默认那个（选目录「在终端里打开」不受影响，
+> 那条走的是候选）。跟随 `$TERMINAL` / `TERM_PROGRAM` 的那层同样在
+> 「未发布」那一节。
 
 ### 默认分组名跟着界面语言切换
 
