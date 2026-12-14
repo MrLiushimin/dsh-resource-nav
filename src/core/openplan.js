@@ -479,11 +479,21 @@ export function scriptExtFor(kind) {
  *
  * POSIX shell 什么都不用加：UTF-8 无 BOM 是它的标准。
  *
+ * 第四个参数 keepAlive：POSIX shell 没有 `/k`、`-NoExit` 这种「跑完留窗口」开关
+ * （`-i` 不接受命令文本），脚本读到底 shell 就退出，GUI 起的那个窗口随即关掉 ——
+ * 用户看到的是「闪一下就没了」，和「打不开」没有区别。修法是在脚本末尾
+ * `exec` 一个交互式 shell，让窗口有个活着的进程撑着。
+ *
+ * 为什么不是「给 shell 加参数」：`bash -l -i 脚本` 里 `-i` 只是标记交互式，
+ * 脚本跑完照样退出（真机实测 bashAdded=0，窗口跟着消失）；只有脚本自己
+ * exec 到交互 shell，进程才真的留着。
+ *
  * @param {string} text 用户写的命令（可多行）
  * @param {'cmd'|'powershell'|'posix'} kind
+ * @param {{keepAlive?:boolean}} [opts]
  * @returns {{body:string, bom:boolean, eol:string}}
  */
-export function wrapScriptText(text, kind) {
+export function wrapScriptText(text, kind, opts = {}) {
   const raw = String(text ?? '')
   if (kind === 'cmd') {
     // 用户可能贴的是 LF（从网页/编辑器复制），也可能是 CRLF。cmd 只认 CRLF，
@@ -494,7 +504,35 @@ export function wrapScriptText(text, kind) {
   if (kind === 'powershell') {
     return { body: raw + (raw.endsWith('\n') ? '' : '\n'), bom: true, eol: '\n' }
   }
-  return { body: raw + (raw.endsWith('\n') ? '' : '\n'), bom: false, eol: '\n' }
+  const tail = opts && opts.keepAlive ? posixKeepAliveTail() : ''
+  return { body: raw + (raw.endsWith('\n') ? '' : '\n') + tail, bom: false, eol: '\n' }
+}
+
+/**
+ * POSIX 脚本末尾那段「别关窗」的收尾。
+ *
+ * `${RNV_LAUNCH_PROG:-${SHELL:-sh}}` 的三层兜底各管一件事：
+ *   - Windows 上（Git Bash / Cygwin / MSYS2）走 `cmd /c start "" "<bash>" <脚本>`，
+ *     consoleLaunch 会把 shell 自己的路径塞进 RNV_LAUNCH_PROG —— 用它重启最准，
+ *     因为 PATH 里未必有 bash（绿色版 Git 就没进 PATH）。
+ *   - mac / Linux 的 Terminal 不经过 consoleLaunch，没有那个变量，退到 `$SHELL`
+ *     （系统声明的登录 shell）。
+ *   - 极端裁切环境连 $SHELL 都没有，最后写 `sh`（POSIX 保证存在）。
+ *
+ * `exec` 而不是直接调用：替换掉当前进程，窗口里只剩一个交互 shell，
+ * 不留上一层的残留。
+ *
+ * `RNV_NO_KEEPALIVE` 逃生阀：e2e 测试要的是「命令跑完就退、拿得到退出码」，
+ * 交互 shell 一挂就永远等不到回调。设了这个变量就跳过收尾那一步。
+ */
+export function posixKeepAliveTail() {
+  return [
+    '',
+    '# rnv:keep-alive —— 命令跑完停在这个窗口里。GUI 起的 shell 没有父控制台，',
+    '# 脚本读完就退出、窗口随即关掉，用户只看到一闪（和「打不开」没区别）。',
+    'if [ -z "$RNV_NO_KEEPALIVE" ]; then exec "${RNV_LAUNCH_PROG:-${SHELL:-sh}}" -i; fi',
+    '',
+  ].join('\n')
 }
 export function planToCommand(plan) {
   if (!plan || !plan.ok) return ''

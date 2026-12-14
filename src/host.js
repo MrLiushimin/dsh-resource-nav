@@ -443,7 +443,10 @@ function materializeCommand(plan, platform) {
   // mac 用 .command：Terminal.app 只对 .command 双击即执行
   const ext = platform === 'darwin' ? '.command' : scriptExtFor(kind)
   const file = path.join(os.tmpdir(), `rnv-cmd-${process.pid}-${Date.now().toString(36)}${ext}`)
-  const { body, bom } = wrapScriptText(plan.scriptText, kind)
+  // keepAlive 只对 POSIX 家族有意义（cmd 有 /k、PowerShell 有 -NoExit）。
+  // 为什么必须传：Windows 上的 Git Bash 脚本读完就退出，窗口跟着关掉 ——
+  // 用户看到「闪一下」，和「打不开」没有区别（真机实测见 wrapScriptText 注释）。
+  const { body, bom } = wrapScriptText(plan.scriptText, kind, { keepAlive: plan.keepOpen !== false })
   fs.writeFileSync(file, (bom ? '\ufeff' : '') + body, 'utf8')
   if (kind !== 'cmd') {
     try { fs.chmodSync(file, 0o755) } catch { /* Windows 上无所谓，失败不影响 */ }

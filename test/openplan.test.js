@@ -301,6 +301,37 @@ test('命令文本里的不可执行控制字符仍要挡（但 \\t \\n \\r 放�
   assert.equal(isSafeCommandText('echo a\u0007b'), false, 'BEL 挡掉')
 })
 
+/**
+ * POSIX 的「跑完别关窗」。
+ *
+ * 用户原话（m41929）：「命令类型的明细,打不开,不管是指定powershell还是
+ * git bash,还是命令行,都不行」。cmd 有 `/k`、PowerShell 有 `-NoExit`，
+ * POSIX 家族两个都没有 —— 脚本读到底 shell 就退出，GUI 起的窗口跟着关，
+ * 用户看到的就是一闪。真机实测（_probe-bash-stay.mjs）：`bash -l 脚本`
+ * 和 `bash -l -i 脚本` 都是 bashAdded=0，脚本跑完进程就没了。
+ */
+test('★ POSIX 脚本末尾要 exec 交互 shell，否则窗口一闪就没', () => {
+  const plan = buildOpenPlan({ platform: 'darwin', type: 'cmd', target: 'npm run dev' })
+  assert.equal(plan.ok, true)
+  const { body } = wrapScriptText(plan.scriptText, 'posix', { keepAlive: true })
+  assert.match(body, /^npm run dev\n/, '用户的命令必须原样在最前面')
+  assert.match(body, /exec "\$\{RNV_LAUNCH_PROG:-\$\{SHELL:-sh\}\}" -i/, '缺了这句，窗口跑完就关')
+  // 三层兜底各管一个平台：Windows 上的 Git Bash 只有 RNV_LAUNCH_PROG（PATH 里未必有 bash），
+  // mac/Linux 的 Terminal 只有 $SHELL，极端裁切环境连 $SHELL 都没有才落到 sh。
+  assert.match(body, /RNV_LAUNCH_PROG/, 'Windows 上的 Git Bash 靠它重启自己')
+  assert.match(body, /SHELL/, 'mac/Linux 靠系统声明的登录 shell')
+  assert.match(body, /RNV_NO_KEEPALIVE/, '探针要能关掉它，否则永远等不到退出')
+})
+
+test('POSIX 落盘不带 keepAlive 时不该出现 exec 收尾（cmd / PowerShell 有自己的开关）', () => {
+  for (const kind of ['cmd', 'powershell']) {
+    const { body } = wrapScriptText('echo hi', kind, { keepAlive: true })
+    assert.doesNotMatch(body, /rnv:keep-alive/, kind + ' 不该有 POSIX 收尾')
+  }
+  const off = wrapScriptText('echo hi', 'posix', { keepAlive: false })
+  assert.doesNotMatch(off.body, /rnv:keep-alive/, '显式关掉时不能偷偷加')
+})
+
 test('★ 路径类型不开 verbatim（那样 Node 就不再给带空格的路径加引号）', () => {
   const plan = buildOpenPlan({
     platform: 'win32',

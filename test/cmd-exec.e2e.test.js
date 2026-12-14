@@ -51,7 +51,16 @@ const isWin = process.platform === 'win32'
 function execPlan(plan, waitMs = 10_000) {
   return new Promise((resolve) => {
     if (!plan.ok) return resolve({ ok: false, error: plan.error, stdout: '' })
-    const opts = { ...spawnOptionsFor(plan), detached: false, stdio: 'pipe' }
+    const baseOpts = spawnOptionsFor(plan)
+    const opts = {
+      ...baseOpts,
+      detached: false,
+      stdio: 'pipe',
+      // ★ POSIX 脚本末尾有「跑完 exec 交互 shell」的收尾（见 wrapScriptText 的
+      // keepAlive）。交互 shell 永远不退，不关掉的话这里必判 TIMEOUT。
+      // 这个变量就是给探针用的逃生阀。
+      env: { ...(baseOpts.env || {}), RNV_NO_KEEPALIVE: '1' },
+    }
     let stdout = ''
     let child = null
     let settled = false
