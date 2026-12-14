@@ -102,7 +102,7 @@ To add it to a hub: *Add workbench → enter the directory*, or
 | 📁 Folder | full path | Opens in Explorer / Finder / **a terminal you choose** |
 | 🚀 App | exe / `.lnk` / bundle | Launches it, optionally with arguments |
 | ✎ Text | any text, may contain images and newlines | Copies it to the clipboard |
-| ⌘ Command | a full command line | Runs it in a terminal |
+| ⌘ Command | one or more lines of commands | Runs in a terminal; the window stays open |
 
 Any item can override its opener. Pick from the apps actually installed on the machine, or
 type a command yourself; the ones you pick get ranked to the front next time.
@@ -116,13 +116,37 @@ Three cases are covered:
   Code" and **does not rewrite the item's type into "app"** (earlier versions did — your folder
   quietly turned into an app shortcut). Directories are handed to VS Code as `--folder-uri`,
   not as a working-directory argument, which VS Code ignores for folders.
-- **Open a directory in a terminal.** The picker offers Command Prompt, PowerShell, and Windows
-  Terminal (if installed). The directory is passed as the child process's **`cwd`**, not by
-  concatenating `cd D:\…` — so spaces, CJK characters, and quotes in the path all work, and your
-  shell `AutoRun` settings can't interfere.
-- **Choose which shell a Command item runs in.** The default is `cmd /c`; pick PowerShell and it
-  runs via `-Command`. Whatever you type reaches the shell verbatim — `&&`, pipes, and `>`
-  redirection behave as that shell defines them.
+- **Open a directory in a terminal.** The picker offers Command Prompt, PowerShell, Git Bash, and
+  Windows Terminal (if installed); on macOS the system Terminal, iTerm2, Warp…; on Linux your
+  `$TERMINAL` plus GNOME Terminal / Konsole / kitty and friends. The directory is passed as the
+  child process's **`cwd`**, not by concatenating `cd D:\…` — so spaces, CJK characters, and
+  quotes in the path all work, and your shell `AutoRun` settings can't interfere.
+- **Choose which shell a Command item runs in.** The default follows the system: `ComSpec`
+  (`cmd.exe`) on Windows, `$SHELL` (`zsh` / `bash`) on macOS and Linux, falling back to
+  `cmd.exe` / `/bin/sh` only if neither is set. You can point it at PowerShell, Git Bash, iTerm2,
+  and so on. Whatever you type reaches that shell as-is — `&&`, pipes, and `>` redirection
+  behave as that shell defines them.
+
+**Multi-line commands.** A Command item is a **multi-line text box**, and the text is written to
+a temporary script (`.cmd` / `.ps1` / `.sh`) before being handed to the shell — so multiple lines
+work by construction and quotes never need escaping through any layer. Cross-line `&&`, several
+statements, `for` loops, and that shell's own comment syntax all work.
+
+**The window stays open** afterwards instead of flashing away — the classic trap for command
+items (`ipconfig` under `cmd /c` finishes in a second, the window closes with it, and it looks
+exactly like "nothing happened"):
+
+| Platform | How the window is created | What keeps it open |
+| --- | --- | --- |
+| Windows | `cmd /c start "" /D "<dir>" <shell> …` | `cmd /k`, PowerShell `-NoExit` |
+| Windows (terminal chosen, e.g. wt) | the terminal opens itself, then starts the shell | same |
+| macOS | `open -a <terminal> <temp .command>` | the script `exec`s an interactive shell at the end |
+| Linux | terminal `-e` / `-x` / `--` starts the shell | same |
+
+> To make it **close when done**: on Windows put `exit` on the last line; on macOS / Linux don't
+> write `exit` (that only ends the script, the keep-alive tail still leaves you in the window) —
+> just close the window. The e2e tests need the exit code, so they set `RNV_NO_KEEPALIVE=1`,
+> which is what skips that tail.
 
 **"This once" and "make it the default" are different things:**
 
@@ -158,16 +182,31 @@ Three cases are covered:
 > stays flat; and A/B testing `detached` by hand from a parent that *has* a console will always
 > "show a window" for both — it must be verified inside a host that has **no console**, like DSH.
 
-How "which programs here can act as a shell" is decided: candidates are filtered by **whether they
-can consume a command string**. `cmd.exe`, `powershell.exe`, and `wt.exe` can. **MobaXterm can't** —
-it is a terminal emulator whose command-line flags only mean its own things (`-newtab` and friends),
-so passing it a command does nothing. It therefore does not appear as a Command shell, but it does
-appear under "open with another program", which is where it belongs.
+How "which programs here can act as a shell" is decided: candidates come in two classes with
+different rules.
 
-> **Known limit**: Linux has no installed-app scan at all. Command items default to
-> `/bin/sh -c` on macOS and Linux; on macOS you can switch to `/bin/zsh` or `/bin/bash` (both run
-> with `-lc` so commands installed via `brew` are on PATH). The macOS installed-app scan is a
-> separate code path and is exercised less.
+1. **shells** (they consume a command string): `cmd.exe`, `powershell.exe`, `pwsh`, `bash`,
+   `zsh`, `fish`, `sh` and so on. They take `-c` / `-Command` / `/c` directly.
+2. **terminals** (they can open a window and start one of those shells): Windows Terminal,
+   ConEmu, mintty / Git Bash, GNOME Terminal, Konsole, iTerm2, Warp… They don't consume a
+   command string themselves, but they accept "an executable plus arguments" (`-e` / `-x` /
+   `--` / `/cmd` — every one different). A Command item therefore runs as three layers —
+   **terminal → shell → temporary script** — with the shell being the system default.
+
+Programs that fit neither (MobaXterm is the typical case: its flags only mean its own things
+like `-newtab`, and it isn't in the terminal-command table) do not appear in the Command picker,
+but they do appear under "open with another program", which is where they belong.
+
+> "Picking a terminal changes the syntax" is a misunderstanding: picking a terminal decides
+> **which window it runs in**; the syntax comes from the shell (picking a shell is what changes
+> syntax). When you pick a terminal, the shell is the system default one.
+
+> **Known limits**: Linux has no installed-app scan, so terminal candidates come from
+> `$TERMINAL` plus a list of common terminals; an unusual desktop may yield none, in which case
+> commands fall back to running the shell directly with no terminal. On macOS, terminals are
+> detected by the existence of `.app` bundles under `/System/Applications/Utilities` and
+> `/Applications`, so a copy installed somewhere custom (say a prefixed Homebrew kitty) is not
+> found — use "open with another program" and fill it in yourself.
 
 ### Candidates are scanned, never a disk search
 
@@ -194,16 +233,21 @@ folder-capable programs that scan recognised.
 > "I picked PowerShell, clicked, and nothing happened". Candidates are now expanded when they are
 > produced, and `buildOpenPlan` expands once more when it reads an older stored record — both layers.
 
-### Eight starter groups — deletable, and restorable without touching your own work
+### Nine starter groups — deletable, and restorable without touching your own work
 
 A brand-new library opens with **Projects / Tools / Bookmarks bar / Directories / Files /
-Text / Frequently used sites / Spare** already there, so a first-time user is not staring at
-an empty tree wondering what a group even is. Three rules make this safe rather than
+Text / Frequently used sites / Spare / Commands** already there, so a first-time user is not
+staring at an empty tree wondering what a group even is. Three rules make this safe rather than
 annoying:
 
 - They are **ordinary groups** — no system flag, no special privileges. Delete them freely.
 - Deleting them does **not** make them grow back on the next read. Only an empty library
   gets them, plus an explicit *Restore default groups*.
+- **Their names follow the interface language**: 「目录」in the Chinese UI becomes `Folders` in
+  the English one. Recognition is "top level + the name exactly matches one of the preset
+  Chinese/English names", so hand-made same-named groups in older libraries and libraries
+  imported from elsewhere get localised too. A group you renamed yourself is not translated —
+  it is no longer a preset.
 - *Restore* **only adds the ones that are missing** and never edits a field on a group that
   already exists (matched by id *or* by same-name-under-the-same-parent). If you renamed or
   re-iconed one of them, restoring will not quietly undo it — which is what makes it safe to
