@@ -2842,6 +2842,64 @@ function fixPowerShellBarePaths(text) {
 }
 
 /**
+ * 给 **POSIX 脚本里的 Windows 绝对路径**加双引号。
+ *
+ * ★ 第二个真 bug 的修法（2026-12-14，同一条用户反馈里的 Git Bash 那一半：
+ *   「不管是指定 powershell 还是 **git bash**，还是命令行，都不行」）。
+ *
+ * 和 cmd 那条的区别（**不要合并这两个函数**）：
+ *   · cmd 只被「含空格」的路径坑到（不含空格时 cmd 本来就认）；
+ *   · POSIX shell 被**所有** Windows 路径坑到 —— 反斜杠是它的转义符，
+ *     `D:\foo\bar.bat` 里的 `\f`、`\b` 会被吃掉，路径当场变成 `D:foobar.bat`。
+ *     所以这里**不看有没有空格**，一律补引号。
+ *
+ * 真机实测（Git Bash，探针 rnv-gb-quote / rnv-gb-verify）：
+ *   - `C:\...\rnv-noSpace\demo.bat`（无空格，裸）      → exit 127，反斜杠全丢
+ *   - `'C:\...\demo.bat'`（单引号）                    → exit 127，**单引号救不了**
+ *   - `"C:\...\demo.bat"`（双引号）                    → 脚本真跑，marker 写出 ✓
+ *   带空格的目录结论相同（`D:\rnv gb posix` 那组），所以引号种类是硬要求：
+ *   **必须是双引号**。
+ *
+ * 只动「长得像可执行文件的 Windows 绝对路径」（盘符 + 已知可执行后缀），
+ * 已经在引号里的、注释行整行跳过 —— 理由同 quoteBarePathLines。
+ *
+ * 在 mac / Linux 上这个函数是空转（那些平台不会有 `C:\` 开头的真实命令），
+ * 所以不需要按平台分支。
+ *
+ * @param {string} text 用户命令原文（可多行）
+ * @returns {string}
+ */
+function quoteWindowsPathsForPosix(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => {
+      if (!line || !/[A-Za-z]:[\\/]/.test(line)) return line
+      const head = line.trimStart()
+      // `#` 注释是给人看的；`<#` 只出现在 PowerShell，出现在 POSIX 脚本里同样按注释跳过
+      if (/^#/.test(head) || /^<#/.test(head)) return line
+      let out = ''
+      let last = 0
+      let touched = false
+      BARE_PATH_RE.lastIndex = 0
+      let m
+      while ((m = BARE_PATH_RE.exec(line))) {
+        const seg = m[0]
+        const start = m.index
+        const before = line.slice(0, start)
+        // 已在双引号里
+        if ((before.match(/"/g) || []).length % 2 === 1) continue
+        // 紧贴一个引号（`"D:\x.bat` 的右半边 / `'D:\x.bat`）
+        if (/["']$/.test(before)) continue
+        out += line.slice(last, start) + '"' + seg + '"'
+        last = start + seg.length
+        touched = true
+      }
+      return touched ? out + line.slice(last) : line
+    })
+    .join('\n')
+}
+
+/**
  * 把一段用户命令包装成「可以当脚本文件存盘」的正文 + 编码。
  *
  * 三条硬约束，每条都有探针背书（`_probe-cmdzh4.mjs` / `_probe-scriptfile.mjs`）：
@@ -2886,8 +2944,12 @@ function wrapScriptText(text, kind, opts = {}) {
     const fixed = fixPowerShellBarePaths(raw)
     return { body: fixed + (fixed.endsWith('\n') ? '' : '\n'), bom: true, eol: '\n' }
   }
+  // ★ POSIX 分支也要过一遍补引号 —— 漏了它，Git Bash 选项下所有 Windows 路径
+  //   （不只是带空格的）都跑不动，见 quoteWindowsPathsForPosix 的真机数据。
+  //   所有 POSIX 脚本都从这一个出口落盘，所以放在这里而不是调用方。
+  const posixFixed = quoteWindowsPathsForPosix(raw)
   const tail = opts && opts.keepAlive ? posixKeepAliveTail() : ''
-  return { body: raw + (raw.endsWith('\n') ? '' : '\n') + tail, bom: false, eol: '\n' }
+  return { body: posixFixed + (posixFixed.endsWith('\n') ? '' : '\n') + tail, bom: false, eol: '\n' }
 }
 
 /**

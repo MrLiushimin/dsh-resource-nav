@@ -20,6 +20,7 @@ import {
   isTerminal,
   planToCommand,
   quoteBarePathLines,
+  quoteWindowsPathsForPosix,
   shellExecArgs,
   terminalArgs,
   wrapScriptText,
@@ -362,6 +363,45 @@ test('PowerShell 裸路径：已有 & 的不重复加，注释不动', () => {
   // start 后面那个空标题引号不能被当成「已加引号」的证据
   const started = 'start "" "D:\\Program Files\\a.exe"'
   assert.equal(fixPowerShellBarePaths(started), started)
+})
+
+/**
+ * POSIX 家族（Git Bash / zsh / bash）的补引号 —— 和 cmd 那条**不是**同一件事。
+ *
+ * 用户原话（m41929）把 git bash 和 powershell 并列说「都不行」。cmd 只被「含空格」
+ * 的路径坑到，POSIX shell 被**所有** Windows 路径坑到：反斜杠是它的转义符，
+ * `D:\foo\bar.bat` 里的 `\f`/`\b` 会被吃掉。真机实测（Git Bash，探针 rnv-gb-quote）：
+ *   - `C:\...\rnv-noSpace\demo.bat`（无空格，裸） → exit 127，反斜杠全丢
+ *   - `'C:\...\demo.bat'`（单引号）              → exit 127，**单引号救不了**
+ *   - `"C:\...\demo.bat"`（双引号）              → 脚本真跑，marker 写出 ✓
+ * 所以这里必须是双引号，而且不看有没有空格。
+ */
+test('★ POSIX 裸路径补双引号：Git Bash 下无空格的 Windows 路径也要补', () => {
+  const noSpace = 'C:\\Users\\me\\rnv-noSpace\\demo.bat'
+  assert.equal(quoteWindowsPathsForPosix(noSpace), '"' + noSpace + '"')
+  const withSpace = 'D:\\Program Files\\Startup Script\\nacos.bat'
+  assert.equal(quoteWindowsPathsForPosix(withSpace), '"' + withSpace + '"')
+  // 落进 POSIX 脚本正文时同样成立（Git Bash 选项走的是这一支）
+  const { body, bom } = wrapScriptText(noSpace, 'posix')
+  assert.equal(bom, false)
+  assert.ok(body.includes('"' + noSpace + '"'), 'Git Bash 分支的裸路径必须带双引号，否则反斜杠被当转义符')
+})
+
+test('POSIX 补引号：该不动的一个字都不动', () => {
+  // 已在双引号里 —— 不能变成 ""C:\..."" 
+  assert.equal(quoteWindowsPathsForPosix('"D:\\Program Files\\a.bat"'), '"D:\\Program Files\\a.bat"')
+  // 单引号里也不重复补（用户自己包了一层，尊重原文）
+  assert.equal(quoteWindowsPathsForPosix("'D:\\Program Files\\a.bat'"), "'D:\\Program Files\\a.bat'")
+  // 注释行
+  assert.equal(quoteWindowsPathsForPosix('# D:\\Program Files\\a.bat'), '# D:\\Program Files\\a.bat')
+  // 非可执行后缀
+  assert.equal(quoteWindowsPathsForPosix('cat D:\\Program Files\\a.txt'), 'cat D:\\Program Files\\a.txt')
+  // 不含 Windows 路径的纯 POSIX 命令原样
+  const pure = 'npm run dev\nls -la'
+  assert.equal(quoteWindowsPathsForPosix(pure), pure)
+  // 已带引号的 cd 后面那段不被二次改写
+  const cd = 'cd "D:\\Program Files\\x" && ls'
+  assert.equal(quoteWindowsPathsForPosix(cd), cd)
 })
 
 /**
