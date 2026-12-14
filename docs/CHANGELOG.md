@@ -37,6 +37,12 @@ Warp / kitty / konsole / gnome-terminal / xfce4-terminal 各按自己的参数�
   Hyper / Ghostty），取不到才回系统 Terminal；Linux 认 `$TERMINAL`，
   取不到才依次退 `x-terminal-emulator` / `gnome-terminal`。
 
+  macOS 这条要认**两件事**才算真的生效，缺一件都白搭：`TERM_PROGRAM` 的值
+  （iTerm2 写 `iTerm.app`、Terminal 写 `Apple_Terminal`、Warp 写 `WarpTerminal`）
+  跟 `/Applications` 里的 App 名不是一回事，得先映射成真名；映射出来的 App
+  还得确认真的装着 —— `open -a` 对不存在的 App 直接报错、什么都不发生，
+  用户看到的就是「点了没反应」。两件都过了才用它，否则退系统 Terminal。
+
 ### 命令正文里的 Windows 路径自动补引号
 
 `cd 'D:\Program Files'` 这类带空格的路径，以前要么按空格被 cmd 切词、
