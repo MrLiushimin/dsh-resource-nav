@@ -326,6 +326,11 @@ function openersOf(v) {
       label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
       cmd,
       args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+      // ★ terminal 必须**存下来**，否则「选了 iTerm」活不过一次重载。
+      // 判据不能只靠 cmd 名字：mac 上终端的 cmd 是 `open`（启动 .app 的唯一
+      // 正路），`isTerminal('open')` 恒 false，丢掉这个标记就等于把 iTerm /
+      // Terminal 重新判成「这个程序不会执行命令」（命令类型打不开的老 bug）。
+      ...(o.terminal === true ? { terminal: true } : {}),
     })
   }
   return out

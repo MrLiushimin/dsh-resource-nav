@@ -466,3 +466,64 @@ test('★ 目录 + 编辑器：路径当参数，且不要 cwd（编辑器不靠
   assert.ok((p.args || []).includes(target) || (p.args || []).some((a) => String(a).includes('proj')), '目录应该作为参数传进去：' + JSON.stringify(p.args))
   assert.ok(!/rundll32/i.test(p.file), '不该退化成 rundll32')
 })
+
+/* ---------------- 命令类型 × 终端（2026-12-14，用户 m41929） ----------------
+ *
+ * 背景：用户原话「命令类型的明细,打不开,不管是指定 powershell 还是 git bash,
+ * 还是命令行,都不行」+「也需要可以选择其他程序」。
+ *
+ * 真机查下来，cmd / powershell / git-bash 三条**都是通的**（探针三条全写出文件）；
+ * 坏的是「用一个终端来跑」这一支 —— buildCommandPlan 里
+ * `if (!shellKind(opener.cmd)) return { ok:false, error:'这个程序不会执行命令' }`
+ * 把 wt / iTerm / Terminal / gnome-terminal 全部判死。而界面上给用户看的
+ * 「命令用什么跑」候选，在 Windows 上就混着 wt。
+ *
+ * 下面钉住新契约：终端不是「不会执行命令」，而是「换个窗口，由它拉起 shell」。
+ */
+
+test('★ 命令 + 终端（wt）：不再判死，而是组成「终端 → shell → 脚本」三层', () => {
+  const p = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target: 'echo hi > out.txt',
+    opener: { cmd: 'C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe', args: [], terminal: true },
+  })
+  assert.equal(p.ok, true, '选了 wt 不该报「这个程序不会执行命令」：' + p.error)
+  assert.ok(p.terminal, '终端要单独记下来，由 scriptLaunchFor 组三层：' + JSON.stringify(Object.keys(p)))
+  assert.ok(/wt\.exe$/i.test(p.terminal.cmd), '记的必须是用户选的那个终端：' + p.terminal.cmd)
+  // shell 仍然是系统默认那个（选终端 = 选「在哪个窗口跑」，不是选语法）
+  assert.ok(/cmd\.exe$/i.test(p.file), '终端那一支的 shell 取系统默认：' + p.file)
+  // 终端自己开窗，不能再套 `cmd /c start` —— 那会多闪一个黑框，
+  // 而且 wt 在 start 里拿到的参数会被再转义一层（实测丢 /k）
+  assert.equal(p.needsConsole, false, '终端自己就是 GUI，不该再要控制台窗口')
+  assert.equal(p.scriptKind, 'cmd')
+  assert.equal(p.scriptText, 'echo hi > out.txt')
+})
+
+test('★ 命令 + 终端（mac 的 iTerm）：靠 terminal 标记认，不靠 isTerminal', () => {
+  // mac 上终端的 cmd 是 `open`（启动 .app 的唯一正路），isTerminal('open') 恒 false。
+  // 所以这里必须走 opener.terminal 这个显式标记 —— 只看名字会把 iTerm 判死。
+  const p = buildOpenPlan({
+    platform: 'darwin',
+    type: 'cmd',
+    target: 'ls -la',
+    opener: { cmd: 'open', args: ['-a', 'iTerm2'], label: 'iTerm2', terminal: true },
+  })
+  assert.equal(p.ok, true, 'mac 上选 iTerm 不该报「这个程序不会执行命令」：' + p.error)
+  assert.equal(p.terminal && p.terminal.cmd, 'open')
+  assert.deepEqual(p.terminal.args, ['-a', 'iTerm2'], 'App 名要原样留着，terminalLaunchFor 靠它拼 open -a')
+  // mac 的默认 shell 由 $SHELL 决定，不该是写死的 /bin/sh
+  assert.ok(p.file && p.file !== 'cmd.exe', 'mac 上必须给出一个 POSIX shell：' + p.file)
+})
+
+test('★ 命令 + 真的不认命令的程序：仍然要明确报错，不许静默成功', () => {
+  // 反面：这条守的是「别把报错放宽成什么都放行」。记事本接不了一段命令文本。
+  const p = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target: 'echo hi',
+    opener: { cmd: 'C:\\Windows\\notepad.exe', args: [] },
+  })
+  assert.equal(p.ok, false, '记事本不该被当成能执行命令的程序')
+  assert.ok(/不会执行命令/.test(p.error), '报错要说清楚原因：' + p.error)
+})

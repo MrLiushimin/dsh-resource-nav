@@ -24,7 +24,6 @@ import { minimalChildEnv } from './spawn-env.js'
 // 否则会出现「列表里能选、选了跑不起来」。shellExecArgs 是那份判断，
 // 所以候选过滤直接用它的返回值（见 shellCandidates）。
 import { shellExecArgs, isTerminal } from '../core/openplan.js'
-
 /* ---------------- 纯解析 ---------------- */
 
 /**
@@ -1049,6 +1048,13 @@ export function dirOpeners({ platform, learned } = {}) {
 export function shellCandidates({ platform, learned } = {}) {
   const p = platform || process.platform
   const found = []
+  // 终端（不是 shell 的那种）单独收集：它们的判据是 terminalArgs，不是 shellExecArgs。
+  // 为什么要收进来（用户原话 m41929：「也需要可以选择其他程序」）：
+  // 命令候选以前只列「能直接吃 -Command 的 shell」，于是想「在 Windows Terminal /
+  // iTerm 里跑这条命令」的人在清单里根本找不到它 —— 而他明明在目录候选里见过这些
+  // 终端，看起来就像「选项时有时无」。现在终端也进来并标 terminal:true，
+  // 由 buildCommandPlan 组「终端 → shell → 脚本」三层（见 shellInvocationFor）。
+  const terms = []
 
   if (p === 'win32') {
     // 用环境变量拼，不写死盘符：Windows 装在 D:\Windows 的机器不少
@@ -1108,6 +1114,12 @@ export function shellCandidates({ platform, learned } = {}) {
   for (const a of listMacApps()) found.push(a)
 
   const shells = found.filter((a) => shellExecArgs(a.cmd))
+
+  // 终端排后面：它们是「换一个窗口跑」，不是「换一种语法跑」。
+  // shell 排前面是因为多数人只想换语法（cmd ↔ PowerShell ↔ bash），
+  // 默认项（列表第一个）必须仍然是系统那个 shell。
+  for (const t of wellKnownTerminals({ platform: p })) terms.push(t)
+
   let all = null
   if (learned && typeof learned === 'object') {
     const flat = []
@@ -1117,5 +1129,25 @@ export function shellCandidates({ platform, learned } = {}) {
     }
     if (flat.length) all = { cmd: flat }
   }
-  return mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
+  // mergeLearned 会把用户挑过的排前面（那是「我知道我要用哪个」的强信号），
+  // 所以终端的排后只在「没挑过」时成立 —— 这正是想要的。
+  const merged = mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
+  const extra = terms
+    .filter((t) => t && t.cmd)
+    .map((t) => ({
+      label: t.label,
+      cmd: t.cmd,
+      args: (t.args || []).slice(),
+      source: 'terminal',
+      terminal: true,
+    }))
+  // 去重：同一个 cmd 已经在 shell 清单里出现过（cmd.exe 就是典型 —— 它既是
+  // shell 又能当终端），那就不要再列一条。判据是 cmd 全串，不是 label。
+  const seen = new Set(merged.map((m) => String(m.cmd || '').toLowerCase()))
+  for (const t of extra) {
+    if (seen.has(String(t.cmd).toLowerCase())) continue
+    seen.add(String(t.cmd).toLowerCase())
+    merged.push(t)
+  }
+  return merged
 }

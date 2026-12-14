@@ -4524,7 +4524,12 @@ window.__ModuleLoader__.load({
           body: { kind: 'opener', type: item.type || 'file', cmd: cand.cmd, label: cand.label },
         }).catch(function () {})
         var pool = (item.openers || []).map(function (o) {
-          return { label: o.label, cmd: o.cmd, args: o.args || [] }
+          // terminal 要原样带下去，不能在这一层丢掉：mac 上终端的 cmd 是
+          // `open`，服务端只能靠这个标记认出「这是终端，不是普通程序」
+          // （见 store.js 的 openersOf 注释）。
+          return o.terminal === true
+            ? { label: o.label, cmd: o.cmd, args: o.args || [], terminal: true }
+            : { label: o.label, cmd: o.cmd, args: o.args || [] }
         })
         var at = -1
         for (var i = 0; i < pool.length; i += 1) {
@@ -4535,7 +4540,11 @@ window.__ModuleLoader__.load({
           openItem(item, at)
           return
         }
-        pool.push({ label: cand.label, cmd: cand.cmd, args: cand.args || [] })
+        pool.push(
+          cand.terminal === true
+            ? { label: cand.label, cmd: cand.cmd, args: cand.args || [], terminal: true }
+            : { label: cand.label, cmd: cand.cmd, args: cand.args || [] },
+        )
         at = pool.length - 1
         // openerIndex 原样带回去（没设过就还是没设过）—— 这一步只加选项、不换默认
         req('item', {

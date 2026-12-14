@@ -146,6 +146,41 @@ test('语言：用户改过名的分组，切语言时绝不跟着翻', async ()
   assert.equal(node.name, '我的项目', '用户自己起的名字永远不动')
 })
 
+test('语言：id 不是预设、但名字就是默认分组名的根分组，照样跟着翻', async () => {
+  // 真机上的形态（用户 2026-12-14 报的）：他库里的「目录 / 文件 / 文本 / 项目 /
+  // 工具 / 书签栏 / 常用网站」七个分组的 id 是 `nd_pj5v09ty` 这种自己生成的，
+  // 不是 `nd_preset_xxx` —— 早期版本建的分组、或者从别人的库导进来的。
+  // 只按 id 认预设，这七个在英文界面下就永远卡在中文，而「备用 / 命令」两个
+  // （id 恰好是预设 id）翻了，界面上就是一半中文一半英文。
+  const { call } = await fresh()
+  // 先删掉预设的「目录」，再手建一个同名的根分组（模拟老库）
+  await call('node', { method: 'POST', body: { id: 'nd_preset_folder', delete: true } })
+  const mine = await call('node', { method: 'POST', body: { name: '目录', icon: '📁' } })
+  assert.equal(mine.status, 200, JSON.stringify(mine.json))
+  const owner = mine.json.nodes.filter((n) => n.name === '目录')[0]
+  assert.ok(!/^nd_preset_/.test(owner.id), '前提：这个分组的 id 不是预设 id')
+
+  const en = await call('state?lang=en')
+  const got = en.json.nodes.filter((n) => n.id === owner.id)[0]
+  assert.equal(got.name, 'Folders', '同名的根分组在英文界面下也要翻')
+
+  // 反过来：切回中文要能翻回去，不能变成「翻过一次就锁死」
+  const zh = await call('state')
+  assert.equal(zh.json.nodes.filter((n) => n.id === owner.id)[0].name, '目录')
+})
+
+test('语言：分组底下的同名子分组不翻（那是用户自己的层级名，不是我们的文案）', async () => {
+  const { call } = await fresh()
+  const parent = await call('node', { method: 'POST', body: { name: '我的东西' } })
+  const pid = parent.json.createdId
+  const child = await call('node', { method: 'POST', body: { name: '项目', parentId: pid } })
+  assert.equal(child.status, 200, JSON.stringify(child.json))
+
+  const en = await call('state?lang=en')
+  const got = en.json.nodes.filter((n) => n.parentId === pid)[0]
+  assert.equal(got.name, '项目', '非最外层的同名分组是用户手写的，不许翻')
+})
+
 test('新库自带的分组里也有「文件」——它和「目录」是一对', async () => {
   const { call } = await fresh()
   const r = await call('state')

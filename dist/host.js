@@ -1245,6 +1245,26 @@ function presetById(id) {
 }
 
 /**
+ * 按名字找回预设分组本身。给「id 不是我们起的、但名字就是我们那个词」的分组用。
+ *
+ * 为什么要这条：默认分组真正落地时，用户可能已经先手建了同名分组（老版本没带
+ * 预设 id，或者他自己照着文档建了一遍），也可能是从别人的库导入的 —— 那些节点
+ * 的 id 是 `nd_xxx` 而不是 `nd_preset_xxx`。只按 id 认，这些分组的名字就永远
+ * 卡在中文，而界面上其余文案已经切成英文了（用户实测就是这一批：目录 / 文件 /
+ * 文本 / 项目 / 工具 / 书签栏 / 常用网站 七个没翻，备用 / 命令 两个翻了）。
+ *
+ * 判据仍然是「名字恰好等于我们起的中文名或英文名」—— 用户改过名就一个字都不碰。
+ */
+function presetByName(name) {
+  const cur = String(name == null ? '' : name).trim()
+  if (!cur) return null
+  for (const g of PRESET_GROUPS) {
+    if (cur === g.name.zh || cur === g.name.en) return g
+  }
+  return null
+}
+
+/**
  * 已存的分组名跟着界面语言走 —— 只动「还是我们起的那两个名字」的预设分组。
  *
  * 为什么需要它：`presetName` 只在**建库那一刻**把 { zh, en } 解析成字符串存进
@@ -1255,6 +1275,13 @@ function presetById(id) {
  * 另一个词。「当前名字 === 该预设的 zh 名 或 en 名」就是「没被改过」的判据；
  * 只要有一个字不同，那就是用户的字，永远不碰。
  *
+ * 认「是哪个预设」有两条路，任一命中即可：
+ *   · id 是 `nd_preset_<key>` —— 我们自己建的，最硬；
+ *   · **最外层（parentId 为空）且名字正好是我们起的中文名或英文名** —— 老库/
+ *     导入的库里，这些分组是真的预设语义，只是 id 不是我们发的（见 presetByName）。
+ *     只认最外层：用户在自己的某个分组底下再建一个叫「项目」的子组，那是他手写的
+ *     层级名，不是我们的文案，翻了会莫名其妙。
+ *
  * @returns {{ nodes: Array, changed: number }} changed>0 时调用方才需要写盘。
  */
 function localizePresetNames(nodes, lang) {
@@ -1262,7 +1289,8 @@ function localizePresetNames(nodes, lang) {
   let changed = 0
   const out = list.map((n) => {
     if (!n || typeof n !== 'object') return n
-    const g = presetById(n.id)
+    const root = n.parentId == null || n.parentId === ''
+    const g = presetById(n.id) || (root ? presetByName(n.name) : null)
     if (!g) return n
     const cur = String(n.name == null ? '' : n.name)
     if (cur !== g.name.zh && cur !== g.name.en) return n // 用户改过名，不动
@@ -1908,6 +1936,11 @@ function openersOf(v) {
       label: str(o.label) || cmd.split(/[\\/]/).pop() || cmd,
       cmd,
       args: Array.isArray(o.args) ? o.args.map((a) => String(a)) : [],
+      // ★ terminal 必须**存下来**，否则「选了 iTerm」活不过一次重载。
+      // 判据不能只靠 cmd 名字：mac 上终端的 cmd 是 `open`（启动 .app 的唯一
+      // 正路），`isTerminal('open')` 恒 false，丢掉这个标记就等于把 iTerm /
+      // Terminal 重新判成「这个程序不会执行命令」（命令类型打不开的老 bug）。
+      ...(o.terminal === true ? { terminal: true } : {}),
     })
   }
   return out
@@ -2514,12 +2547,42 @@ function buildCommandPlan({ platform, text, opener = null }) {
   // 命令悄悄跑错。
   let shellFile = ''
   let extraArgs = []
+  /** 选中的「终端」（不是 shell 的那种：wt / iTerm / gnome-terminal…） */
+  let terminal = null
   if (opener && opener.cmd) {
-    if (!shellKind(opener.cmd)) {
-      return { ok: false, error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）' }
+    const picked = expandProgramPath(opener.cmd)
+    // `opener.terminal` 这个显式标记是必需的：mac 上终端条目的 cmd 是 `open`
+    // （启动 .app 的唯一正路，见 openers.js 的 macLinuxTerminals），
+    // 而 `isTerminal('open')` 恒 false —— 只看名字就会把 iTerm/Terminal
+    // 全部判成「不会执行命令」。
+    if (shellKind(picked)) {
+      shellFile = picked
+      extraArgs = [...(opener.args || [])]
+    } else if (opener.terminal === true || isTerminal(picked)) {
+      // ★ 终端当「用什么跑」：这一支以前是**直接判死**的
+      // （报「这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）」），
+      // 而用户的候选列表里恰好全是终端 —— wt / iTerm / Terminal / gnome-terminal。
+      // 于是「命令类型打不开，不管是指定 powershell 还是 git bash，还是命令行，都不行」
+      // 在界面上表现为一整排选项全点不动（用户原话 m41929）。
+      //
+      // 终端自己不认命令文本，但**它能把一个 shell 拉起来**：`wt cmd.exe /k 脚本`
+      // 实测可行（本机 wt 0.2x，探针验过文件被写出）。所以这里记住终端，
+      // 由 scriptLaunchFor 组成「终端 → shell → 脚本」三层。
+      //
+      // shell 用系统默认那个：选终端的人告的是「在哪个窗口里跑」，
+      // 不是「用哪种语法」（那件事选的是 shell，不是终端）。
+      terminal = {
+        label: String(opener.label || ''),
+        cmd: picked,
+        args: [...(opener.args || [])],
+      }
+      shellFile = defaultShellFor(platform)
+    } else {
+      return {
+        ok: false,
+        error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell，或终端可以）',
+      }
     }
-    shellFile = expandProgramPath(opener.cmd)
-    extraArgs = [...(opener.args || [])]
   } else {
     shellFile = defaultShellFor(platform)
   }
@@ -2527,17 +2590,127 @@ function buildCommandPlan({ platform, text, opener = null }) {
   return {
     ok: true,
     file: shellFile,
+    // 终端（可选）：有值时由它负责开窗，再由它拉起 file 跑脚本。
+    terminal,
     // 脚本文件的**绝对路径**留给 host.js 填（它负责落盘与清理，见 cmdScriptLaunch）。
     // 这里只声明「这段命令要当一个脚本跑」，以及它的 shell 家族。
     scriptText: t,
     scriptKind: shellKind(shellFile) || (platform === 'win32' ? 'cmd' : 'posix'),
     args: extraArgs,
-    needsConsole: true,
+    // 终端自己就是 GUI，会开自己的窗口；再套 `cmd /c start` 只会多闪一个黑框，
+    // 而且 wt 在 `start` 里拿到的参数会被再转义一层（实测会丢 /k）。
+    needsConsole: !terminal,
     keepOpen: true,
     // 命令类型**永远不** verbatim：命令文本不进 argv 了，verbatim 只剩害处
     // （实测 bash 开 verbatim 直接起不来，见 shellKind 的注释）。
     verbatim: false,
   }
+}
+
+/**
+ * 「shell 怎么跑这个脚本文件」—— 命令类型三层结构里的**第二层**。
+ *
+ * 抽出来的原因：现在有两条路要它 ——
+ *   ① 没有终端：直接起 shell（原来就有）
+ *   ② 用户选了终端：终端 → **这一层** → 脚本
+ * 以前这段参数拼在两个地方各写一遍，改一处漏一处就是「某个终端下多行命令只跑第一行」。
+ *
+ * @param {'cmd'|'powershell'|'posix'} kind
+ * @param {string} shell    shell 可执行文件
+ * @param {string[]} pre    opener 自带的参数前缀
+ * @param {string} scriptPath
+ * @returns {{file:string, args:string[]}}
+ */
+function shellInvocationFor(kind, shell, pre, scriptPath) {
+  const head = [...(pre || [])]
+  if (kind === 'cmd') {
+    // /k 而不是 /c：命令跑完要停在提示符上（`ipconfig` 用 /c 会一闪就没）
+    return { file: shell, args: [...head, '/k', scriptPath] }
+  }
+  if (kind === 'powershell') {
+    return {
+      file: shell,
+      // -NoExit 与 cmd 的 /k 同一个意思；-ExecutionPolicy Bypass 是必需的 ——
+      // 默认策略 Restricted 会直接拒绝运行任何 .ps1
+      args: [...head, '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+    }
+  }
+  return { file: shell, args: [...head, '-l', scriptPath] }
+}
+
+/**
+ * 终端把自己要跑的东西接过去的参数形状 —— 命令类型三层结构里的**第一层**。
+ *
+ * 各家终端接「一条命令」的开关完全不一样，猜错就是「窗口开了但里面什么都没跑」，
+ * 或者「参数被当成路径解析」直接报错退出。所以显式列表，认不出来就返回 null，
+ * 由调用方退回「不让选这个终端」，而不是给一个点了报错的选项。
+ *
+ * 每一条都对着「终端接一个**可执行文件 + 参数数组**」这件事写，不是拼字符串：
+ * @returns {string[] | null}  放在 inner.file 之前的参数
+ */
+function terminalRunArgs(cmd) {
+  const base = shellBaseName(cmd)
+  if (!base) return null
+  // Windows Terminal：`wt <exe> <args...>`，本机实测 `wt cmd.exe /k 脚本` 可行
+  if (base === 'wt' || base === 'windowsterminal') return []
+  // ConEmu：/cmd 之后是整条命令
+  if (base === 'conemu64' || base === 'conemu') return ['/cmd']
+  // mintty（Git Bash 的终端前端）：-e 接一条命令
+  if (base === 'mintty') return ['-e']
+  // GNOME 家族：`--` 之后是命令（ptyxis / kgx / gnome-terminal 都认）
+  if (base === 'ptyxis' || base === 'kgx' || base === 'gnome-terminal') return ['--']
+  // tilix / terminator：-e
+  if (base === 'tilix' || base === 'terminator') return ['-e']
+  // xfce4-terminal：-x（旧版叫 -e，-x 在新版仍然认且语义明确）
+  if (base === 'xfce4-terminal') return ['-x']
+  // konsole / alacritty / kitty / wezterm / xterm 系：-e
+  if (
+    base === 'konsole' ||
+    base === 'alacritty' ||
+    base === 'kitty' ||
+    base === 'wezterm' ||
+    base === 'wezterm-gui' ||
+    base === 'xterm' ||
+    base === 'urxvt' ||
+    base === 'st'
+  ) {
+    return ['-e']
+  }
+  return null
+}
+
+/**
+ * 组装「终端 → shell → 脚本」的最终计划。
+ *
+ * 平台差异是本质的，不是风格问题：
+ *   - **mac**：终端是 .app，起它的唯一正路是 `open -a <App> <文件>`，而 `<文件>`
+ *     必须是 `.command` 且带可执行位（materializeCommand 已经这么落盘）。
+ *     这时「终端里跑的是哪个 shell」由 .command 的 shebang / 系统默认决定 ——
+ *     如实反映，不假装能指定。
+ *   - **Windows / Linux**：终端吃「可执行文件 + 参数」，于是 shell 由我们给。
+ *
+ * @param {{cmd:string, args:string[]}} term
+ * @param {{file:string, args:string[]}} inner   shellInvocationFor 的结果
+ * @param {string} scriptPath
+ * @param {string} platform
+ * @returns {{file:string,args:string[],needsConsole?:boolean}}
+ */
+function terminalLaunchFor(term, inner, scriptPath, platform) {
+  if (platform === 'darwin') {
+    // term.args 形如 ['-a','iTerm2']（见 openers.js 的 macLinuxTerminals）
+    const at = (term.args || []).indexOf('-a')
+    const app = at >= 0 ? String(term.args[at + 1] || '') : ''
+    if (app) return { file: 'open', args: ['-a', app, scriptPath] }
+    // 认不出 app 名（用户手填的怪路径）：退回系统自带终端，至少能跑
+    return { file: 'open', args: ['-a', 'Terminal', scriptPath] }
+  }
+  const runArgs = terminalRunArgs(term.cmd)
+  if (runArgs === null) {
+    // 走到这里说明这个终端不认「接一条命令」的开关。宁可退回 shell 直跑，
+    // 也不要把用户给到一条点了报错的命令上。
+    return { ...inner, needsConsole: platform === 'win32' }
+  }
+  return { file: term.cmd, args: [...(term.args || []), ...runArgs, inner.file, ...inner.args] }
 }
 
 /* ---------------- 纯函数：脚本文件 ---------------- */
@@ -3865,7 +4038,6 @@ function isHostOnlyEnv(name) {
 // 「这个程序能不能接一段命令文本」必须和「怎么拼参数」是同一份判断，
 // 否则会出现「列表里能选、选了跑不起来」。shellExecArgs 是那份判断，
 // 所以候选过滤直接用它的返回值（见 shellCandidates）。
-
 /* ---------------- 纯解析 ---------------- */
 
 /**
@@ -4890,6 +5062,13 @@ function dirOpeners({ platform, learned } = {}) {
 function shellCandidates({ platform, learned } = {}) {
   const p = platform || process.platform
   const found = []
+  // 终端（不是 shell 的那种）单独收集：它们的判据是 terminalArgs，不是 shellExecArgs。
+  // 为什么要收进来（用户原话 m41929：「也需要可以选择其他程序」）：
+  // 命令候选以前只列「能直接吃 -Command 的 shell」，于是想「在 Windows Terminal /
+  // iTerm 里跑这条命令」的人在清单里根本找不到它 —— 而他明明在目录候选里见过这些
+  // 终端，看起来就像「选项时有时无」。现在终端也进来并标 terminal:true，
+  // 由 buildCommandPlan 组「终端 → shell → 脚本」三层（见 shellInvocationFor）。
+  const terms = []
 
   if (p === 'win32') {
     // 用环境变量拼，不写死盘符：Windows 装在 D:\Windows 的机器不少
@@ -4949,6 +5128,12 @@ function shellCandidates({ platform, learned } = {}) {
   for (const a of listMacApps()) found.push(a)
 
   const shells = found.filter((a) => shellExecArgs(a.cmd))
+
+  // 终端排后面：它们是「换一个窗口跑」，不是「换一种语法跑」。
+  // shell 排前面是因为多数人只想换语法（cmd ↔ PowerShell ↔ bash），
+  // 默认项（列表第一个）必须仍然是系统那个 shell。
+  for (const t of wellKnownTerminals({ platform: p })) terms.push(t)
+
   let all = null
   if (learned && typeof learned === 'object') {
     const flat = []
@@ -4958,7 +5143,27 @@ function shellCandidates({ platform, learned } = {}) {
     }
     if (flat.length) all = { cmd: flat }
   }
-  return mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
+  // mergeLearned 会把用户挑过的排前面（那是「我知道我要用哪个」的强信号），
+  // 所以终端的排后只在「没挑过」时成立 —— 这正是想要的。
+  const merged = mergeLearned(rankCandidates(shells, 'cmd', 30), all, 'cmd')
+  const extra = terms
+    .filter((t) => t && t.cmd)
+    .map((t) => ({
+      label: t.label,
+      cmd: t.cmd,
+      args: (t.args || []).slice(),
+      source: 'terminal',
+      terminal: true,
+    }))
+  // 去重：同一个 cmd 已经在 shell 清单里出现过（cmd.exe 就是典型 —— 它既是
+  // shell 又能当终端），那就不要再列一条。判据是 cmd 全串，不是 label。
+  const seen = new Set(merged.map((m) => String(m.cmd || '').toLowerCase()))
+  for (const t of extra) {
+    if (seen.has(String(t.cmd).toLowerCase())) continue
+    seen.add(String(t.cmd).toLowerCase())
+    merged.push(t)
+  }
+  return merged
 }
 
 // ─── src/host/picker.js ──────────────────────────────────────────
@@ -6535,38 +6740,64 @@ export function scriptLaunchFor(plan, scriptPath, platform = process.platform) {
   const shell = plan.file
   const pre = plan.args || []
 
+  // ★ 用户选了「用什么跑」= 一个终端（wt / iTerm / gnome-terminal…）：
+  // 组「终端 → shell → 脚本」三层，别再写死成系统默认终端。
+  // 用户原话（m41929）：「mac 和 win 也要看默认使用什么命令行工具打开之类的;
+  // 看系统默认,或者系统没有默认的,你也要设置个电脑有的工具啥的;mac 的比如说
+  // iterm 或者什么其他的;反正优先电脑自带的;也需要可以选择其他程序」
+  // 以前这里 darwin 写死 Terminal、linux 写死 x-terminal-emulator，
+  // 选了 iTerm 也还是弹 Terminal —— 等于选区没用。
+  if (plan.terminal && plan.terminal.cmd) {
+    return terminalLaunchFor(plan.terminal, shellInvocationFor(kind, shell, pre, scriptPath), scriptPath, platform)
+  }
+
   if (platform === 'darwin') {
     // mac 上从 GUI 里 spawn 一个 shell 是**没有窗口**的（宿主没有 tty），
     // 所以必须借 Terminal.app 来开：`open -a Terminal <文件>` 会让 Terminal
     // 在新窗口里执行这个文件（这就是 .command 后缀的用途）。
     // 用 open 而不是 osascript：后者要把整条命令塞进 AppleScript 字符串，
     // 引号转义比这里复杂一个量级，而收益为零。
-    return { file: 'open', args: ['-a', 'Terminal', scriptPath] }
+    //
+    // 这一支只在**用户没指定终端**时走到 —— 默认就是系统自带的 Terminal
+    // （用户要求「优先电脑自带的」）。iTerm / Warp 等要在候选里选一次，
+    // 选完会走上面 terminalLaunchFor 那一支。
+    return { file: 'open', args: ['-a', defaultTerminalApp(platform), scriptPath] }
   }
 
   if (platform !== 'win32') {
-    // Linux：终端程序各发行版不同，挑第一个存在的。-e 是这几家的共同参数。
-    return { file: 'x-terminal-emulator', args: ['-e', scriptPath] }
+    // Linux：同样先问系统。`$TERMINAL` 是 XDG 里约定的用户选择，
+    // 猜不到才退回 x-terminal-emulator（Debian 系）→ gnome-terminal。
+    const t = defaultTerminalApp(platform)
+    const runArgs = terminalRunArgs(t) || ['-e']
+    return { file: t, args: [...runArgs, '/bin/sh', scriptPath] }
   }
 
   // Windows：needsConsole 让它走 consoleLaunch（`cmd /c start ""`）拿到可见窗口。
-  if (kind === 'cmd') {
-    // /k 而不是 /c：命令跑完要停在提示符上。`ipconfig` 这类一秒结束的命令
-    // 用 /c 会一闪就没，用户看到的就是「打不开」。
-    return { file: shell, args: [...pre, '/k', scriptPath], needsConsole: true }
+  // 具体参数由 shellInvocationFor 给（与「终端那一层」共用同一份，防止两处漂移）
+  return { ...shellInvocationFor(kind, shell, pre, scriptPath), needsConsole: true }
+}
+
+/**
+ * 平台默认终端 —— 取系统自己声明的那一个，猜不到才用兜底。
+ *
+ * 为什么不能写死：mac 上写死 Terminal 就等于「选了 iTerm 也没用」；
+ * Linux 上写死 `x-terminal-emulator` 在 Fedora / Arch 上根本不存在（那是
+ * Debian 的 alternatives 名字），表现是「点了没反应」。
+ *
+ * @param {string} platform
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function defaultTerminalApp(platform, env = process.env) {
+  if (platform === 'darwin') {
+    // Apple 官方就把 TERM_PROGRAM 当「当前终端是谁」的公开约定。
+    // 取不到时 Terminal 一定在（系统自带），符合「优先电脑自带的」。
+    const t = String(env.TERM_PROGRAM || '').trim()
+    if (t && /^(iTerm2?|Warp|Alacritty|kitty|WezTerm|Hyper|Ghostty|Terminal)$/i.test(t)) return t
+    return 'Terminal'
   }
-  if (kind === 'powershell') {
-    return {
-      file: shell,
-      // -NoExit 与 cmd 的 /k 同一个意思；-ExecutionPolicy Bypass 是必需的 ——
-      // 默认策略 Restricted 会直接拒绝运行任何 .ps1（报「禁止运行脚本」），
-      // 而那是本机策略，不是我们该改的东西，只能对这一条命令放行。
-      args: [...pre, '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      needsConsole: true,
-    }
-  }
-  // Git Bash / Cygwin / MSYS2 跑在 Windows 上：一样要有窗口
-  return { file: shell, args: [...pre, '-l', scriptPath], needsConsole: true }
+  if (platform === 'win32') return String(env.ComSpec || 'cmd.exe')
+  const t = String(env.TERMINAL || '').trim()
+  return t || 'x-terminal-emulator'
 }
 
 /**

@@ -3834,7 +3834,10 @@ window.__ModuleLoader__.load({
           body: { kind: 'opener', type: item.type || 'file', cmd: cand.cmd, label: cand.label },
         }).catch(function () {})
         var pool = (item.openers || []).map(function (o) {
-          return { label: o.label, cmd: o.cmd, args: o.args || [] }
+
+          return o.terminal === true
+            ? { label: o.label, cmd: o.cmd, args: o.args || [], terminal: true }
+            : { label: o.label, cmd: o.cmd, args: o.args || [] }
         })
         var at = -1
         for (var i = 0; i < pool.length; i += 1) {
@@ -3845,7 +3848,11 @@ window.__ModuleLoader__.load({
           openItem(item, at)
           return
         }
-        pool.push({ label: cand.label, cmd: cand.cmd, args: cand.args || [] })
+        pool.push(
+          cand.terminal === true
+            ? { label: cand.label, cmd: cand.cmd, args: cand.args || [], terminal: true }
+            : { label: cand.label, cmd: cand.cmd, args: cand.args || [] },
+        )
         at = pool.length - 1
 
         req('item', {

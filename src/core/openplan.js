@@ -428,12 +428,42 @@ export function buildCommandPlan({ platform, text, opener = null }) {
   // 命令悄悄跑错。
   let shellFile = ''
   let extraArgs = []
+  /** 选中的「终端」（不是 shell 的那种：wt / iTerm / gnome-terminal…） */
+  let terminal = null
   if (opener && opener.cmd) {
-    if (!shellKind(opener.cmd)) {
-      return { ok: false, error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）' }
+    const picked = expandProgramPath(opener.cmd)
+    // `opener.terminal` 这个显式标记是必需的：mac 上终端条目的 cmd 是 `open`
+    // （启动 .app 的唯一正路，见 openers.js 的 macLinuxTerminals），
+    // 而 `isTerminal('open')` 恒 false —— 只看名字就会把 iTerm/Terminal
+    // 全部判成「不会执行命令」。
+    if (shellKind(picked)) {
+      shellFile = picked
+      extraArgs = [...(opener.args || [])]
+    } else if (opener.terminal === true || isTerminal(picked)) {
+      // ★ 终端当「用什么跑」：这一支以前是**直接判死**的
+      // （报「这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）」），
+      // 而用户的候选列表里恰好全是终端 —— wt / iTerm / Terminal / gnome-terminal。
+      // 于是「命令类型打不开，不管是指定 powershell 还是 git bash，还是命令行，都不行」
+      // 在界面上表现为一整排选项全点不动（用户原话 m41929）。
+      //
+      // 终端自己不认命令文本，但**它能把一个 shell 拉起来**：`wt cmd.exe /k 脚本`
+      // 实测可行（本机 wt 0.2x，探针验过文件被写出）。所以这里记住终端，
+      // 由 scriptLaunchFor 组成「终端 → shell → 脚本」三层。
+      //
+      // shell 用系统默认那个：选终端的人告的是「在哪个窗口里跑」，
+      // 不是「用哪种语法」（那件事选的是 shell，不是终端）。
+      terminal = {
+        label: String(opener.label || ''),
+        cmd: picked,
+        args: [...(opener.args || [])],
+      }
+      shellFile = defaultShellFor(platform)
+    } else {
+      return {
+        ok: false,
+        error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell，或终端可以）',
+      }
     }
-    shellFile = expandProgramPath(opener.cmd)
-    extraArgs = [...(opener.args || [])]
   } else {
     shellFile = defaultShellFor(platform)
   }
@@ -441,17 +471,127 @@ export function buildCommandPlan({ platform, text, opener = null }) {
   return {
     ok: true,
     file: shellFile,
+    // 终端（可选）：有值时由它负责开窗，再由它拉起 file 跑脚本。
+    terminal,
     // 脚本文件的**绝对路径**留给 host.js 填（它负责落盘与清理，见 cmdScriptLaunch）。
     // 这里只声明「这段命令要当一个脚本跑」，以及它的 shell 家族。
     scriptText: t,
     scriptKind: shellKind(shellFile) || (platform === 'win32' ? 'cmd' : 'posix'),
     args: extraArgs,
-    needsConsole: true,
+    // 终端自己就是 GUI，会开自己的窗口；再套 `cmd /c start` 只会多闪一个黑框，
+    // 而且 wt 在 `start` 里拿到的参数会被再转义一层（实测会丢 /k）。
+    needsConsole: !terminal,
     keepOpen: true,
     // 命令类型**永远不** verbatim：命令文本不进 argv 了，verbatim 只剩害处
     // （实测 bash 开 verbatim 直接起不来，见 shellKind 的注释）。
     verbatim: false,
   }
+}
+
+/**
+ * 「shell 怎么跑这个脚本文件」—— 命令类型三层结构里的**第二层**。
+ *
+ * 抽出来的原因：现在有两条路要它 ——
+ *   ① 没有终端：直接起 shell（原来就有）
+ *   ② 用户选了终端：终端 → **这一层** → 脚本
+ * 以前这段参数拼在两个地方各写一遍，改一处漏一处就是「某个终端下多行命令只跑第一行」。
+ *
+ * @param {'cmd'|'powershell'|'posix'} kind
+ * @param {string} shell    shell 可执行文件
+ * @param {string[]} pre    opener 自带的参数前缀
+ * @param {string} scriptPath
+ * @returns {{file:string, args:string[]}}
+ */
+export function shellInvocationFor(kind, shell, pre, scriptPath) {
+  const head = [...(pre || [])]
+  if (kind === 'cmd') {
+    // /k 而不是 /c：命令跑完要停在提示符上（`ipconfig` 用 /c 会一闪就没）
+    return { file: shell, args: [...head, '/k', scriptPath] }
+  }
+  if (kind === 'powershell') {
+    return {
+      file: shell,
+      // -NoExit 与 cmd 的 /k 同一个意思；-ExecutionPolicy Bypass 是必需的 ——
+      // 默认策略 Restricted 会直接拒绝运行任何 .ps1
+      args: [...head, '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+    }
+  }
+  return { file: shell, args: [...head, '-l', scriptPath] }
+}
+
+/**
+ * 终端把自己要跑的东西接过去的参数形状 —— 命令类型三层结构里的**第一层**。
+ *
+ * 各家终端接「一条命令」的开关完全不一样，猜错就是「窗口开了但里面什么都没跑」，
+ * 或者「参数被当成路径解析」直接报错退出。所以显式列表，认不出来就返回 null，
+ * 由调用方退回「不让选这个终端」，而不是给一个点了报错的选项。
+ *
+ * 每一条都对着「终端接一个**可执行文件 + 参数数组**」这件事写，不是拼字符串：
+ * @returns {string[] | null}  放在 inner.file 之前的参数
+ */
+export function terminalRunArgs(cmd) {
+  const base = shellBaseName(cmd)
+  if (!base) return null
+  // Windows Terminal：`wt <exe> <args...>`，本机实测 `wt cmd.exe /k 脚本` 可行
+  if (base === 'wt' || base === 'windowsterminal') return []
+  // ConEmu：/cmd 之后是整条命令
+  if (base === 'conemu64' || base === 'conemu') return ['/cmd']
+  // mintty（Git Bash 的终端前端）：-e 接一条命令
+  if (base === 'mintty') return ['-e']
+  // GNOME 家族：`--` 之后是命令（ptyxis / kgx / gnome-terminal 都认）
+  if (base === 'ptyxis' || base === 'kgx' || base === 'gnome-terminal') return ['--']
+  // tilix / terminator：-e
+  if (base === 'tilix' || base === 'terminator') return ['-e']
+  // xfce4-terminal：-x（旧版叫 -e，-x 在新版仍然认且语义明确）
+  if (base === 'xfce4-terminal') return ['-x']
+  // konsole / alacritty / kitty / wezterm / xterm 系：-e
+  if (
+    base === 'konsole' ||
+    base === 'alacritty' ||
+    base === 'kitty' ||
+    base === 'wezterm' ||
+    base === 'wezterm-gui' ||
+    base === 'xterm' ||
+    base === 'urxvt' ||
+    base === 'st'
+  ) {
+    return ['-e']
+  }
+  return null
+}
+
+/**
+ * 组装「终端 → shell → 脚本」的最终计划。
+ *
+ * 平台差异是本质的，不是风格问题：
+ *   - **mac**：终端是 .app，起它的唯一正路是 `open -a <App> <文件>`，而 `<文件>`
+ *     必须是 `.command` 且带可执行位（materializeCommand 已经这么落盘）。
+ *     这时「终端里跑的是哪个 shell」由 .command 的 shebang / 系统默认决定 ——
+ *     如实反映，不假装能指定。
+ *   - **Windows / Linux**：终端吃「可执行文件 + 参数」，于是 shell 由我们给。
+ *
+ * @param {{cmd:string, args:string[]}} term
+ * @param {{file:string, args:string[]}} inner   shellInvocationFor 的结果
+ * @param {string} scriptPath
+ * @param {string} platform
+ * @returns {{file:string,args:string[],needsConsole?:boolean}}
+ */
+export function terminalLaunchFor(term, inner, scriptPath, platform) {
+  if (platform === 'darwin') {
+    // term.args 形如 ['-a','iTerm2']（见 openers.js 的 macLinuxTerminals）
+    const at = (term.args || []).indexOf('-a')
+    const app = at >= 0 ? String(term.args[at + 1] || '') : ''
+    if (app) return { file: 'open', args: ['-a', app, scriptPath] }
+    // 认不出 app 名（用户手填的怪路径）：退回系统自带终端，至少能跑
+    return { file: 'open', args: ['-a', 'Terminal', scriptPath] }
+  }
+  const runArgs = terminalRunArgs(term.cmd)
+  if (runArgs === null) {
+    // 走到这里说明这个终端不认「接一条命令」的开关。宁可退回 shell 直跑，
+    // 也不要把用户给到一条点了报错的命令上。
+    return { ...inner, needsConsole: platform === 'win32' }
+  }
+  return { file: term.cmd, args: [...(term.args || []), ...runArgs, inner.file, ...inner.args] }
 }
 
 /* ---------------- 纯函数：脚本文件 ---------------- */

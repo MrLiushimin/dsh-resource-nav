@@ -166,6 +166,42 @@ async function waitForNoOverlay(page) {
   ).catch(() => {})
 }
 
+/**
+ * 关掉 shell 的「预览版说明」弹窗（0.2.x 新版第一次打开会弹）。
+ *
+ * 为什么必须关：它是带 `aria-modal` + 全屏 `div[aria-hidden="true"]._mask_*`
+ * 的那一套，遮罩把整页指针事件吃掉。症状和首启同意弹窗一模一样 ——
+ * Playwright 的 locator.click() 一直报
+ * 「<div aria-hidden="true" class="_mask_1ytzq_18"></div> ... intercepts
+ *   pointer events」然后超时，而 DOM 的 .click() 照常有效。
+ *
+ * 判据用 aria-label 里的文案而不是类名：类名是 CSS Module 生成的
+ * （`_root_1ytzq_6` / `_dialog_1ytzq_33`），每次打包都可能变；
+ * `aria-label="预览版说明"` 是给人看的、稳定的。
+ *
+ * 已经点过「继续」的环境里这里 no-op（弹窗根本不会出现）。
+ */
+async function dismissShellPreviewDialog(page) {
+  const had = await page.evaluate(() => !!document.querySelector('[role="dialog"][aria-label="预览版说明"]'))
+  if (!had) return false
+  await page.evaluate(() => {
+    const dlg = document.querySelector('[role="dialog"][aria-label="预览版说明"]')
+    if (!dlg) return
+    const go = Array.from(dlg.querySelectorAll('button')).find((b) => (b.textContent || '').trim() === '继续')
+    if (go) go.click()
+    else dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  // 等遮罩真的卸载：只 sleep 的话下一句 locator.click() 可能正好撞上
+  // 卸载动画，仍然会报一次「intercepts pointer events」。
+  await page
+    .waitForFunction(() => !document.querySelector('[role="dialog"][aria-label="预览版说明"]'), null, {
+      timeout: 8000,
+      polling: 100,
+    })
+    .catch(() => {})
+  return true
+}
+
 /** 侧栏入口按钮。折叠态宽 20px，Playwright 的可见性检查会判它 not visible，
  *  所以必须走 DOM .click() —— 触发的仍是 React 自己的 onClick。
  *
@@ -178,6 +214,7 @@ async function clickSidebarEntry(page, label) {
   // 之后所有 locator.click() 都会超时。放在这里而不是每个调用点，
   // 是因为面板会被反复开关（每次重开都要过一遍）。
   await dismissShellFirstRunDialog(page)
+  await dismissShellPreviewDialog(page)
   await waitForNoOverlay(page)
   await page
     .waitForFunction((l) => !!document.querySelector('button[aria-label="' + l + '"]'), label, { timeout: 20000 })
@@ -259,10 +296,19 @@ async function dismissRestoredDialog(page) {
 
 async function ensurePanelOpen(page, timeout = 20000) {
   await dismissShellFirstRunDialog(page)
+  await dismissShellPreviewDialog(page)
   await waitForNoOverlay(page)
 
   const alive = () => page.evaluate(() => !!document.querySelector('.rnv-stat'))
-  if (await alive()) return
+  if (await alive()) {
+    // 面板会记住上次退出时开着哪个框。上一轮冒烟若中途挂了（比如等在
+    // 一个已经改名的按钮上超时），那个编辑框会留在库状态里，下一次进来
+    // 第一件事就是被 .rnv-mask 吃掉所有 locator.click() —— 症状是
+    // [6] 点「＋ 添加」超时，报「<div class="rnv-mask">…intercepts
+    // pointer events」，看起来像插件坏了，其实是上一轮的残留现场。
+    await dismissRestoredDialog(page)
+    return
+  }
 
   for (let attempt = 1; attempt <= 6; attempt++) {
     await clickSidebarEntry(page, SLOT_LABEL)
@@ -272,7 +318,10 @@ async function ensurePanelOpen(page, timeout = 20000) {
       // 刚刚「在」不代表真的稳住了 —— shell 重建会把它冲掉。
       // 隔 900ms 再看一眼，还在才算数。
       await page.waitForTimeout(900)
-      if (await alive()) return
+      if (await alive()) {
+        await dismissRestoredDialog(page)
+        return
+      }
     }
     await page.waitForTimeout(400)
   }
@@ -598,13 +647,21 @@ try {
   check(dragLeftover.nodes === 0 && dragLeftover.items === 0, '拖拽节的临时数据清干净了（分组和条目都没留下）')
 
   console.log('\n[10] 从已安装应用里选 —— 「应用」类型不该让人手抄 exe 路径')
-  // 这一节验的是编辑器里的应用清单：点开「＋ 添加」→ 点「从已安装应用里选」→
+  // 这一节验的是编辑器里的应用清单：点开「＋ 添加」→ 点「🚀 挑应用」→
   // 列表里出现本机真实装着的程序 → 点一个，路径和类型都自动填好。
+  //
+  // ⚠️ 用的是 data-testid 而不是按钮文案。文案改过两轮了
+  // （「从已安装应用里选」→「用已安装的应用打开」/「🚀 挑应用」），
+  // 而这条断言按文案找按钮，文案一改就报「脚本自己挂了」，
+  // 看着像插件坏了、实际是测试写死了界面词。testid 才是稳定契约。
+  // 两个 testid 别混：
+  //   btn-apps       → 选「用谁打开」（填 opener，类型不变）
+  //   btn-app-target → 选「这条资源就是它」（填 target，类型变 app）← 本节要的
   const picker = await (async () => {
     const addBtn = page.locator('.rnv-bar button', { hasText: '添加' }).first()
     await addBtn.evaluate((b) => b.click())
     await page.waitForSelector('.rnv-dialog', { timeout: 10000 })
-    const pick = page.locator('.rnv-dialog button', { hasText: '从已安装应用里选' }).first()
+    const pick = page.locator('.rnv-dialog [data-testid="btn-app-target"]').first()
     await pick.evaluate((b) => b.click())
     // 真去读注册表，慢一点点；等清单渲染出来
     await page.waitForFunction(() => !!document.querySelectorAll('.rnv-applist .rnv-chip').length, { timeout: 20000, polling: 100 }).catch(() => {})

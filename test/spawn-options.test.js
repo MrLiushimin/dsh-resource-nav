@@ -17,7 +17,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { consoleLaunch, launchFor, spawnOptionsFor } from '../src/host.js'
-import { buildOpenPlan } from '../src/core/openplan.js'
+import { buildOpenPlan, terminalRunArgs } from '../src/core/openplan.js'
 import { isHostOnlyEnv, minimalChildEnv, userProgramEnv } from '../src/host/spawn-env.js'
 
 test('★ 命令类型：把 verbatim 交给 execFile（不加的话 cmd 里的引号永远坏）', () => {
@@ -253,4 +253,84 @@ test('★ 只有 needsConsole 的计划才换路（GUI 程序不该多闪一个�
   })
   assert.equal(filePlan.ok, true)
   assert.ok(!filePlan.needsConsole, '★ 用记事本开文件不需要控制台窗口')
+})
+
+/* ---------------- 命令类型的三层组装（2026-12-14，用户 m41929） ----------------
+ *
+ * 用户原话：「命令类型的明细,打不开,不管是指定 powershell 还是 git bash,
+ * 还是命令行,都不行」+「mac 和 win 也要看默认使用什么命令行工具打开之类的;
+ * 看系统默认,或者系统没有默认的,你也要设置个电脑有的工具啥的」。
+ *
+ * 三层：终端（wt / iTerm / gnome-terminal）→ shell → 脚本文件。
+ * 下面钉的是「每一层都给对了」，因为这三层里任何一层拼错的表现都一样：
+ * 窗口开了但里面什么都没跑，或者干脆一闪就没 —— 从界面上看不出是哪层的锅。
+ */
+
+test('★ 终端 → shell → 脚本（Windows/wt）：wt 拿 exe + 参数数组，不拼字符串', () => {
+  const p = buildOpenPlan({
+    platform: 'win32',
+    type: 'cmd',
+    target: 'echo hi',
+    opener: { cmd: 'C:\\Users\\x\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe', args: [], terminal: true },
+  })
+  assert.equal(p.ok, true)
+  // 直接调 launchFor：materializeCommand 会落盘并调 scriptLaunchFor
+  const l = launchFor(p, 'win32')
+  assert.ok(/wt\.exe$/i.test(l.file), '最外层必须是用户选的终端：' + l.file)
+  // shell 是 %ComSpec% 的**绝对路径**（defaultShellFor 问系统要的），不是裸名字 ——
+
+  // 裸 cmd.exe 在 PATH 被裁过的环境里会找不到，而绝对路径一定在。
+  assert.ok(/[\\/]cmd\.exe$/i.test(l.args[0]), 'wt 只吃「可执行文件 + 参数」，第一个参数是 shell 的绝对路径：' + JSON.stringify(l.args))
+  assert.equal(l.args[1], '/k', 'cmd 脚本要 /k 才留窗口（/c 会一闪就没）：' + JSON.stringify(l.args))
+  assert.ok(/\.cmd$/.test(l.args[2]), '第三段是落盘的脚本路径：' + JSON.stringify(l.args))
+  // 终端自己开窗，不该再被 consoleLaunch 包一层 `cmd /c start`
+  assert.ok(!/cmd\.exe$/i.test(l.file), '不该退化成 consoleLaunch 那条路')
+})
+
+test('★ 终端 → shell → 脚本（mac/iTerm）：open -a iTerm2 <脚本.command>', () => {
+  const p = buildOpenPlan({
+    platform: 'darwin',
+    type: 'cmd',
+    target: 'echo hi',
+    opener: { cmd: 'open', args: ['-a', 'iTerm2'], terminal: true },
+  })
+  assert.equal(p.ok, true)
+  const l = launchFor(p, 'darwin')
+  // mac 上启动 .app 的正路只有 open -a；直接 exec 进 App 包拿不到 LaunchServices
+  // 的进程身份（iTerm 会报「另一个 iTerm 已在运行但没响应」）
+  assert.equal(l.file, 'open', 'mac 上必须经 open 启动终端 App：' + l.file)
+  assert.deepEqual(l.args.slice(0, 2), ['-a', 'iTerm2'], 'App 名要原样传：' + JSON.stringify(l.args))
+  assert.ok(/\.command$/.test(l.args[2]), 'mac 的脚本后缀必须是 .command，Terminal/iTerm 只对它「打开即执行」：' + JSON.stringify(l.args))
+})
+
+test('★ 终端 → shell → 脚本（Linux/gnome-terminal）：-- 之后是命令', () => {
+  const p = buildOpenPlan({
+    platform: 'linux',
+    type: 'cmd',
+    target: 'echo hi',
+    opener: { cmd: 'gnome-terminal', args: [], terminal: true },
+  })
+  assert.equal(p.ok, true)
+  const l = launchFor(p, 'linux')
+  assert.equal(l.file, 'gnome-terminal')
+  const at = l.args.indexOf('--')
+  assert.ok(at >= 0, 'gnome 家族要 -- 才把后面的当命令：' + JSON.stringify(l.args))
+  assert.ok(/bash$|\/sh$/.test(l.args[at + 1]), '-- 之后先是 shell：' + JSON.stringify(l.args))
+})
+
+test('★ 没选终端时：Windows 走 consoleLaunch（要可见窗口）', () => {
+  const p = buildOpenPlan({ platform: 'win32', type: 'cmd', target: 'echo hi', opener: null })
+  assert.equal(p.ok, true)
+  assert.equal(p.needsConsole, true, '没有终端时只能靠 cmd /c start 拿可见窗口')
+  const l = launchFor(p, 'win32')
+  assert.ok(/cmd\.exe$/i.test(l.file), 'consoleLaunch 用的是 cmd.exe：' + l.file)
+  assert.equal(l.args[0], '/c')
+  assert.ok(/^start/.test(l.args[1]), '必须是 start "" … 才拿得到可见窗口：' + l.args[1])
+})
+
+test('★ 终端接法表：认不出来就返回 null，让调用方退回 shell 直跑', () => {
+  // 给不认识的东西一个错误参数比不给更糟（会直接报错退出，用户看到「点了没反应」）
+  assert.equal(terminalRunArgs('C:\\some\\mystery-terminal.exe'), null)
+  assert.deepEqual(terminalRunArgs('C:\\x\\wt.exe'), [], 'wt 不需要前缀')
+  assert.deepEqual(terminalRunArgs('/usr/bin/gnome-terminal'), ['--'])
 })

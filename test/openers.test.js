@@ -205,18 +205,54 @@ test('installedApps：什么都不给也不炸', () => {
 
 /* ---------------- shellCandidates：能执行命令的那些程序 ---------------- */
 
-// 这一条是**不变量**：清单里每一个都必须能被 shellExecArgs 认出来。
-// 反过来说，MobaXterm 这种「是终端但接不了 -Command」的必须被排除 ——
-// 列表里能选、选了跑不起来，比根本没有这个选项更糟。
-test('★ shellCandidates：列出来的每一个都真能执行命令（MobaXterm 这类终端不算）', () => {
+// 这一条是**不变量**，但它守的东西在 2026-12-14 变了（用户 m41929）：
+//
+// 用户原话：「命令类型的明细,打不开,不管是指定 powershell 还是 git bash,
+// 还是命令行,都不行」+「也需要可以选择其他程序」。查下来根因不在候选表，
+// 而在 buildCommandPlan：它只认 shellExecArgs（能直接吃 -Command 的那种），
+// 于是 wt / iTerm / Terminal 这些**终端**一律被判「不会执行命令」——
+// 而用户的候选列表里恰好全是终端，整排选项点不动。
+//
+// 现在的契约是两条，缺一条就会退回老 bug：
+//   ① 清单里每一条都得**能跑**：要么 shellExecArgs 认（shell），
+//      要么 terminalArg 认 / 显式标了 terminal（终端，走「终端 → shell → 脚本」三层）
+//   ② 认不出来的（MobaXterm 这类既不能吃 -Command、也不在我们的终端接法表里）**必须不出现**
+test('★ shellCandidates：列出来的每一个都真能执行命令（shell 或能拉 shell 的终端）', () => {
   for (const platform of ['win32', 'darwin', 'linux']) {
     const out = shellCandidates({ platform })
     assert.ok(Array.isArray(out))
     for (const c of out) {
-      assert.ok(shellExecArgs(c.cmd), `${platform}: ${c.cmd} 不该出现在可执行命令的清单里`)
+      const asShell = Boolean(shellExecArgs(c.cmd))
+      // 终端：标记可信，但标记必须是真事 —— 它的终端接法要能被拆出来
+      const asTerminal = c.terminal === true && isTerminalOrMacApp(c.cmd, c.args)
+      assert.ok(
+        asShell || asTerminal,
+        `${platform}: ${c.cmd} 既不能吃命令文本、也不是我们认得的终端，不该出现在清单里`,
+      )
     }
   }
 })
+
+/**
+ * 终端判据（测试侧）：显式标了 terminal 的条目，它的启动方式得是这两种之一 ——
+ *   mac   ：`open -a <App>`（启动 .app 的唯一正路，见 openers.js 的 macLinuxTerminals）
+ *   其它  ：exe 名在 TERMINAL 词表里（wt / iTerm / gnome-terminal…）
+ * 只要有一个真实终端落进来就算对，所以这里做的是「至少认得一种」。
+ */
+function isTerminalOrMacApp(cmd, args) {
+  const base = String(cmd || '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase()
+  if (base === 'open') {
+    // mac 的 open -a 形式：args 里必须有 -a 和一个 App 名
+    const at = (args || []).indexOf('-a')
+    return at >= 0 && Boolean((args || [])[at + 1])
+  }
+  return /^(wt|windowsterminal|conemu64?|mintty|ptyxis|kgx|gnome-terminal|konsole|xfce4-terminal|tilix|terminator|alacritty|kitty|wezterm|wezterm-gui|xterm|urxvt|st|mobaxterm|iterm2?|warp|hyper|ghostty)$/.test(
+    base,
+  )
+}
 
 test('★ shellCandidates：内置的 cmd / PowerShell 一定在（不等 App Paths 登记）', () => {
   const out = shellCandidates({ platform: 'win32' })
@@ -365,9 +401,25 @@ test('★ dirOpeners 与 shellCandidates 是两套判据：wt / git-bash 进前�
     // 否则把 dirOpeners 里的过滤条件改成 shellExecArgs 也不会有测试变红。
     assert.equal(isTerminal(t), true, t + ' 应该被认成终端')
   }
-  // 反向：shellCandidates 里不能出现 wt / git-bash（它们接不了命令文本）
-  const shells = shellCandidates({ platform: 'win32' }).map((c) => c.cmd.toLowerCase())
-  assert.ok(!shells.some((c) => /wt\.exe$|git-bash/.test(c)), 'shell 候选里不该有接不了命令的终端：' + shells.join(', '))
+  // 反向：shellCandidates 里出现的终端必须**带着 terminal 标记**（2026-12-14 放宽）。
+  //
+  // 原来这条断言的是「shell 候选里一个终端都不许有」。那个契约被用户推翻了
+  // （m41929「也需要可以选择其他程序」）：想「在 Windows Terminal 里跑这条命令」
+  // 的人在清单里找不到 wt，看起来就像选项时有时无。
+  //
+  // 现在守的是**标记与真相一致**：终端可以进清单，但必须 terminal:true，
+  // 否则 buildCommandPlan 会把它当普通程序 → `wt.exe <脚本路径>` → 报错退出。
+  const shells = shellCandidates({ platform: 'win32' })
+  for (const c of shells) {
+    if (!shellExecArgs(c.cmd)) {
+      assert.equal(c.terminal, true, '不是 shell 的条目必须标 terminal:true，否则命令类型点了报错：' + c.cmd)
+    }
+  }
+  // 仍然是 shell 的那几条（cmd / powershell / bash）不该被误标成终端 ——
+  // 它们该直接执行脚本，多绕一层终端只会多开一个窗口。
+  const cmdExe = shells.find((c) => /cmd\.exe$/i.test(c.cmd))
+  assert.ok(cmdExe, 'cmd 必须在 shell 候选里')
+  assert.notEqual(cmdExe.terminal, true, 'cmd.exe 自己就是 shell，不该被标成终端')
 })
 
 test('dirOpeners：macOS 给的是终端应用，不是裸 exe', () => {

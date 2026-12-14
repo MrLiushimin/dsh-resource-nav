@@ -15,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { buildCommandPlan, buildOpenPlan, buildRevealPlan, planToCommand, scriptExtFor, wrapScriptText } from './core/openplan.js'
+import { buildCommandPlan, buildOpenPlan, buildRevealPlan, planToCommand, scriptExtFor, shellInvocationFor, terminalLaunchFor, terminalRunArgs, wrapScriptText } from './core/openplan.js'
 import { bookmarksToDoc, mergeDocs, parseBookmarksHtml } from './core/bookmarks.js'
 import { buildBookmarksHtml } from './core/browsers.js'
 import { readProfileBookmarks, scanBrowserProfiles } from './host/browser-bookmarks.js'
@@ -389,38 +389,64 @@ export function scriptLaunchFor(plan, scriptPath, platform = process.platform) {
   const shell = plan.file
   const pre = plan.args || []
 
+  // ★ 用户选了「用什么跑」= 一个终端（wt / iTerm / gnome-terminal…）：
+  // 组「终端 → shell → 脚本」三层，别再写死成系统默认终端。
+  // 用户原话（m41929）：「mac 和 win 也要看默认使用什么命令行工具打开之类的;
+  // 看系统默认,或者系统没有默认的,你也要设置个电脑有的工具啥的;mac 的比如说
+  // iterm 或者什么其他的;反正优先电脑自带的;也需要可以选择其他程序」
+  // 以前这里 darwin 写死 Terminal、linux 写死 x-terminal-emulator，
+  // 选了 iTerm 也还是弹 Terminal —— 等于选区没用。
+  if (plan.terminal && plan.terminal.cmd) {
+    return terminalLaunchFor(plan.terminal, shellInvocationFor(kind, shell, pre, scriptPath), scriptPath, platform)
+  }
+
   if (platform === 'darwin') {
     // mac 上从 GUI 里 spawn 一个 shell 是**没有窗口**的（宿主没有 tty），
     // 所以必须借 Terminal.app 来开：`open -a Terminal <文件>` 会让 Terminal
     // 在新窗口里执行这个文件（这就是 .command 后缀的用途）。
     // 用 open 而不是 osascript：后者要把整条命令塞进 AppleScript 字符串，
     // 引号转义比这里复杂一个量级，而收益为零。
-    return { file: 'open', args: ['-a', 'Terminal', scriptPath] }
+    //
+    // 这一支只在**用户没指定终端**时走到 —— 默认就是系统自带的 Terminal
+    // （用户要求「优先电脑自带的」）。iTerm / Warp 等要在候选里选一次，
+    // 选完会走上面 terminalLaunchFor 那一支。
+    return { file: 'open', args: ['-a', defaultTerminalApp(platform), scriptPath] }
   }
 
   if (platform !== 'win32') {
-    // Linux：终端程序各发行版不同，挑第一个存在的。-e 是这几家的共同参数。
-    return { file: 'x-terminal-emulator', args: ['-e', scriptPath] }
+    // Linux：同样先问系统。`$TERMINAL` 是 XDG 里约定的用户选择，
+    // 猜不到才退回 x-terminal-emulator（Debian 系）→ gnome-terminal。
+    const t = defaultTerminalApp(platform)
+    const runArgs = terminalRunArgs(t) || ['-e']
+    return { file: t, args: [...runArgs, '/bin/sh', scriptPath] }
   }
 
   // Windows：needsConsole 让它走 consoleLaunch（`cmd /c start ""`）拿到可见窗口。
-  if (kind === 'cmd') {
-    // /k 而不是 /c：命令跑完要停在提示符上。`ipconfig` 这类一秒结束的命令
-    // 用 /c 会一闪就没，用户看到的就是「打不开」。
-    return { file: shell, args: [...pre, '/k', scriptPath], needsConsole: true }
+  // 具体参数由 shellInvocationFor 给（与「终端那一层」共用同一份，防止两处漂移）
+  return { ...shellInvocationFor(kind, shell, pre, scriptPath), needsConsole: true }
+}
+
+/**
+ * 平台默认终端 —— 取系统自己声明的那一个，猜不到才用兜底。
+ *
+ * 为什么不能写死：mac 上写死 Terminal 就等于「选了 iTerm 也没用」；
+ * Linux 上写死 `x-terminal-emulator` 在 Fedora / Arch 上根本不存在（那是
+ * Debian 的 alternatives 名字），表现是「点了没反应」。
+ *
+ * @param {string} platform
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function defaultTerminalApp(platform, env = process.env) {
+  if (platform === 'darwin') {
+    // Apple 官方就把 TERM_PROGRAM 当「当前终端是谁」的公开约定。
+    // 取不到时 Terminal 一定在（系统自带），符合「优先电脑自带的」。
+    const t = String(env.TERM_PROGRAM || '').trim()
+    if (t && /^(iTerm2?|Warp|Alacritty|kitty|WezTerm|Hyper|Ghostty|Terminal)$/i.test(t)) return t
+    return 'Terminal'
   }
-  if (kind === 'powershell') {
-    return {
-      file: shell,
-      // -NoExit 与 cmd 的 /k 同一个意思；-ExecutionPolicy Bypass 是必需的 ——
-      // 默认策略 Restricted 会直接拒绝运行任何 .ps1（报「禁止运行脚本」），
-      // 而那是本机策略，不是我们该改的东西，只能对这一条命令放行。
-      args: [...pre, '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      needsConsole: true,
-    }
-  }
-  // Git Bash / Cygwin / MSYS2 跑在 Windows 上：一样要有窗口
-  return { file: shell, args: [...pre, '-l', scriptPath], needsConsole: true }
+  if (platform === 'win32') return String(env.ComSpec || 'cmd.exe')
+  const t = String(env.TERMINAL || '').trim()
+  return t || 'x-terminal-emulator'
 }
 
 /**

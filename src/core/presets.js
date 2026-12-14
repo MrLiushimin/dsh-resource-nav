@@ -99,6 +99,26 @@ function presetById(id) {
 }
 
 /**
+ * 按名字找回预设分组本身。给「id 不是我们起的、但名字就是我们那个词」的分组用。
+ *
+ * 为什么要这条：默认分组真正落地时，用户可能已经先手建了同名分组（老版本没带
+ * 预设 id，或者他自己照着文档建了一遍），也可能是从别人的库导入的 —— 那些节点
+ * 的 id 是 `nd_xxx` 而不是 `nd_preset_xxx`。只按 id 认，这些分组的名字就永远
+ * 卡在中文，而界面上其余文案已经切成英文了（用户实测就是这一批：目录 / 文件 /
+ * 文本 / 项目 / 工具 / 书签栏 / 常用网站 七个没翻，备用 / 命令 两个翻了）。
+ *
+ * 判据仍然是「名字恰好等于我们起的中文名或英文名」—— 用户改过名就一个字都不碰。
+ */
+function presetByName(name) {
+  const cur = String(name == null ? '' : name).trim()
+  if (!cur) return null
+  for (const g of PRESET_GROUPS) {
+    if (cur === g.name.zh || cur === g.name.en) return g
+  }
+  return null
+}
+
+/**
  * 已存的分组名跟着界面语言走 —— 只动「还是我们起的那两个名字」的预设分组。
  *
  * 为什么需要它：`presetName` 只在**建库那一刻**把 { zh, en } 解析成字符串存进
@@ -109,6 +129,13 @@ function presetById(id) {
  * 另一个词。「当前名字 === 该预设的 zh 名 或 en 名」就是「没被改过」的判据；
  * 只要有一个字不同，那就是用户的字，永远不碰。
  *
+ * 认「是哪个预设」有两条路，任一命中即可：
+ *   · id 是 `nd_preset_<key>` —— 我们自己建的，最硬；
+ *   · **最外层（parentId 为空）且名字正好是我们起的中文名或英文名** —— 老库/
+ *     导入的库里，这些分组是真的预设语义，只是 id 不是我们发的（见 presetByName）。
+ *     只认最外层：用户在自己的某个分组底下再建一个叫「项目」的子组，那是他手写的
+ *     层级名，不是我们的文案，翻了会莫名其妙。
+ *
  * @returns {{ nodes: Array, changed: number }} changed>0 时调用方才需要写盘。
  */
 export function localizePresetNames(nodes, lang) {
@@ -116,7 +143,8 @@ export function localizePresetNames(nodes, lang) {
   let changed = 0
   const out = list.map((n) => {
     if (!n || typeof n !== 'object') return n
-    const g = presetById(n.id)
+    const root = n.parentId == null || n.parentId === ''
+    const g = presetById(n.id) || (root ? presetByName(n.name) : null)
     if (!g) return n
     const cur = String(n.name == null ? '' : n.name)
     if (cur !== g.name.zh && cur !== g.name.en) return n // 用户改过名，不动
