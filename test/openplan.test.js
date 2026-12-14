@@ -13,11 +13,13 @@ import {
   buildOpenPlan,
   defaultOpenerFor,
   expandProgramPath,
+  fixPowerShellBarePaths,
   isSafeCommandText,
   isSafePath,
   isSafeUrl,
   isTerminal,
   planToCommand,
+  quoteBarePathLines,
   shellExecArgs,
   terminalArgs,
   wrapScriptText,
@@ -299,6 +301,67 @@ test('命令文本里的不可执行控制字符仍要挡（但 \\t \\n \\r 放�
   assert.equal(isSafeCommandText('echo a\techo b'), true, '制表符必须放行')
   assert.equal(isSafeCommandText('echo a\u0000b'), false, 'NUL 挡掉')
   assert.equal(isSafeCommandText('echo a\u0007b'), false, 'BEL 挡掉')
+})
+
+/**
+ * ★ 裸路径补引号 —— 用户「命令类型打不开」的真根因。
+ *
+ * 用户原话（m41929）：「命令类型的明细,打不开,不管是指定powershell还是
+ * git bash,还是命令行,都不行」。实况：他 7 条命令条目的正文就是一个 .bat 的
+ * 绝对路径，而这些 .bat 在 `D:\Program Files\Startup Script\` 底下 —— 路径带空格。
+ *
+ * 命令类型是「文本原样落成脚本文件再交给 shell」，所以文本里没引号，脚本里就没
+ * 引号。cmd 按空格切词，把 `D:\Program` 当命令名，实测报
+ * `'D:\Program' is not recognized as an internal or external command`，
+ * 标记文件一个都没写出来。加引号后同一个脚本 marker=True。
+ *
+ * 这几条同时钉住「只在该动的地方动」：已经有引号的、注释、不含空格的、
+ * 压根不是路径的（多行脚本）一律原样，否则会把用户命令的语义改坏。
+ */
+test('★ cmd 裸路径补引号：带空格的 .bat 绝对路径（用户真 bug）', () => {
+  const raw = 'D:\\Program Files\\Startup Script\\nacos.bat'
+  assert.equal(quoteBarePathLines(raw), '"' + raw + '"')
+  // 落进脚本正文时同样成立
+  const { body } = wrapScriptText(raw, 'cmd')
+  assert.ok(body.includes('"' + raw + '"'), '裸路径进 cmd 脚本必须带引号，否则在空格处被切断')
+})
+
+test('裸路径补引号：不该动的一个字都不动', () => {
+  // 已经加引号
+  assert.equal(quoteBarePathLines('"D:\\Program Files\\a.bat"'), '"D:\\Program Files\\a.bat"')
+  // 不含空格：cmd 本来就认，别制造 diff
+  assert.equal(quoteBarePathLines('D:\\no-space\\a.bat'), 'D:\\no-space\\a.bat')
+  // 注释行
+  assert.equal(quoteBarePathLines('rem D:\\Program Files\\a.bat'), 'rem D:\\Program Files\\a.bat')
+  assert.equal(quoteBarePathLines(':: D:\\Program Files\\a.bat'), ':: D:\\Program Files\\a.bat')
+  // 不是可执行后缀的路径（普通数据文件，cmd 不会试图执行它）
+  assert.equal(quoteBarePathLines('type D:\\Program Files\\a.txt'), 'type D:\\Program Files\\a.txt')
+  // 多行脚本原样
+  const multi = 'cd "D:\\Program Files"\nls'
+  assert.equal(quoteBarePathLines(multi), multi)
+})
+
+/**
+ * PowerShell 的修法不一样，单列一条：`"C:\x.bat"` 在 PowerShell 里只是一个
+ * 字符串表达式（把路径打到屏幕上），要执行必须 `& "C:\x.bat"`。
+ * 补齐 `&` 之后，「带空格路径的 .bat」在 ps1 脚本里才真的会跑。
+ */
+test('★ PowerShell 裸路径：补引号还要补调用符 &，否则只是打印一个字符串', () => {
+  const raw = 'D:\\Program Files\\Startup Script\\nacos.bat'
+  assert.equal(fixPowerShellBarePaths(raw), '& "' + raw + '"')
+  const { body, bom } = wrapScriptText(raw, 'powershell')
+  assert.equal(bom, true)
+  assert.ok(body.includes('& "' + raw + '"'))
+})
+
+test('PowerShell 裸路径：已有 & 的不重复加，注释不动', () => {
+  const quoted = '& "D:\\Program Files\\a.bat"'
+  assert.equal(fixPowerShellBarePaths(quoted), quoted)
+  assert.equal(fixPowerShellBarePaths('# D:\\Program Files\\a.bat'), '# D:\\Program Files\\a.bat')
+  assert.equal(fixPowerShellBarePaths('"D:\\Program Files\\a.bat"'), '"D:\\Program Files\\a.bat"')
+  // start 后面那个空标题引号不能被当成「已加引号」的证据
+  const started = 'start "" "D:\\Program Files\\a.exe"'
+  assert.equal(fixPowerShellBarePaths(started), started)
 })
 
 /**

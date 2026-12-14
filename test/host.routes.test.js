@@ -695,6 +695,32 @@ test('open 请求里传的 openerIndex 优先于条目默认值', async () => {
   assert.match(r.json.plan.file, /b\.exe$/i)
 })
 
+/**
+ * ★ 用户真 bug 的路由级复现：命令类型的正文是一个带空格的 `.bat` 绝对路径。
+ *
+ * 用户原话（m41929）：「命令类型的明细,打不开,不管是指定powershell还是
+ * git bash,还是命令行,都不行」。他 7 条命令条目的正文恰好就是
+ * `D:\Program Files\Startup Script\*.bat` —— 路径带空格，而命令类型的
+ * 执行方式是「把正文原样落成临时脚本再交给 shell」，正文里没有引号，
+ * 脚本里就没有引号，cmd 在空格处把路径切断，报 `'D:\Program' 不是内部或外部命令`。
+ *
+ * 这条用例锁的是**落盘那一层真的加上了引号**（不是只测纯函数）：
+ * dryRun 会先把脚本写出来，直接从 plan 里读回来断言。
+ */
+test('★ 命令条目正文是带空格的 .bat 路径：落盘脚本里必须带引号', async () => {
+  const { call } = await fresh()
+  const target = 'D:\\Program Files\\Startup Script\\nacos.bat'
+  const id = (await call('item', { method: 'POST', body: { type: 'cmd', target } })).json.createdId
+  const r = await call('open', { method: 'POST', body: { id, dryRun: true } })
+  assert.equal(r.status, 200)
+  assert.equal(r.json.ok, true, '命令类型必须能规划出来：' + JSON.stringify(r.json.error || ''))
+  // cmd 家族落的是 .cmd，dryRun 之后脚本仍在（10 分钟后才清）
+  const f = r.json.plan && r.json.plan._scriptPath
+  assert.ok(f && fs.existsSync(f), '脚本应当已落盘：' + f)
+  const body = fs.readFileSync(f, 'utf8')
+  assert.ok(body.includes('"' + target + '"'), '裸路径必须在落盘时补上引号，否则 cmd 在空格处切断')
+})
+
 test('probe 批量探活：url 返回 null，本地路径返回布尔', async () => {
   const { call, home } = await fresh()
   const u = (await call('item', { method: 'POST', body: { type: 'url', target: 'https://a.com' } })).json.createdId

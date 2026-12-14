@@ -603,6 +603,125 @@ export function scriptExtFor(kind) {
   return '.sh'
 }
 
+/** 认得出来的「双击就该跑起来」的扩展名 —— 只这些才当裸路径处理 */
+const EXEC_FILE_EXT = 'bat|cmd|exe|com|ps1|vbs|lnk|msc|jar'
+
+/**
+ * 裸路径正则：`X:\...\something.bat` 这种**没加引号**的绝对路径。
+ *
+ * 为什么必须自己扫一遍而不是靠调用方：见 quoteBarePathLines。
+ */
+const BARE_PATH_RE = new RegExp(
+  String.raw`[A-Za-z]:[\\/][^"<>|^\r\n]*?\.(?:${EXEC_FILE_EXT})(?=[\s"&|<>]|$)`,
+  'gi',
+)
+
+/**
+ * 给 cmd 脚本里**本来没加引号、但含空格**的绝对路径补上引号。
+ *
+ * ★ 这条是真 bug 的修法（2026-12-14，用户原话 m41929「命令类型的明细,打不开,
+ *   不管是指定powershell还是git bash,还是命令行,都不行」）。
+ *
+ * 根因链：
+ *   1. 命令类型的执行方式是「把命令文本原样落成一个 .cmd/.ps1/.sh 脚本，再让
+ *      shell 去跑这个脚本」。所以**命令文本里的引号就是全部引号**，我们不再加。
+ *   2. 用户那 7 条命令条目的正文恰好是「一个 .bat 的绝对路径」，而它们在
+ *      `D:\Program Files\Startup Script\` 底下 —— 路径里带空格。
+ *   3. 裸路径粘进 cmd 脚本后，cmd 按空格切词，把 `D:\Program` 当命令名：
+ *
+ *        cmd.exe : 'D:\Program' is not recognized as an internal or external command
+ *
+ *      实测（探针 rnv-t1/t2）：同一段脚本裸路径 marker=False，加引号 marker=True。
+ *      三条 powershell 家族的 `.bat`（100230/100231/iho-*）全都卡在这一步，
+ *      表现正是「点了没反应 / 窗口一闪」。
+ *
+ * 为什么不「干脆把所有命令都加引号」：那会改掉用户命令的语义
+ * （`echo a b` 变成 `"echo a b"` 就整行当命令名去找了）。所以只认
+ * **长得像可执行文件的绝对路径**（盘符开头 + 已知可执行后缀），
+ * 且**必须含空格**（不含空格的裸路径 cmd 本来就认），已经是引号里的不动，
+ * `rem` / `::` 注释行整行跳过。
+ *
+ * @param {string} text 用户命令原文（可多行）
+ * @returns {string} 只做最小改动后的文本
+ */
+export function quoteBarePathLines(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => {
+      if (!line || !/[A-Za-z]:[\\/]/.test(line)) return line
+      const head = line.trimStart()
+      // 注释是给人看的，里面写什么路径都不该被改写
+      if (/^@?rem\b/i.test(head) || head.startsWith('::')) return line
+      // PowerShell 注释符在 cmd 里不是注释，改成它反而会把注释变成命令，所以不动
+      if (/^#/.test(head)) return line
+      let out = ''
+      let last = 0
+      let touched = false
+      BARE_PATH_RE.lastIndex = 0
+      let m
+      while ((m = BARE_PATH_RE.exec(line))) {
+        const seg = m[0]
+        const start = m.index
+        // 没空格：cmd 本来就认，别动（也不制造无谓 diff）
+        if (!/\s/.test(seg)) continue
+        const before = line.slice(0, start)
+        // 已经在引号里（前面引号数为奇数），或者前面紧贴一个引号（"C:\x.bat）
+        if ((before.match(/"/g) || []).length % 2 === 1) continue
+        if (/"$/.test(before)) continue
+        out += line.slice(last, start) + '"' + seg + '"'
+        last = start + seg.length
+        touched = true
+      }
+      return touched ? out + line.slice(last) : line
+    })
+    .join('\n')
+}
+
+/**
+ * PowerShell 版的「裸路径补引号 + 加 `&`」。
+ *
+ * 为什么 cmd 那条扫一遍就够、PowerShell 却要单独一支：
+ *   · cmd 里 `"D:\Program Files\x.bat"` 直接就是「执行这个文件」，加引号即可；
+ *   · PowerShell 里 `"D:\Program Files\x.bat"` 只是一个**字符串表达式**（会把
+ *     路径原样打到屏幕上，什么都不跑）。要执行必须写成 `& "D:\..."`。
+ *
+ * 所以这里替换成 `& "路径"`，而不是只加引号。同样只动「长得像可执行文件的
+ * 绝对路径 + 含空格 + 原本没引号」的片段，其余一个字不碰（理由同
+ * quoteBarePathLines）。
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function fixPowerShellBarePaths(text) {
+  return String(text ?? '')
+    .split('\n')
+    .map((line) => {
+      if (!line || !/[A-Za-z]:[\\/]/.test(line)) return line
+      const head = line.trimStart()
+      if (/^#/.test(head) || /^<#/.test(head) || /^@?rem\b/i.test(head) || head.startsWith('::')) return line
+      let out = ''
+      let last = 0
+      let touched = false
+      BARE_PATH_RE.lastIndex = 0
+      let m
+      while ((m = BARE_PATH_RE.exec(line))) {
+        const seg = m[0]
+        const start = m.index
+        if (!/\s/.test(seg)) continue
+        const before = line.slice(0, start)
+        if ((before.match(/"/g) || []).length % 2 === 1) continue
+        if (/"$/.test(before)) continue
+        // `&` 已经在了就别再补一个
+        const callOp = /(^|[\s;&|(])&\s*$/.test(before)
+        out += line.slice(last, start) + (callOp ? '' : '& ') + '"' + seg + '"'
+        last = start + seg.length
+        touched = true
+      }
+      return touched ? out + line.slice(last) : line
+    })
+    .join('\n')
+}
+
 /**
  * 把一段用户命令包装成「可以当脚本文件存盘」的正文 + 编码。
  *
@@ -638,11 +757,15 @@ export function wrapScriptText(text, kind, opts = {}) {
   if (kind === 'cmd') {
     // 用户可能贴的是 LF（从网页/编辑器复制），也可能是 CRLF。cmd 只认 CRLF，
     // 所以这里统一转一次 —— 混着来时标签/续行会坏，而那种坏法很难看出原因。
-    const norm = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n')
-    return { body: ['@echo off', 'chcp 65001 >nul'].join('\r\n') + '\r\n' + norm + '\r\n', bom: false, eol: '\r\n' }
+    const norm = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    // ★ 每一行都要过一遍「裸路径加引号」，见 quoteBarePathLines 的长注释。
+    //   放在这里而不是调用方：所有 cmd 脚本都从这一个出口落盘，漏一处就有一类命令打不开。
+    const fixed = quoteBarePathLines(norm).replace(/\n/g, '\r\n')
+    return { body: ['@echo off', 'chcp 65001 >nul'].join('\r\n') + '\r\n' + fixed + '\r\n', bom: false, eol: '\r\n' }
   }
   if (kind === 'powershell') {
-    return { body: raw + (raw.endsWith('\n') ? '' : '\n'), bom: true, eol: '\n' }
+    const fixed = fixPowerShellBarePaths(raw)
+    return { body: fixed + (fixed.endsWith('\n') ? '' : '\n'), bom: true, eol: '\n' }
   }
   const tail = opts && opts.keepAlive ? posixKeepAliveTail() : ''
   return { body: raw + (raw.endsWith('\n') ? '' : '\n') + tail, bom: false, eol: '\n' }
