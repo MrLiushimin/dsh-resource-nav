@@ -12,8 +12,11 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
+import { PRESET_GROUPS } from '../src/core/presets.js'
 
-const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+// 取真表，不手抄 —— 这份清单以前漏了「文件」，加「命令」时又漏了它，
+// 每次都表现为「用例莫名其妙多出一个分组」。
+const PRESET_IDS = PRESET_GROUPS.map((g) => 'nd_preset_' + g.key)
 
 async function fresh() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-bulk-'))

@@ -649,11 +649,38 @@ test('★ mergeLearned：补出来的 label 不能带上路径（CI 上曾原样
   assert.equal(out[0].cmd, 'C:\\zzz.exe', 'cmd 仍要保留完整路径')
 })
 
-test('★ wellKnownTerminals：非 Windows 宿主上直接返回空，不猜 Windows 路径', () => {
-  // 在 Linux 上「Windows 装了什么终端」是推不出来的，给一张看似完整的假清单
-  // 比给空更糟 —— 用户选了会报「找不到程序」。
-  assert.deepEqual(wellKnownTerminals({ platform: 'linux' }), [])
-  assert.deepEqual(wellKnownTerminals({ platform: 'darwin' }), [])
+test('★ wellKnownTerminals：mac / linux 也给候选，且每条都是终端', () => {
+  // 以前这里断言 deepEqual []：理由是「非 Windows 上猜 Windows 路径」。
+  // 用户 m41929 报的是反面 —— mac 上一个候选都没有（只有 listMacApps 扫出来的
+  // 一堆非终端 App）。现在 Table 按平台分家：mac 出 `open -a <App>` 的组合，
+  // linux 出 PATH 里的终端命令。
+  for (const platform of ['linux', 'darwin']) {
+    const out = wellKnownTerminals({ platform })
+    assert.ok(out.length > 0, platform + ' 至少该有一条兜底候选：' + JSON.stringify(out))
+    for (const c of out) {
+      assert.ok(c.cmd, platform + ' 的候选必须有 cmd')
+      // 这两条是「点得动」的全部前提：标了 terminal，或者 cmd 本身被 isTerminal 认。
+      // mac 的 cmd 是 open（isTerminal 不认），所以只能靠显式 terminal:true。
+      assert.ok(c.terminal === true || isTerminal(c.cmd), platform + ' 的候选必须是终端：' + JSON.stringify(c))
+      assert.ok(c.label, platform + ' 的候选必须有 label')
+    }
+    // 不能混进 Windows 的东西
+    for (const c of out) {
+      assert.ok(!/\.exe$/i.test(c.cmd), platform + ' 不该出现 .exe：' + c.cmd)
+      assert.ok(!/^[A-Za-z]:\\/.test(c.cmd), platform + ' 不该出现盘符路径：' + c.cmd)
+    }
+  }
+  // mac 用的必须是 `open -a <App名>`，不是直接 exec .app 里的二进制
+  for (const c of wellKnownTerminals({ platform: 'darwin' })) {
+    assert.equal(c.cmd, 'open', 'mac 上启动 .app 只能走 open')
+    assert.equal(c.args[0], '-a', 'mac 上要 -a 后面跟 App 名')
+    assert.ok(c.args[1], '少了 App 名就不是一条能用的候选')
+  }
+  // 系统自带的排第一（用户要求「优先电脑自带的」）
+  assert.equal(wellKnownTerminals({ platform: 'darwin' })[0].args[1], 'Terminal')
+  // linux：名字不能重复
+  const linux = wellKnownTerminals({ platform: 'linux' }).map((c) => c.cmd)
+  assert.equal(new Set(linux).size, linux.length, 'linux 候选有重复：' + JSON.stringify(linux))
 })
 
 test('★ wellKnownTerminals：PATH 用分号切，不能被盘符里的冒号切断', () => {

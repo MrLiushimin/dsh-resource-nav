@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
 import { loadClient, makeFetch, MR, pickMain, pickSidebar } from './helpers/client-harness.js'
+import { PRESET_GROUPS } from '../src/core/presets.js'
 
 /**
  * 起一套完整环境：真 host + 真 client，假 fetch 把两边接起来
@@ -29,8 +30,8 @@ import { loadClient, makeFetch, MR, pickMain, pickSidebar } from './helpers/clie
  * （用户改完 host 但还没完全退出 DSH 时就是这个状态）。客户端在这种情况下的
  * 缺省档必须和 emptyState 一致 —— 否则「宿主不认字段」会让复制行为悄悄退化成另一档。
  *
- * empty：把新库自带的七个默认分组删掉。理由和 host.routes.test.js 里的 fresh()
- * 一样 —— 用例想验的是「我摆出来的这几种东西长什么样」，那七个原样躺在
+ * empty：把新库自带的默认分组删掉。理由和 host.routes.test.js 里的 fresh()
+ * 一样 —— 用例想验的是「我摆出来的这几种东西长什么样」，那些原样躺在
  * 底下就只是噪音（`nodes[0]` 是项目不是开发、`includes('常用')` 同时命中
  * 「常用网站」）。要验默认分组本身就别传它。
  */
@@ -42,8 +43,10 @@ async function boot(opt) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-ui-'))
   const host = await mountPlugin({ dshHome: home })
   if (empty) {
-    for (const k of ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare']) {
-      await host.call('node', { method: 'POST', body: { id: 'nd_preset_' + k, delete: true } })
+    // 取真表，别手抄：这份清单漏过一次分组，之后加「命令」分组又漏了，
+    // 表现为「清空了却还剩一个分组」，跟这条用例想验的东西毫无关系。
+    for (const g of PRESET_GROUPS) {
+      await host.call('node', { method: 'POST', body: { id: 'nd_preset_' + g.key, delete: true } })
     }
   }
 
@@ -198,6 +201,48 @@ test('点「＋ 添加」弹出编辑器，且表单字段齐全', async () => {
   assert.match(text, /新增资源/)
   assert.ok(MR.byTag(dialog, 'select').length >= 1, '有类型下拉')
   assert.ok(MR.byTag(dialog, 'input').length >= 1, '有输入框')
+  view.unmount()
+})
+
+test('命令类型的输入框是多行 textarea，换行原样留住', async () => {
+  const { Panel } = await boot()
+  const view = render(Panel)
+  await settle()
+  view.rerender()
+  await settle()
+
+  MR.fire(MR.byText(view.tree, '＋ 添加')[0], 'click')
+  await settle()
+  view.rerender()
+  await settle()
+
+  let dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dialog, '要先有对话框')
+  // 类型下拉切到「命令」
+  const typeSel = MR.byTag(dialog, 'select')[0]
+  assert.ok(typeSel, '有类型下拉')
+  MR.fire(typeSel, 'change', { value: 'cmd' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  dialog = MR.byClass(view.tree, 'rnv-dialog')[0]
+  assert.ok(dialog, '对话框还在')
+  // 命令输入框必须是 textarea：单行 input 里敲不进换行，多行命令就没法写。
+  // 用户原话（m41929）：「命令类型也要支持换行的多行命令之类哈」。
+  const tas = MR.byTag(dialog, 'textarea').filter((n) => n.props && n.props.className === 'rnv-cmdtext')
+  assert.equal(tas.length, 1, '命令类型要给一个 .rnv-cmdtext 多行输入框')
+  assert.equal(tas[0].props.rows, 4, '默认给 4 行高度')
+  // 输入多行内容，值要原样带 \n（不能被拆成富文本块或被吃掉）
+  MR.fire(tas[0], 'change', { value: 'cd /d D:\\demo\nnpm run dev' })
+  await settle()
+  view.rerender()
+  await settle()
+
+  const again = MR.byClass(MR.byClass(view.tree, 'rnv-dialog')[0], 'rnv-cmdtext')[0]
+  assert.ok(again, '输入框还在')
+  assert.equal(again.props.value, 'cd /d D:\\demo\nnpm run dev', '两行命令要原样留住')
+
   view.unmount()
 })
 

@@ -497,6 +497,10 @@ window.__ModuleLoader__.load({
       '.rnv-groupnow{display:flex;align-items:center;gap:8px;padding:5px 9px;border:1px dashed var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;font-size:12px}',
       '.rnv-groupsel{flex:1;min-width:0;padding:3px 4px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.14));border-radius:5px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px}',
       '.rnv-groupnow-hint{font-size:10px;opacity:.55;white-space:nowrap}',
+      // 命令类型的多行输入框：等宽字体（缩进/对齐有意义），竖向可拉，
+      // 不给富文本那套 —— 命令是纯文本，`\n` 必须原样留住。
+      '.rnv-cmdtext{width:100%;box-sizing:border-box;resize:vertical;min-height:76px;padding:6px 8px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));border-radius:6px;background:var(--dsw-alias-bg-base,#fff);color:inherit;font-size:12px;line-height:1.55;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Courier New",monospace;white-space:pre;overflow-wrap:normal;overflow-x:auto}',
+      '.rnv-cmdhint{font-size:10px;opacity:.6;margin-top:-4px}',
       // ---- 数据搬迁：挑着导出 / 逐条决策导入 ----
       // 分组树（导出多选、导入单选都用它）
       '.rnv-grouptree{max-height:290px;overflow:auto;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.12));border-radius:6px;padding:4px 6px;display:flex;flex-direction:column;gap:1px}',
@@ -3405,13 +3409,37 @@ window.__ModuleLoader__.load({
                 onChange: function (v) { upd('target', v) },
                 state: props.state,
               })
-            : h('input', {
-                value: form.target,
-                autoFocus: true,
-                placeholder: form.type === 'url' ? 'https://…' : 'D:\\…',
-                onChange: function (e) { upd('target', e.target.value) },
-              }),
+            // 命令类型必须能换行：一段命令经常是两三行（`cd /d D:\x` 然后
+            // `npm run dev`）。用户原话（m41929）：「命令类型也要支持换行的
+            // 多行命令之类哈」。原来这里是单行 input，换行根本敲不进去 ——
+            // 回车被当成「确认」，命令只能写一行。
+            //
+            // 用 textarea 而不是复用 RichEditor：命令是纯文本，不需要插图/表情，
+            // 多那套会把 `\n` 和富文本块纠缠在一起。
+            : form.type === 'cmd'
+              ? h('textarea', {
+                  className: 'rnv-cmdtext',
+                  value: form.target,
+                  rows: 4,
+                  spellCheck: false,
+                  autoFocus: true,
+                  // 命令区分大小写、不要自动大写/纠错，手机上尤其明显
+                  autoCapitalize: 'off',
+                  autoCorrect: 'off',
+                  placeholder: 'cd /d D:\\…\nnpm run dev',
+                  onChange: function (e) { upd('target', e.target.value) },
+                })
+              : h('input', {
+                  value: form.target,
+                  autoFocus: true,
+                  placeholder: form.type === 'url' ? 'https://…' : 'D:\\…',
+                  onChange: function (e) { upd('target', e.target.value) },
+                }),
         ),
+        form.type === 'cmd'
+          ? h('div', { className: 'rnv-cmdhint' },
+              T('多行命令会按你选的终端一次性交给它执行（cmd 下逐行执行、失败即停）'))
+          : null,
         h(Field, { label: T('显示名称（留空就用上面的目标）') }, h('input', { value: form.title, onChange: function (e) { upd('title', e.target.value) } })),
         // 分组只读显示，不给选。
         //

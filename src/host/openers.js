@@ -240,7 +240,13 @@ export function rankCandidates(list, type, limit = 40) {
     // `C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe`，
     // 另一种是 `%SystemRoot%\system32\...\PowerShell.exe`。按字面量比会让它
     // 在清单里出现两遍（用户看到两条同名项，不知道有什么区别）。
-    const key = normalizeCmdKey(c.cmd)
+    //
+    // 真 bug（2026-12-14，改 mac 终端候选时炸出来的）：键里**必须带上 args**。
+    // mac 上启动 .app 的正路是 `open -a <App名>`，九种终端的 cmd 全是 `open` ——
+    // 只按 cmd 去重会把「终端 / iTerm / iTerm2 / Warp / …」全合并成一条，
+    // 用户看到候选列表里只剩一个「终端（系统自带）」。带上 args 后它们各自成立。
+    // 反过来说，同一个程序的不同参数写法本来就该算两条（`wt -d` 与 `wt` 不同）。
+    const key = normalizeCmdKey(c.cmd) + '\u0000' + normalizeArgsKey(c.args)
     if (!key || seen.has(key)) continue
     seen.add(key)
     out.push({
@@ -283,6 +289,12 @@ export function expandEnvPath(cmd) {
 export function normalizeCmdKey(cmd) {
   const s = String(cmd || '').trim().replace(/^"(.*)"$/, '$1')
   return expandEnvPath(s).replace(/\//g, '\\').toLowerCase()
+}
+
+/** 把 args 归一成可比较的键：只用于去重，不参与执行 */
+function normalizeArgsKey(args) {
+  if (!Array.isArray(args) || !args.length) return ''
+  return args.map((a) => String(a ?? '')).join('\u0001')
 }
 
 /** 从 App Paths 的 reg 输出里抽出 [{name, cmd}] */
@@ -702,10 +714,150 @@ function existsLoose(p) {
  *                 非 Windows 上一个盘符路径必然不存在，做校验等于把整张表滤空。
  *                 测试想验「推导逻辑」时显式传 false，就与宿主彻底无关了。
  */
+/**
+ * macOS / Linux 的终端应用表。
+ *
+ * 用户原话（m41929）：「然后 mac 和 win 也要看默认使用什么命令行工具打开之类的;
+ * 看系统默认,或者系统没有默认的,你也要设置个电脑有的工具啥的;mac 的比如说
+ * iterm 或者什么其他的;反正优先电脑自带的;也需要可以选择其他程序」
+ *
+ * 和 Windows 表的关键差别：**mac 上启动 .app 的正路只有 `open -a`**。直接 exec
+ * `/Applications/iTerm.app/Contents/MacOS/iTerm` 也能起，但那拿不到 LaunchServices
+ * 的进程身份 —— 窗口归谁、Dock 图标、激活顺序都不对，iTerm 还会因此报
+ * 「另一个 iTerm 已在运行但没响应」。所以每条的 `cmd` 都是 `open`，`args` 带
+ * `-a <App名>`，并且**必须显式标 `terminal:true`**（`isTerminal('open')` 恒 false，
+ * 不标就会被当成「用系统默认程序打开目录」）。
+ *
+ * 为什么以前整张表是空的（原文是 `if (host !== 'win32') return []`）：
+ * 那张表里全是 `C:\...\bash.exe`，在 mac 上做存在性校验必然全落空，所以当时
+ * 直接按平台短路了。代价是 mac 用户一个候选都拿不到，只剩 `listMacApps()`
+ * 扫 /Applications —— 那个会把「Finder」「备忘录」也一起端上来。
+ *
+ * 存在性校验：mac 查 `/Applications/<X>.app` 目录，Linux 查 PATH 里的可执行文件。
+ * 只在「推导的就是真宿主平台」时才查（与 Windows 表 `mustExist` 同一语义），
+ * 跨平台推导时放行 —— 否则在 Windows 上推导 darwin 表永远是空的。
+ */
+function macLinuxTerminals(host) {
+  const checkExists = process.platform === host
+  const exists = (p) => {
+    if (!checkExists) return true
+    try {
+      return Boolean(fs.statSync(p))
+    } catch {
+      return false
+    }
+  }
+  /** PATH 里有没有这个命令（Linux 的终端大多是这种） */
+  const inPath = (name) => {
+    if (!checkExists) return true
+    // 用 ':' 切是 Linux 的正确语义，但要顺手剔掉 `D:\...` 这种 Windows 段：
+    // 在非 Linux 宿主上做推导时（测试会伪装 process.platform），PATH 里可能
+    // 混着盘符路径，`: ` 一切就成残渣，永远找不到东西。
+    const dirs = String(process.env.PATH || '')
+      .split(':')
+      .filter((d) => d && !/^[A-Za-z]:[\\/]/.test(d))
+    if (!dirs.length) return false
+    for (const d of dirs) {
+      try {
+        fs.accessSync(path.posix.join(d, name), fs.constants.X_OK)
+        return true
+      } catch {
+        /* 继续找下一个 PATH 目录 */
+      }
+    }
+    return false
+  }
+
+  if (host === 'darwin') {
+    // 顺序即优先级：系统自带的排最前（用户要求「优先电脑自带的」），
+    // 常见第三方按使用率排，最后是长尾。iTerm 与 iTerm2 是两个名字：
+    // 早期 cask 装出来叫 iTerm.app，现在叫 iTerm2.app，两个都留着。
+    const apps = ['Terminal', 'iTerm', 'iTerm2', 'Warp', 'Alacritty', 'kitty', 'WezTerm', 'Hyper', 'Ghostty']
+    const home = process.env.HOME || ''
+    const out = []
+    for (const name of apps) {
+      const roots =
+        name === 'Terminal'
+          ? [
+              '/System/Applications/Utilities/Terminal.app', // Catalina 起的位置
+              '/Applications/Utilities/Terminal.app', // Catalina 之前
+              '/Applications/Terminal.app',
+            ]
+          : [`/Applications/${name}.app`, home ? path.posix.join(home, 'Applications', `${name}.app`) : '']
+      const hit = roots.find((p) => p && exists(p))
+      if (!hit) continue
+      out.push({
+        label: name === 'Terminal' ? '终端（系统自带）' : name,
+        // 用 App 名而不是路径：用户把 App 挪到别处也照样起得来
+        cmd: 'open',
+        args: ['-a', name],
+        source: 'builtin',
+        terminal: true,
+      })
+    }
+    // 兜底：Terminal 是系统自带的，理论上不可能一个都没命中。真命中不了
+    // （被裁掉 / 权限异常）也至少给一条 —— 「一个候选都没有」比「候选可能
+    // 不精确」糟得多。
+    if (!out.length) {
+      out.push({ label: '终端（系统自带）', cmd: 'open', args: ['-a', 'Terminal'], source: 'builtin', terminal: true })
+    }
+    return out
+  }
+
+  // Linux：桌面环境各家不一样，先认用户自己的 $TERMINAL，再按常见度列。
+  const prefer = String(process.env.TERMINAL || '').trim()
+  const order = [
+    'ptyxis', // GNOME 45+ 的新终端（Ubuntu 24.10 起默认）
+    'kgx', // GNOME Console
+    'gnome-terminal',
+    'konsole',
+    'xfce4-terminal',
+    'tilix',
+    'terminator',
+    'alacritty',
+    'kitty',
+    'wezterm',
+    'xterm',
+  ]
+  const names = (prefer ? [prefer] : []).concat(order)
+  /** @param {boolean} verify 要不要真的查 PATH */
+  const build = (verify) => {
+    const out = []
+    const seen = new Set()
+    for (const raw of names) {
+      const name = String(raw || '').trim()
+      if (!name) continue
+      // $TERMINAL 里可能写的是绝对路径，那就直接查那个；否则按命令名查 PATH
+      const isAbs = name.includes('/')
+      const base = isAbs ? path.posix.basename(name) : name
+      if (!base || seen.has(base)) continue
+      seen.add(base)
+      if (verify && !(isAbs ? exists(name) : inPath(base))) continue
+      out.push({
+        label: base === 'ptyxis' ? 'Ptyxis（GNOME 终端）' : base === 'kgx' ? 'GNOME 控制台' : base,
+        cmd: name,
+        args: [],
+        source: 'builtin',
+        terminal: true,
+      })
+    }
+    return out
+  }
+  const verified = build(true)
+  if (verified.length) return verified
+  // PATH 一条都查不到（PATH 被裁过、或者按别的平台推导时 PATH 是对方格式）：
+  // 退回**未校验**的常见清单。
+  //
+  // 理由和 Windows 表相反的那一面：Windows 上「查不到」通常意味着真没装，
+  // 给了也白给；而 Linux 上 PATH 查不到往往只是我们没找对地方（图形会话的
+  // PATH 与登录 shell 不同），此时把表清空等于让用户一个候选都没有 ——
+  // 「列了个可能不存在的」至少还能点一下试试。
+  return build(false)
+}
+
 export function wellKnownTerminals({ platform, mustExist } = {}) {
   const host = platform || process.platform
-  // 不是 Windows 宿主、也没被要求按 Windows 推导 —— 这张表整体不成立
-  if (host !== 'win32') return []
+  if (host !== 'win32') return macLinuxTerminals(host)
   // 只有「在真的 Windows 上跑」才做存在性校验；跨平台推导时一律放行
   const checkExists = typeof mustExist === 'boolean' ? mustExist : process.platform === 'win32'
   const env = process.env
@@ -841,14 +993,17 @@ export function dirOpeners({ platform, learned } = {}) {
     termPool.push(...wellKnownTerminals({ platform: p }))
   } else if (p === 'darwin') {
     // macOS 的终端要用 `open -a <AppName>` 启动，cmd 是 open 本身 ——
-    // isTerminal('open') 必然 false，所以这几个显式标 terminal。
-    termPool.push({ label: 'Terminal', cmd: 'open', args: ['-a', 'Terminal'], source: 'builtin', terminal: true })
-    termPool.push({ label: 'iTerm', cmd: 'open', args: ['-a', 'iTerm'], source: 'builtin', terminal: true })
+    // isTerminal('open') 必然 false，所以每一条都显式标了 terminal。
+    //
+    // 这里以前是写死 Terminal + iTerm 两条，**不做存在性校验**：没装 iTerm 的
+    // 机器上会列出一条点了报错的选项，装了 iTerm2 的机器上又认不出来
+    // （老 cask 叫 iTerm.app，新的是 iTerm2.app）。现在统一走
+    // wellKnownTerminals，它按 /Applications 里真实存在的 .app 出表。
+    termPool.push(...wellKnownTerminals({ platform: p }))
   } else {
-    for (const sh of ['x-terminal-emulator', 'gnome-terminal', 'konsole', 'xterm']) {
-      // 同理：x-terminal-emulator 这种名字不在 TERMINAL_RE 里
-      termPool.push({ label: prettyLabel(sh), cmd: sh, args: [], source: 'builtin', terminal: true })
-    }
+    // Linux 同理：各发行版终端名字不同，统一由 wellKnownTerminals 按 PATH 出表，
+    // 而不是在这里写死四个名字（写死的那几个在 Fedora/Arch 上可能一个都没有）。
+    termPool.push(...wellKnownTerminals({ platform: p }))
   }
   for (const a of listKnownApps(p)) termPool.push(a)
   for (const a of listMacApps()) termPool.push(a)
@@ -898,7 +1053,15 @@ export function shellCandidates({ platform, learned } = {}) {
   if (p === 'win32') {
     // 用环境变量拼，不写死盘符：Windows 装在 D:\Windows 的机器不少
     const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
-    found.push({ label: '命令提示符', cmd: root + '\\System32\\cmd.exe', args: [], source: 'builtin' })
+    // 默认解释器优先取 %ComSpec%（系统自己声明的那个），它可能指向别处；
+    // 取不到才退回 System32\cmd.exe。列表里排第一 = 默认那个。
+    const comspec = String(process.env.ComSpec || '').trim()
+    const cmdExe = comspec && /cmd\.exe$/i.test(comspec) ? comspec : root + '\\System32\\cmd.exe'
+    found.push({ label: '命令提示符', cmd: cmdExe, args: [], source: 'builtin' })
+    if (cmdExe.toLowerCase() !== (root + '\\System32\\cmd.exe').toLowerCase()) {
+      // %ComSpec% 指向别处时，标准位置那条也留着（两条都能用，去重交给 normalize）
+      found.push({ label: '命令提示符', cmd: root + '\\System32\\cmd.exe', args: [], source: 'builtin' })
+    }
     found.push({
       label: 'Windows PowerShell',
       cmd: root + '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
@@ -906,8 +1069,37 @@ export function shellCandidates({ platform, learned } = {}) {
       source: 'builtin',
     })
   } else {
-    for (const sh of ['/bin/zsh', '/bin/bash', '/bin/sh']) {
-      found.push({ label: prettyLabel(sh), cmd: sh, args: [], source: 'builtin' })
+    // 默认 shell 必须问系统，不能写死 /bin/sh。
+    //
+    // 用户原话（m41929）：「看系统默认,或者系统没有默认的,你也要设置个电脑有的
+    // 工具啥的」。`$SHELL` 就是系统给当前用户设定的登录 shell —— mac 上默认是
+    // /bin/zsh、老机器可能是 /bin/bash、有人手动改成 /usr/local/bin/fish 或
+    // /opt/homebrew/bin/bash。写死一个列表不只是「顺序不对」，而是可能整条
+    // 路径都不存在（Arch 上没 /bin/zsh，NixOS 上连 /bin/bash 都没有）。
+    //
+    // 校验：只在推导真宿主平台时查 fs.existsSync（与 wellKnownTerminals 同一语义），
+    // 跨平台推导（比如在 Windows 上验 darwin 行为）时放行。
+    const real = process.platform === p
+    const alive = (s) => (!real ? true : fs.existsSync(s))
+    const seen = new Set()
+    const push = (shell) => {
+      const s = String(shell || '').trim()
+      if (!s || seen.has(s)) return
+      seen.add(s)
+      if (!alive(s)) return
+      found.push({ label: prettyLabel(s), cmd: s, args: [], source: 'builtin' })
+    }
+    // 1) 系统声明的默认 shell，排第一
+    push(process.env.SHELL)
+    // 2) 各平台常见位置。mac 上排 zsh 前（Catalina 起默认），Linux 上 bash 前。
+    const common =
+      p === 'darwin'
+        ? ['/bin/zsh', '/bin/bash', '/opt/homebrew/bin/bash', '/usr/local/bin/bash', '/opt/homebrew/bin/fish', '/usr/local/bin/fish', '/bin/sh']
+        : ['/bin/bash', '/usr/bin/bash', '/bin/zsh', '/usr/bin/zsh', '/usr/bin/fish', '/bin/fish', '/bin/sh']
+    for (const s of common) push(s)
+    // 3) 一个都没有（极端裁切环境）：至少给 /bin/sh 兜底，免得候选列表空着
+    if (!found.length) {
+      found.push({ label: prettyLabel('/bin/sh'), cmd: '/bin/sh', args: [], source: 'builtin' })
     }
   }
 

@@ -75,6 +75,29 @@ export function isSafePath(raw) {
 }
 
 /**
+ * 命令文本校验 —— **故意比 isSafePath 宽**：换行是合法的。
+ *
+ * 真 bug（2026-12-14，用户 m41929 原话「命令类型也要支持换行的多行命令之类哈」）：
+ * 原来 cmd 类型直接复用 isSafePath，而它的 `/[\u0001-\u001f]/` 把 `\n`(0x0A) 也挡住了，
+ * 于是多行命令一律报「命令里有不可执行的字符」。路径里出现换行确实没有正当理由，
+ * 命令里出现换行却是常态。
+ *
+ * 放行换行是安全的，因为命令文本**不会被拼进任何命令行**：它被写进临时脚本文件，
+ * 由 shell 以自己的语法解释（见 host.js 的 cmdScriptLaunch）。
+ *
+ * 仍然拒的：NUL（截断字符串）以及 `\r` 之外其余控制字符 —— 那些在脚本文件里
+ * 也没有任何正当意义，只可能是复制粘贴带进来的脏字符。
+ */
+export function isSafeCommandText(raw) {
+  const s = String(raw ?? '')
+  if (!s.trim()) return false
+  if (s.includes('\u0000')) return false
+  // 允许 \t(09) \n(0A) \r(0D)，其余 C0 控制字符与 DEL 一律拒
+  if (/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s)) return false
+  return true
+}
+
+/**
  * 认得出来的终端 / shell 程序。
  *
  * 为什么要认它们：文件夹配一个终端当打开程序时，**不能把目录当参数传过去**。
@@ -86,7 +109,7 @@ export function isSafePath(raw) {
  * WindowsApps、Portable 版）。
  */
 const TERMINAL_RE =
-  /^(cmd|powershell|pwsh|wt|windowsterminal|bash|sh|zsh|fish|dash|ksh|git-bash|gitbash|conemu64?|conemu|mobaxterm|mintty|alacritty|wezterm-gui|windowsterminal|term|iterm2?|warp)$/i
+  /^(cmd|powershell|pwsh|wt|windowsterminal|bash|sh|zsh|fish|dash|ksh|git-bash|gitbash|conemu64?|conemu|mobaxterm|mintty|alacritty|wezterm-gui|windowsterminal|term|terminal|iterm2?|warp|kitty|hyper|ghostty|tilix|konsole|gnome-terminal|xfce4-terminal|x-terminal-emulator|terminator|st|urxvt)$/i
 
 /** 这个打开程序是不是一个终端 / shell */
 export function isTerminal(cmd) {
@@ -136,23 +159,115 @@ export function terminalArgs(cmd, dir) {
  * @returns {{args:string[]} | null}  不含命令本身的参数前缀
  */
 export function shellExecArgs(cmd) {
-  const base = String(cmd || '')
-    .replace(/^"/, '')
-    .replace(/^.*[\\/]/, '')
-    .replace(/["']/g, '')
-    .replace(/\.exe$/i, '')
-    .toLowerCase()
+  const base = shellBaseName(cmd)
   if (!base) return null
   if (base === 'cmd') return { args: ['/c'] }
   if (base === 'powershell' || base === 'pwsh') {
     // -NoProfile 让每次结果一样；不加 -NoExit：命令跑完就该退出
     return { args: ['-NoProfile', '-Command'] }
   }
-  if (base === 'bash' || base === 'zsh' || base === 'sh' || base === 'dash' || base === 'fish') {
+  if (isPosixShellBase(base)) {
     // -l 让 .bash_profile 里的 PATH 生效（mac 上不加往往找不到 brew 装的命令）
     return { args: base === 'fish' ? ['-c'] : ['-lc'] }
   }
   return null
+}
+
+/** 认得的 POSIX shell 家族（含 Git Bash / Cygwin / MSYS2 里的 bash） */
+function isPosixShellBase(base) {
+  return base === 'bash' || base === 'zsh' || base === 'sh' || base === 'dash' || base === 'fish' || base === 'ksh' || base === 'mintty'
+}
+
+/** exe 基名（小写、去引号、去 .exe） */
+function shellBaseName(cmd) {
+  return String(cmd || '')
+    .replace(/^"/, '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/["']/g, '')
+    .replace(/\.exe$/i, '')
+    .toLowerCase()
+}
+
+/**
+ * 这个打开程序属于哪个 shell 家族 —— 决定「多行命令怎么喂」「要不要 verbatim」。
+ *
+ * 为什么要分类而不是逐个 if：cmd 与 PowerShell/bash 在**两件事**上行为相反，
+ * 而这俩恰好是「点了没反应」的两个根因（2026-12-14 真机实测，见下）：
+ *
+ *   ① 多行：`cmd /c "a\nb"` 只执行 a（b 被整个丢掉，且不报错）；
+ *      `powershell -Command` 与 `bash -lc` 都原生认换行。→ 只有 cmd 要归一化。
+ *   ② verbatim：cmd 必须开（不开时 Node 把 `"` 转义成 `\"`，cmd 不认，
+ *      报「文件名、目录名或卷标语法不正确」）；bash **必须不开** ——
+ *      实测开着 verbatim 启动 `D:\Program Files\Git\bin\bash.exe` 时，
+ *      file 参数被原样丢给 CreateProcess，bash 把 `Program Files\Git\bin\bash.exe`
+ *      当成自己的 $0/脚本名，报 `/usr/bin/bash: Files\Git\bin\bash.exe:
+ *      No such file or directory`，命令根本没跑。powershell 两种都行。
+ *
+ * @returns {'cmd'|'powershell'|'posix'|null}
+ */
+export function shellKind(cmd) {
+  const base = shellBaseName(cmd)
+  if (!base) return null
+  if (base === 'cmd') return 'cmd'
+  if (base === 'powershell' || base === 'pwsh') return 'powershell'
+  if (isPosixShellBase(base)) return 'posix'
+  return null
+}
+
+/**
+ * 多行命令归一化 —— 按 shell 家族分派。
+ *
+ * 用户原话（m41929）：「命令类型也要支持换行的多行命令之类哈」。
+ *
+ * 真机实测矩阵（2026-12-14，本机 cmd / PowerShell 5.1 / Git Bash）：
+ *   `cmd /c "echo a\necho b"`   CRLF/LF 都只跑第一行 → **必须归一化**
+ *   `cmd /c "echo a && echo b"` 两行都跑 ✓
+ *   `powershell -Command "…\n…"` 两行都跑 ✓（原样即可）
+ *   `bash -lc "…\n…"`            两行都跑 ✓（原样即可）
+ *
+ * cmd 用 ` && ` 而不是 ` & `：前者失败即停，错误停在用户能看见的那一行上；
+ * 后者失败后继续，往往变成一串连锁报错，反而看不出问题在哪。
+ */
+export function normalizeCommandText(text, kind) {
+  const s = String(text ?? '')
+  if (kind !== 'cmd') return s
+  const lines = s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (lines.length <= 1) return lines.length ? lines[0] : s.trim()
+  return lines.join(' && ')
+}
+
+/**
+ * 这个 shell「执行一段命令、并把窗口留住」的启动参数（窗口留住 = 用户能看见结果）。
+ *
+ * 为什么不能用 `-c` / `/c` 了事：命令类型里最常见的两条是 `npm run dev`（长时间跑）
+ * 和 `ipconfig`（一秒结束）。前者的窗口自己会留着，后者用 `/c` 会在命令结束时
+ * 立刻关窗 —— 用户看到的是「闪了一下」，和「打不开」没有任何区别。
+ * 所以 cmd 用 `/k`、PowerShell 用 `-NoExit`：命令跑完还停在提示符上。
+ *
+ * POSIX shell 没有等价的「跑完留窗口」开关（`-i` 不接受命令文本），
+ * 所以保持 `-lc` —— 如实不假装：那是 shell 自己的语义，不是我们的遗漏。
+ *
+ * @returns {{args:string[]} | null}
+ */
+export function shellKeepArgs(cmd) {
+  const kind = shellKind(cmd)
+  if (kind === 'cmd') return { args: ['/k'] }
+  if (kind === 'powershell') return { args: ['-NoProfile', '-NoExit', '-Command'] }
+  return shellExecArgs(cmd)
+}
+
+/**
+ * 平台默认 shell —— 取系统自己声明的那一个，不写死。
+ *
+ * 为什么不能写死 `/bin/sh`：mac 上默认是 zsh（`$SHELL`），写死 `/bin/sh` 会让
+ * 用户 `~/.zshrc` 里的 PATH/alias 全部失效，表现为「命令找不到」。Windows 上
+ * 同理：`ComSpec` 是系统告诉我们的「这台机器的 cmd.exe 在哪」。
+ */
+export function defaultShellFor(platform, env = process.env) {
+  if (platform === 'win32') return String(env.ComSpec || env.COMSPEC || 'cmd.exe')
+  const sh = String(env.SHELL || '').trim()
+  if (sh) return sh
+  return platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
 }
 
 /**
@@ -170,40 +285,8 @@ export function buildOpenPlan({ platform, type, target, opener = null }) {
   if (!t) return { ok: false, error: '这一条没有填目标（网址 / 路径）' }
 
   if (type === 'text') return { ok: false, error: '文本类型的条目不需要打开，点一下就是复制' }
-  if (type === 'cmd') {
-    if (!isSafePath(t)) return { ok: false, error: '命令里有不可执行的字符' }
-    // 指定了 shell 就用它，否则用平台默认。
-    //
-    // 「为什么要能指定 shell」：用户的机器上可能装了 cmd / PowerShell /
-    // Git Bash / MobaXterm，而命令本身是按某个 shell 的语法写的（`set X=1`
-    // 只有 cmd 认，`export X=1` 只有 POSIX shell 认）。写死 cmd 会让另一半
-    // 命令悄悄跑错。
-    if (opener && opener.cmd) {
-      const sh = shellExecArgs(opener.cmd)
-      if (!sh) {
-        return {
-          ok: false,
-          error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）',
-        }
-      }
-      // verbatim: true —— 命令文本必须**原样**交给 shell。
-      //
-      // 真 bug（2026-12-09 实测）：Node 在 Windows 上会给每个参数加一层
-      // 命令行转义，双引号被写成 `\"`。PowerShell 认这种写法，但 cmd.exe 不认
-      // —— 于是 `git commit -m "msg"`、`echo x > "D:\a b\f.txt"` 这类命令
-      // 一律报「文件名、目录名或卷标语法不正确」，而用户看不出哪里错了。
-      // 实测矩阵：同样的命令，加 windowsVerbatimArguments 后 cmd 正常、不加必坏。
-      //
-      // 为什么只给 cmd 类型开、别的地方不开：verbatim 同时关掉了 Node 的
-      // 「参数里有空格就加引号」。文件/目录/网址那几类的参数就是路径本身，
-      // 正好**需要**那层引号（`D:\Program Files\x`）；命令类型只有一个参数
-      // 是整段命令文本，加引号反而把它变成一个畸形参数。
-      return { ok: true, file: expandProgramPath(opener.cmd), args: [...(opener.args || []), ...sh.args, t], verbatim: true }
-    }
-    // 默认 shell 也一样要 verbatim：`cmd.exe /c "git commit -m \"x\""` 是同一个坑。
-    if (platform === 'win32') return { ok: true, file: 'cmd.exe', args: ['/c', t], verbatim: true }
-    return { ok: true, file: '/bin/sh', args: ['-c', t] }
-  }
+  if (type === 'cmd') return buildCommandPlan({ platform, text: t, opener })
+
 
   if (type === 'url') {
     if (!isSafeUrl(t)) return { ok: false, error: '不是可打开的网址（只支持 http / https / file）' }
@@ -300,10 +383,132 @@ export function buildRevealPlan({ platform, type, target }) {
   return { ok: true, file: 'xdg-open', args: [parent] }
 }
 
-/** 计划转成给人看的命令行（界面上「复制命令」用，不执行） */
+/**
+ * 命令类型的打开计划 —— 本轮重写的核心。
+ *
+ * ## 一个反直觉的结论：命令文本**不进 argv**，而是写进临时脚本文件
+ *
+ * 原来这里产出的是 `{file:'cmd.exe', args:['/c', 命令文本]}`。这条路看起来最直，
+ * 实际有一串互相纠缠的坑，每一个都表现为「点了没反应」：
+ *
+ *  1. **引号被吃**。多行命令里只要有引号嵌套（`echo x > "D:\a b\f.txt"`），
+ *     参数经过 Node → CreateProcess → cmd 两层转义后已经变形。
+ *     探针 `_probe-keep.mjs` 实测：`cmd /c start "" cmd /c bash -c "..."` 两层嵌下来，
+ *     文件写出的是**空内容**，命令「成功」了但什么都没做。
+ *  2. **换行被丢**。`cmd /c "a\nb"` 只跑 a，b 静默消失（矩阵见 normalizeCommandText）。
+ *  3. **中文路径**。这个最隐蔽：`.cmd` 文件是 UTF-8，而中文 Windows 的 cmd
+ *     默认按 GBK(936) 读脚本，脚本里字面的中文路径整个坏掉。
+ *     探针 `_probe-cmdzh4.mjs` 实测（父控制台先 chcp 936 模拟真机）：
+ *     带 `chcp 65001` 的脚本 a.txt="ok"；**不带的那份直接 Command failed**。
+ *     → 所以生成的 .cmd 首行必须是 `chcp 65001`，这不是可选项。
+ *  4. **跑完就关窗**。`ipconfig` 这类一秒结束的命令用 `/c`，窗口一闪就没了，
+ *     和「打不开」没有区别。要用 `/k`（PowerShell 是 `-NoExit`）把提示符留住。
+ *  5. **没有可见窗口**。detached 的 spawn 在 Windows 上是 DETACHED_PROCESS，
+ *     控制台程序拿到一个**隐藏**控制台：进程活着、命令跑完了，但屏幕上什么都没有。
+ *     所以要 needsConsole，让 host.js 走 `cmd /c start` 那一支（见 consoleLaunch）。
+ *
+ * 把命令写进脚本文件一次解决前三个：文件里爱怎么写怎么写，多行天生成立，
+ * 引号不需要经过任何一层转义。剩下两个交给 needsConsole + shellKeepArgs。
+ *
+ * 探针 `_probe-scriptfile.mjs` 实测三种 shell 的脚本文件路线全部 ok=true，
+ * 且多行天然通过：cmd 多行脚本(.cmd, CRLF) / pwsh 多行脚本(.ps1) / bash 多行脚本(.sh)。
+ *
+ * @param {{platform:string, text:string, opener?:object|null}} input
+ * @returns {object} 打开计划
+ */
+export function buildCommandPlan({ platform, text, opener = null }) {
+  const t = String(text ?? '')
+  if (!isSafeCommandText(t)) return { ok: false, error: '命令里有不可执行的字符' }
+
+  // 指定了 shell 就用它，否则用平台默认。
+  //
+  // 「为什么要能指定 shell」：用户的机器上可能装了 cmd / PowerShell /
+  // Git Bash / MobaXterm，而命令本身是按某个 shell 的语法写的（`set X=1`
+  // 只有 cmd 认，`export X=1` 只有 POSIX shell 认）。写死 cmd 会让另一半
+  // 命令悄悄跑错。
+  let shellFile = ''
+  let extraArgs = []
+  if (opener && opener.cmd) {
+    if (!shellKind(opener.cmd)) {
+      return { ok: false, error: '这个程序不会执行命令（只有 cmd / PowerShell / bash 这类 shell 可以）' }
+    }
+    shellFile = expandProgramPath(opener.cmd)
+    extraArgs = [...(opener.args || [])]
+  } else {
+    shellFile = defaultShellFor(platform)
+  }
+
+  return {
+    ok: true,
+    file: shellFile,
+    // 脚本文件的**绝对路径**留给 host.js 填（它负责落盘与清理，见 cmdScriptLaunch）。
+    // 这里只声明「这段命令要当一个脚本跑」，以及它的 shell 家族。
+    scriptText: t,
+    scriptKind: shellKind(shellFile) || (platform === 'win32' ? 'cmd' : 'posix'),
+    args: extraArgs,
+    needsConsole: true,
+    keepOpen: true,
+    // 命令类型**永远不** verbatim：命令文本不进 argv 了，verbatim 只剩害处
+    // （实测 bash 开 verbatim 直接起不来，见 shellKind 的注释）。
+    verbatim: false,
+  }
+}
+
+/* ---------------- 纯函数：脚本文件 ---------------- */
+
+/** shell 家族 → 生成的临时脚本后缀 */
+export function scriptExtFor(kind) {
+  if (kind === 'cmd') return '.cmd'
+  if (kind === 'powershell') return '.ps1'
+  return '.sh'
+}
+
+/**
+ * 把一段用户命令包装成「可以当脚本文件存盘」的正文 + 编码。
+ *
+ * 三条硬约束，每条都有探针背书（`_probe-cmdzh4.mjs` / `_probe-scriptfile.mjs`）：
+ *
+ *  ① **cmd：首行必须 `chcp 65001`**。脚本是 UTF-8，中文 Windows 的 cmd 默认按
+ *     GBK(936) 读，不带这一行时**含中文路径的脚本直接失败**（实测 Command failed）；
+ *     带上之后同一个脚本 a.txt="ok"。
+ *     为什么还要 `@echo off`：不然窗口里先滚出三行回显，用户以为出错了。
+ *  ② **cmd：换行必须是 CRLF**。LF-only 的 .cmd 在 cmd 里行为怪（标签跳转直接坏）。
+ *  ③ **PowerShell：必须带 BOM**。实测 ps1 无 BOM 时 Windows PowerShell 5.1
+ *     按 ANSI 读，中文路径 → 文件 <missing>；带 BOM 就 ok。PowerShell 7 无所谓，
+ *     但为兼容 5.1 一律加。
+ *
+ * POSIX shell 什么都不用加：UTF-8 无 BOM 是它的标准。
+ *
+ * @param {string} text 用户写的命令（可多行）
+ * @param {'cmd'|'powershell'|'posix'} kind
+ * @returns {{body:string, bom:boolean, eol:string}}
+ */
+export function wrapScriptText(text, kind) {
+  const raw = String(text ?? '')
+  if (kind === 'cmd') {
+    // 用户可能贴的是 LF（从网页/编辑器复制），也可能是 CRLF。cmd 只认 CRLF，
+    // 所以这里统一转一次 —— 混着来时标签/续行会坏，而那种坏法很难看出原因。
+    const norm = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n/g, '\r\n')
+    return { body: ['@echo off', 'chcp 65001 >nul'].join('\r\n') + '\r\n' + norm + '\r\n', bom: false, eol: '\r\n' }
+  }
+  if (kind === 'powershell') {
+    return { body: raw + (raw.endsWith('\n') ? '' : '\n'), bom: true, eol: '\n' }
+  }
+  return { body: raw + (raw.endsWith('\n') ? '' : '\n'), bom: false, eol: '\n' }
+}
 export function planToCommand(plan) {
   if (!plan || !plan.ok) return ''
   const q = (s) => (/[\s"]/.test(s) ? '"' + String(s).replace(/"/g, '\\"') + '"' : String(s))
+  // 命令类型：真正的执行是「写脚本文件再交给 shell」（见 buildCommandPlan），
+  // 但界面上「复制命令」要的是**贴到终端里能跑**的那一行，所以这里按 shell 的
+  // 执行前缀拼回去，而不是暴露临时脚本路径（那个文件跑完就删了）。
+  if (plan.scriptText) {
+    const kind = plan.scriptKind
+    const exec = kind === 'cmd' ? ['/c'] : shellExecArgs(plan.file)?.args || []
+    // 多行在 cmd 里无法直接贴（`cmd /c "a\nb"` 只跑第一行），按同一个归一化规则收成一行
+    const text = kind === 'cmd' ? normalizeCommandText(plan.scriptText, 'cmd') : plan.scriptText
+    return [plan.file, ...(plan.args || []), ...exec].map(q).join(' ') + ' ' + q(text)
+  }
   const head = [plan.file, ...plan.args].map(q).join(' ')
   // cwd 不是命令行的一部分，但「复制命令」是给人拿去粘到终端里的 ——
   // 少了它，粘出来的命令会在**当前**目录跑，和这里点的不是一回事。

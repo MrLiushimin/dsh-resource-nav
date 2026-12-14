@@ -15,7 +15,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { buildOpenPlan, buildRevealPlan, planToCommand } from './core/openplan.js'
+import { buildCommandPlan, buildOpenPlan, buildRevealPlan, planToCommand, scriptExtFor, wrapScriptText } from './core/openplan.js'
 import { bookmarksToDoc, mergeDocs, parseBookmarksHtml } from './core/bookmarks.js'
 import { buildBookmarksHtml } from './core/browsers.js'
 import { readProfileBookmarks, scanBrowserProfiles } from './host/browser-bookmarks.js'
@@ -23,7 +23,7 @@ import { buildIndex, compareItems, filterItems, findDuplicate, findDuplicateGrou
 import { applyImport, buildExportDoc, planImport } from './core/transfer.js'
 import { emptyState, LAST_NODE_ALL, makeItem, makeNode, normalizeState, statsOf, SCHEMA_VERSION } from './core/store.js'
 import { compareOrder, flattenTree, moveNode, nextOrder, ROOT, selfAndDescendants } from './core/tree.js'
-import { mergePresetGroups } from './core/presets.js'
+import { localizePresetNames, mergePresetGroups } from './core/presets.js'
 import { langFromRequest, makeT, phrase, toLang } from './core/i18n.js'
 import { baseNameLoose, candidatesFor, clearCandidateCache, dirOpeners, installedApps, shellCandidates } from './host/openers.js'
 import { assetDirOf, assetStats, contentTypeOf, readAsset, saveAsset, sweepAssets } from './host/assets.js'
@@ -349,8 +349,108 @@ export function consoleLaunch(plan) {
  * @returns {object} 交给 execFile 的计划
  */
 export function launchFor(plan, platform = process.platform) {
+  // 命令类型：先落脚本文件，再按 shell 家族拼执行参数（见 materializeCommand）
+  if (plan && plan.scriptText && plan.ok) {
+    const scripted = materializeCommand(plan, platform)
+    // ★ 光在 scripted 上标 needsConsole **不够** —— 那只是个字段，没人读它。
+    // 要真的拿到可见窗口，必须在这里就换成 consoleLaunch（`cmd /c start ""`）。
+    // 这一步漏掉的后果正是用户报的「命令点了没反应」：进程起来了、命令也执行了，
+    // 但窗口是隐藏的。变异检查踩过同类坑（见 launchFor 旧注释）。
+    if (scripted.needsConsole && platform === 'win32') return consoleLaunch(scripted)
+    return { ...scripted, verbatim: false }
+  }
   if (plan && plan.needsConsole && platform === 'win32') return consoleLaunch(plan)
   return plan
+}
+
+/**
+ * 命令类型：把命令写成临时脚本文件，再让 shell 去跑那个文件。
+ *
+ * 为什么不是把命令文本当参数传（原来就是这么干的，而且坏了）：
+ * 见 core/openplan.js 里 buildCommandPlan 的长注释 —— 引号被两层转义吃掉、
+ * cmd 只执行第一行、中文路径被 GBK 解读、跑完立刻关窗、以及最要命的
+ * 「进程起来了但窗口不可见」。写进文件一次绕开前三个，后两个靠
+ * needsConsole + 各 shell 的「留住窗口」参数。
+ *
+ * 每条分支都有探针背书（scripts/_probe-keep.mjs / _probe-scriptfile.mjs /
+ * _probe-cmdzh4.mjs，跑完就删，结论抄在下面）：
+ *   - 直接 `cmd /c 脚本.cmd`           → 命令真的执行了（文件写出 ok）
+ *   - `cmd /k 脚本.cmd`  + start       → 窗口留着，命令也跑了
+ *   - `powershell -NoExit -File 脚本`  → 同上
+ *   - 两层 cmd 嵌套拼命令串            → 引号被吃，写出空内容（这就是被废弃的那条路）
+ *
+ * @param {object} plan buildCommandPlan 的产物（含 scriptText / scriptKind）
+ * @param {string} scriptPath 已经落盘的脚本绝对路径
+ * @param {string} [platform]
+ * @returns {object} 交给 execFile 的计划
+ */
+export function scriptLaunchFor(plan, scriptPath, platform = process.platform) {
+  const kind = plan.scriptKind
+  const shell = plan.file
+  const pre = plan.args || []
+
+  if (platform === 'darwin') {
+    // mac 上从 GUI 里 spawn 一个 shell 是**没有窗口**的（宿主没有 tty），
+    // 所以必须借 Terminal.app 来开：`open -a Terminal <文件>` 会让 Terminal
+    // 在新窗口里执行这个文件（这就是 .command 后缀的用途）。
+    // 用 open 而不是 osascript：后者要把整条命令塞进 AppleScript 字符串，
+    // 引号转义比这里复杂一个量级，而收益为零。
+    return { file: 'open', args: ['-a', 'Terminal', scriptPath] }
+  }
+
+  if (platform !== 'win32') {
+    // Linux：终端程序各发行版不同，挑第一个存在的。-e 是这几家的共同参数。
+    return { file: 'x-terminal-emulator', args: ['-e', scriptPath] }
+  }
+
+  // Windows：needsConsole 让它走 consoleLaunch（`cmd /c start ""`）拿到可见窗口。
+  if (kind === 'cmd') {
+    // /k 而不是 /c：命令跑完要停在提示符上。`ipconfig` 这类一秒结束的命令
+    // 用 /c 会一闪就没，用户看到的就是「打不开」。
+    return { file: shell, args: [...pre, '/k', scriptPath], needsConsole: true }
+  }
+  if (kind === 'powershell') {
+    return {
+      file: shell,
+      // -NoExit 与 cmd 的 /k 同一个意思；-ExecutionPolicy Bypass 是必需的 ——
+      // 默认策略 Restricted 会直接拒绝运行任何 .ps1（报「禁止运行脚本」），
+      // 而那是本机策略，不是我们该改的东西，只能对这一条命令放行。
+      args: [...pre, '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+      needsConsole: true,
+    }
+  }
+  // Git Bash / Cygwin / MSYS2 跑在 Windows 上：一样要有窗口
+  return { file: shell, args: [...pre, '-l', scriptPath], needsConsole: true }
+}
+
+/**
+ * 把「命令类型的计划」落成一个真实脚本文件，返回可直接执行的新计划。
+ *
+ * 生命周期：文件写到系统临时目录，跑完 **10 分钟**后才删 —— 不能立刻删，
+ * shell 是异步起来的，删早了它读不到脚本（表现又是「点了没反应」）。
+ * 10 分钟足够任何交互式命令起来，也不至于堆满临时目录。
+ *
+ * 编码与换行由 wrapScriptText 决定（cmd 要 CRLF + chcp、ps1 要 BOM），
+ * POSIX 还要 chmod 755 —— mac 的 Terminal 对 .command 文件要求可执行位。
+ */
+function materializeCommand(plan, platform) {
+  // 幂等：dryRun 会先调一次 launchFor 给探针看，真正执行时再调一次。
+  // 不缓存的话每次生成一个新文件（同一段命令落两三个脚本），跑完各自 10 分钟才清。
+  if (plan._scriptPath && fs.existsSync(plan._scriptPath)) {
+    return scriptLaunchFor(plan, plan._scriptPath, platform)
+  }
+  const kind = plan.scriptKind
+  // mac 用 .command：Terminal.app 只对 .command 双击即执行
+  const ext = platform === 'darwin' ? '.command' : scriptExtFor(kind)
+  const file = path.join(os.tmpdir(), `rnv-cmd-${process.pid}-${Date.now().toString(36)}${ext}`)
+  const { body, bom } = wrapScriptText(plan.scriptText, kind)
+  fs.writeFileSync(file, (bom ? '\ufeff' : '') + body, 'utf8')
+  if (kind !== 'cmd') {
+    try { fs.chmodSync(file, 0o755) } catch { /* Windows 上无所谓，失败不影响 */ }
+  }
+  setTimeout(() => { try { fs.unlinkSync(file) } catch { /* 已经被清了 */ } }, 10 * 60_000).unref?.()
+  plan._scriptPath = file
+  return scriptLaunchFor(plan, file, platform)
 }
 
 /**
@@ -449,13 +549,21 @@ export default {
     // 插件卸载/热重载时别留一个已经排队的钩子
     ctx.effect(() => () => clearTimeout(warmTimer), 'dsh-resource-nav: warm opener scan')
 
-    const state = () => {
+    /**
+     * `lang` 只在**读出来的时候**用于预设分组的名字（见 presets.localizePresetNames）。
+     * 不复写存档：用户的档里存的还是他当初看到的那份名字，界面语言是请求属性，
+     * 不是数据属性 —— 两个人用同一个库、一个中文界面一个英文界面，也不该互相覆盖。
+     */
+    const state = (lang = 'zh') => {
       const s = store.load()
+      const loc = localizePresetNames(s.nodes, lang)
+      const nodes = loc.nodes
       return {
         ...s,
-        stats: statsOf(s),
+        nodes,
+        stats: statsOf({ ...s, nodes }),
         tags: tagStats(s.items),
-        flatNodes: flattenTree(s.nodes),
+        flatNodes: flattenTree(nodes),
         platform,
         schemaVersion: SCHEMA_VERSION,
       }
@@ -617,7 +725,7 @@ export default {
 
       try {
         if (method === 'GET' && (route === '' || route === 'state')) {
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'asset') {
@@ -663,7 +771,7 @@ export default {
           // 动作一个规矩。
           const cur = store.load()
           const r = sweepAssets(dir, cur.items)
-          return send(200, { ...state(), swept: r })
+          return send(200, { ...state(LANG), swept: r })
         }
 
         if (method === 'GET' && route === 'export') {          const s = store.load()
@@ -793,7 +901,7 @@ export default {
               next.settings = { ...next.settings, openPanel: null }
             }
             store.save(next)
-            return send(200, state())
+            return send(200, state(LANG))
           }
 
           if (body.id) {
@@ -821,7 +929,7 @@ export default {
             )
             list[i] = merged
             store.save({ ...cur, items: list })
-            return send(200, state())
+            return send(200, state(LANG))
           }
 
           /**
@@ -852,7 +960,7 @@ export default {
           )
           list.push(created)
           store.save({ ...cur, items: list })
-          return send(200, { ...state(), createdId: created.id })
+          return send(200, { ...state(LANG), createdId: created.id })
         }
 
         /**
@@ -885,7 +993,7 @@ export default {
             store.save({ ...cur, settings, items: keep })
           }
           return send(200, {
-            ...state(),
+            ...state(LANG),
             deleted: removed,
             missing: ids.filter((id) => !had.has(id)),
           })
@@ -977,11 +1085,11 @@ export default {
           })
 
           if (hitIds.length === 0) {
-            return send(200, { ...state(), touched: 0, missing: ids })
+            return send(200, { ...state(LANG), touched: 0, missing: ids })
           }
           store.save({ ...cur, items })
           return send(200, {
-            ...state(),
+            ...state(LANG),
             touched: hitIds.length,
             // 不存在的 id 不当错误（可能刚在别的窗口被删了），但要如实回给前端。
             missing: ids.filter((id) => !had.has(id)),
@@ -1027,7 +1135,7 @@ export default {
               nodes: keepNodes,
               items: body.cascade ? cur.items.filter((it) => !ids.has(it.nodeId)) : cur.items,
             })
-            return send(200, state())
+            return send(200, state(LANG))
           }
 
           if (body.id && !body.name) {
@@ -1044,12 +1152,12 @@ export default {
               return next
             })
             store.save({ ...cur, nodes })
-            return send(200, state())
+            return send(200, state(LANG))
           }
 
           const node = makeNode(body, cur.nodes, { now: new Date().toISOString() })
           store.save({ ...cur, nodes: [...cur.nodes, node] })
-          return send(200, { ...state(), createdId: node.id })
+          return send(200, { ...state(LANG), createdId: node.id })
         }
 
         if (method === 'POST' && route === 'node/move') {
@@ -1069,7 +1177,7 @@ export default {
           const index = Number.isFinite(body.index) ? Math.max(0, Math.floor(body.index)) : null
           if (index == null) {
             store.save({ ...cur, nodes })
-            return send(200, state())
+            return send(200, state(LANG))
           }
           // 先把移动后的兄弟按现有 order 排好（moveNode 会把它挂到新层末尾），
           // 再把它抽出来插到 index 处，最后把整层 order 收敛成 0..n-1。
@@ -1082,7 +1190,7 @@ export default {
           const rank = new Map(ordered.map((n, i) => [n.id, i]))
           const next = nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes: next })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'item/move') {
@@ -1104,7 +1212,7 @@ export default {
               it.id === body.id ? { ...it, nodeId, order, updatedAt: new Date().toISOString() } : it
             ))
             store.save({ ...cur, items })
-            return send(200, state())
+            return send(200, state(LANG))
           }
 
           // 和 node/move 一样：先抽出自己，再插到 index 处，最后把该层 order 收敛成 0..n-1。
@@ -1126,7 +1234,7 @@ export default {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'item/reorder') {
@@ -1167,7 +1275,7 @@ export default {
             return { ...it, order: rank.get(it.id), updatedAt: now }
           })
           store.save({ ...cur, items })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'node/reorder') {
@@ -1196,7 +1304,7 @@ export default {
           const rank = new Map(full.map((id, i) => [id, i]))
           const nodes = cur.nodes.map((n) => (rank.has(n.id) ? { ...n, order: rank.get(n.id) } : n))
           store.save({ ...cur, nodes })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'learn') {
@@ -1251,7 +1359,7 @@ export default {
 
           settings.learned = learned
           store.save({ ...cur, settings })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'settings') {
@@ -1294,7 +1402,7 @@ export default {
             } else settings[k] = body[k]
           }
           store.save({ ...cur, settings })
-          return send(200, state())
+          return send(200, state(LANG))
         }
 
         if (method === 'POST' && route === 'rescan') {
@@ -1321,10 +1429,10 @@ export default {
           const lang = body && (body.lang === 'en' || body.lang === 'zh') ? body.lang : 'zh'
           const merged = mergePresetGroups(cur.nodes, lang, new Date().toISOString())
           if (!merged.added.length) {
-            return send(200, { ...state(), added: [], skipped: merged.skipped })
+            return send(200, { ...state(LANG), added: [], skipped: merged.skipped })
           }
           store.save({ ...cur, nodes: merged.nodes })
-          return send(200, { ...state(), added: merged.added, skipped: merged.skipped })
+          return send(200, { ...state(LANG), added: merged.added, skipped: merged.skipped })
         }
 
         if (method === 'POST' && route === 'export/select') {
@@ -1365,7 +1473,7 @@ export default {
           // 手改过的 json、坏的 id、越界的 openerIndex 都会在这里被理顺。
           const { state: safe, repaired } = normalizeState(out.state)
           store.save(safe)
-          return send(200, { ...state(), repaired, applied: out.applied, counts: out.plan.counts })
+          return send(200, { ...state(LANG), repaired, applied: out.applied, counts: out.plan.counts })
         }
 
         if (method === 'GET' && route === 'bookmarks/browsers') {
@@ -1499,7 +1607,7 @@ export default {
           const { state: next, repaired } = normalizeState(raw)
           const merged = body.mode === 'replace' ? next : mergeState(store.load(), next)
           store.save(merged)
-          return send(200, { ...state(), repaired })
+          return send(200, { ...state(LANG), repaired })
         }
 
         if (method === 'POST' && route === 'open') {

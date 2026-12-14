@@ -48,6 +48,7 @@ function withPlatform(fake, fn) {
 }
 
 const { baseNameLoose, mergeLearned, wellKnownTerminals, dirOpeners } = await import('../src/host/openers.js')
+const { isTerminal } = await import('../src/core/openplan.js')
 
 /* ---------------- 一、源码红线 ---------------- */
 
@@ -161,11 +162,21 @@ test('★ wellKnownTerminals：PATH 的多段必须整段解析，不能被冒�
   }
 })
 
-test('★ 非 Windows 平台直接返回空，不许编造 Windows 路径', () => {
+test('★ 非 Windows 平台出的是本平台终端，不许编造 Windows 路径', () => {
+  // 这条以前断言 deepEqual []（「推不出来就给空」）。用户 m41929 报的正是反面：
+  // mac 上一个候选都没有。现在按平台分家 —— darwin 出 `open -a <App>`、
+  // linux 出 PATH 里的终端命令，两种宿主下推导都不许混入 Windows 路径。
   for (const host of ['win32', 'darwin', 'linux']) {
     withPlatform(host, () => {
-      assert.deepEqual(wellKnownTerminals({ platform: 'linux' }), [], host + ' 宿主 / platform:linux')
-      assert.deepEqual(wellKnownTerminals({ platform: 'darwin' }), [], host + ' 宿主 / platform:darwin')
+      for (const platform of ['linux', 'darwin']) {
+        const out = wellKnownTerminals({ platform })
+        assert.ok(out.length > 0, host + ' 宿主 / platform:' + platform + ' 不该是空表')
+        for (const c of out) {
+          assert.ok(!/\.exe$/i.test(c.cmd), host + ' 宿主 / platform:' + platform + ' 混进了 exe：' + c.cmd)
+          assert.ok(!/^[A-Za-z]:\\/.test(c.cmd), host + ' 宿主 / platform:' + platform + ' 混进了盘符：' + c.cmd)
+          assert.ok(c.terminal === true || isTerminal(c.cmd), host + ' 宿主：候选不是终端 ' + JSON.stringify(c))
+        }
+      }
     })
   }
 })

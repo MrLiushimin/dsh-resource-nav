@@ -21,7 +21,7 @@ import {
 test('emptyState 是稳定结构，schemaVersion 对得上', () => {
   const s = emptyState()
   assert.equal(s.schemaVersion, SCHEMA_VERSION)
-  // 新库自带八个一级分组 —— 第一眼看到的不是一张白纸。
+  // 新库自带九个一级分组 —— 第一眼看到的不是一张白纸。
   //
   // 这里断言的是「它们的 id 就是那八个预设」，不是断言节点全等于某个大对象：
   // 后者每次给预设加个字段（比如 note）都要来改一遍测试，等于把实现复述一遍。
@@ -29,12 +29,15 @@ test('emptyState 是稳定结构，schemaVersion 对得上', () => {
   // 「文件」是后补的（作者用了两周之后发现自己想要「目录放文件夹、文件放单个文档」
   // 这层区分）。加它的时候 order 从 0..6 变成 0..7 —— 这条断言一起红，逼人确认
   // 顺序真的是想要的那个，而不是顺手 append 到末尾。
+  //
+  // 「命令」同理（用户原话：「默认分组还需要有个"命令"分类」），这次是 append 到
+  // 末尾、order 8 —— 老库的分组顺序存在节点自己身上，插队只影响新库，不值当。
   assert.deepEqual(
     s.nodes.map((n) => n.id),
-    ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k),
+    ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare', 'cmd'].map((k) => 'nd_preset_' + k),
   )
-  assert.deepEqual(s.nodes.map((n) => n.name), ['项目', '工具', '书签栏', '目录', '文件', '文本', '常用网站', '备用'])
-  assert.deepEqual(s.nodes.map((n) => n.order), [0, 1, 2, 3, 4, 5, 6, 7])
+  assert.deepEqual(s.nodes.map((n) => n.name), ['项目', '工具', '书签栏', '目录', '文件', '文本', '常用网站', '备用', '命令'])
+  assert.deepEqual(s.nodes.map((n) => n.order), [0, 1, 2, 3, 4, 5, 6, 7, 8])
   assert.ok(s.nodes.every((n) => n.parentId === null), '预设分组都是一级的')
   assert.deepEqual(s.items, [])
   assert.equal(s.settings.view, 'board')

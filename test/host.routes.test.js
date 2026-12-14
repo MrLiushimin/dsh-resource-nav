@@ -14,16 +14,22 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
+import { PRESET_GROUPS } from '../src/core/presets.js'
 
 function tmpHome() {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
   return d
 }
 
-/** 新库里自带的那八个默认分组（见 src/core/presets.js） */
-const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare'].map(
-  (k) => 'nd_preset_' + k,
-)
+/**
+ * 新库自带的默认分组 —— 直接取真表，别再手抄一份。
+ *
+ * 手抄的代价是实测过的：新增「命令」分组后这份清单没跟上，`empty:true` 的
+ * 用例就没把它删掉，于是十几条「空库」断言全红，而红的原因跟它们想验的
+ * 东西毫无关系。分组数目也一律用 PRESET_COUNT 算，不写死 8。
+ */
+const PRESET_IDS = PRESET_GROUPS.map((g) => 'nd_preset_' + g.key)
+const PRESET_COUNT = PRESET_GROUPS.length
 
 async function fresh(opts = {}) {
   const home = tmpHome()
@@ -63,7 +69,7 @@ test('preset/restore：删光了能补回来，补的是缺的几个，不是整
   const r = await call('preset/restore', { method: 'POST', body: {} })
   assert.equal(r.status, 200, JSON.stringify(r.json))
   assert.deepEqual(r.json.added.map((x) => x.id).sort(), ['nd_preset_bookmark', 'nd_preset_project', 'nd_preset_tool'])
-  assert.equal(r.json.skipped, 5, '五个都还在：folder(改过名的) + file + text + site + spare')
+  assert.equal(r.json.skipped, PRESET_COUNT - 3, '剩下的都还在：folder(改过名的) + file + text + site + spare + cmd')
 
   const folder = r.json.nodes.find((n) => n.id === 'nd_preset_folder')
   assert.equal(folder.name, '目录·我改的', '已有分组的一个字段都不能动 —— 名字被还原冲掉，这按钮就没人敢点了')
@@ -73,7 +79,7 @@ test('preset/restore：删光了能补回来，补的是缺的几个，不是整
   const again = await call('preset/restore', { method: 'POST', body: {} })
   assert.equal(again.status, 200)
   assert.deepEqual(again.json.added, [], '连点两次不该长出第二批')
-  assert.equal(again.json.skipped, 8)
+  assert.equal(again.json.skipped, PRESET_COUNT)
 })
 
 test('preset/restore：我自己就有个叫「项目」的分组，就不再给我补一个同名的', async () => {
@@ -111,13 +117,42 @@ test('preset/restore：我自己就有个叫「文件」的分组，就不再给
   assert.equal(kept.icon, '📖')
 })
 
+test('语言：默认分组名跟着界面语言走（state?lang=en 就是英文那套）', async () => {
+  const { call } = await fresh()
+  const zh = await call('state')
+  assert.ok(
+    zh.json.nodes.some((n) => n.id === 'nd_preset_project' && n.name === '项目'),
+    '中文界面下「项目」还是中文',
+  )
+
+  const en = await call('state?lang=en')
+  const byId = (id, r) => r.json.nodes.filter((n) => n.id === id)[0]
+  assert.equal(byId('nd_preset_project', en).name, 'Projects', '英文界面下要翻成 Projects')
+  assert.equal(byId('nd_preset_tool', en).name, 'Tools')
+  assert.equal(byId('nd_preset_cmd', en).name, 'Commands', '「命令」这个新分组也要翻')
+
+  // 界面语言是请求属性，不是数据属性 —— 切一次英文不该把库里的中文名改掉
+  const back = await call('state')
+  assert.equal(byId('nd_preset_project', back).name, '项目', '切回中文要还是「项目」')
+})
+
+test('语言：用户改过名的分组，切语言时绝不跟着翻', async () => {
+  const { call } = await fresh()
+  const mine = await call('node', { method: 'POST', body: { id: 'nd_preset_project', name: '我的项目' } })
+  assert.equal(mine.status, 200, JSON.stringify(mine.json))
+
+  const en = await call('state?lang=en')
+  const node = en.json.nodes.filter((n) => n.id === 'nd_preset_project')[0]
+  assert.equal(node.name, '我的项目', '用户自己起的名字永远不动')
+})
+
 test('新库自带的分组里也有「文件」——它和「目录」是一对', async () => {
   const { call } = await fresh()
   const r = await call('state')
   const names = r.json.nodes.filter((n) => n.parentId == null).map((n) => n.name)
   assert.ok(names.includes('文件'), '八个默认分组里要有「文件」，实际：' + names.join(', '))
   assert.ok(names.includes('目录'))
-  assert.equal(names.length, 8)
+  assert.equal(names.length, PRESET_COUNT)
 })
 
 test('语言：带 ?lang=en，报错就是英文；不带就是中文', async () => {
@@ -200,10 +235,10 @@ test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）'
   assert.equal(r.status, 200)
   assert.equal(r.json.schemaVersion, 1)
   assert.deepEqual(r.json.items, [])
-  assert.equal(r.json.nodes.length, 8, '新库自带八个默认分组')
-  assert.equal(r.json.stats.nodes, 8)
+  assert.equal(r.json.nodes.length, PRESET_COUNT, '新库自带 PRESET_COUNT 个默认分组')
+  assert.equal(r.json.stats.nodes, PRESET_COUNT)
   assert.equal(r.json.stats.items, 0)
-  assert.equal(r.json.flatNodes.length, 8)
+  assert.equal(r.json.flatNodes.length, PRESET_COUNT)
   assert.deepEqual(r.json.stats.byType, {})
   assert.deepEqual(r.json.tags, [])
   assert.ok(['win32', 'darwin', 'linux'].includes(r.json.platform))
@@ -212,18 +247,18 @@ test('GET state 空库返回完整形状（含 stats/tags/flatNodes/platform）'
 test('新库的默认分组：能改名、能删、删光了也不会自己长回来', async () => {
   const { call } = await fresh()
   const first = (await call('state')).json.nodes
-  assert.equal(first.length, 8)
+  assert.equal(first.length, PRESET_COUNT)
 
   // 手动删掉一个（不带 cascade 也不会报错：它底下本来就没有东西）
   const del = await call('node', { method: 'POST', body: { id: 'nd_preset_text', delete: true } })
   assert.equal(del.status, 200)
-  assert.equal(del.json.nodes.length, 7)
+  assert.equal(del.json.nodes.length, PRESET_COUNT - 1)
   assert.ok(!del.json.nodes.some((n) => n.id === 'nd_preset_text'))
 
-  // 关键：读回来还是 7 个。normalizeState 里不能有「缺了就补」的逻辑 ——
+  // 关键：读回来还是少一个。normalizeState 里不能有「缺了就补」的逻辑 ——
   // 那样这个分组永远删不掉，用户会以为按钮坏了。
   const again = await call('state')
-  assert.equal(again.json.nodes.length, 7)
+  assert.equal(again.json.nodes.length, PRESET_COUNT - 1)
 })
 
 test('路径空串与 state 等价（集合代理可能不带尾段）', async () => {

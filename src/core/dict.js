@@ -538,6 +538,8 @@ export const DICT_EN = {
   '应用': 'App',
   '文本': 'Text',
   '命令': 'Command',
+  '多行命令会按你选的终端一次性交给它执行（cmd 下逐行执行、失败即停）':
+    'Multi-line commands are handed to the chosen terminal as one script (under cmd each line runs in turn, stopping at the first failure)',
   '最外层': 'Top level',
   '跟随 DSH': 'Follow DSH',
   'DSH 是中文就是中文；它切英文，这个面板也跟着切。': 'If DSH is in Chinese, so is this; switch DSH to English and this follows.',

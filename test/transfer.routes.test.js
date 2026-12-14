@@ -14,13 +14,16 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { mountPlugin } from './helpers/fake-ctx.js'
+import { PRESET_GROUPS } from '../src/core/presets.js'
 import { BROWSER_SOURCES, sourceDirs } from '../src/core/browsers.js'
 
 function tmpHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'rnav-'))
 }
 
-const PRESET_IDS = ['project', 'tool', 'bookmark', 'folder', 'file', 'text', 'site', 'spare'].map((k) => 'nd_preset_' + k)
+// 取真表，不手抄。手抄的代价是实测过的：加「命令」分组时这份清单没跟上，
+// 清预设的循环就漏掉一个，于是「导出 3 个分组」变成 4 个，一堆用例莫名其妙地红。
+const PRESET_IDS = PRESET_GROUPS.map((g) => 'nd_preset_' + g.key)
 
 async function fresh(opts = {}) {
   const home = tmpHome()

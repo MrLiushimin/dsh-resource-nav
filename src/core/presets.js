@@ -48,6 +48,13 @@ export const PRESET_GROUPS = [
   { key: 'text', icon: '📝', order: 5, name: { zh: '文本', en: 'Snippets' } },
   { key: 'site', icon: '⭐', order: 6, name: { zh: '常用网站', en: 'Sites' } },
   { key: 'spare', icon: '📦', order: 7, name: { zh: '备用', en: 'Spare' } },
+  // 「命令」是用户点名要的第九个（原话：「默认分组还需要有个"命令"分类」）。
+  //
+  // 为什么追加在末尾而不是插到「工具」后面：order 是**新库的初始顺序**，
+  // 老库的分组顺序早就存在节点自己身上了。插队只影响新建的库，却会让
+  // 「我现在的顺序怎么跟你文档里写的不一样」变成一个新的解释成本。
+  // 想要它靠前的人，拖一下就行 —— 拖拽本来就支持。
+  { key: 'cmd', icon: '⌘', order: 8, name: { zh: '命令', en: 'Commands' } },
 ]
 
 export function presetNodeId(key) {
@@ -81,6 +88,44 @@ export function presetNodes(lang, now = '') {
     note: '',
     createdAt: now,
   }))
+}
+
+/** 按 id 找回这个预设分组本身（不是节点实例）。找不到返回 null。 */
+function presetById(id) {
+  const key = String(id || '').slice(ID_PREFIX.length)
+  if (String(id || '').indexOf(ID_PREFIX) !== 0) return null
+  for (const g of PRESET_GROUPS) if (g.key === key) return g
+  return null
+}
+
+/**
+ * 已存的分组名跟着界面语言走 —— 只动「还是我们起的那两个名字」的预设分组。
+ *
+ * 为什么需要它：`presetName` 只在**建库那一刻**把 { zh, en } 解析成字符串存进
+ * 节点。之后用户切到英文界面，`node.name` 还是「项目」。名字存在节点上是必须的
+ * （用户能改名、能排序、能导出），所以补救只能发生在**读出来的时候**。
+ *
+ * 为什么不能一律改：用户可能把「项目」改成「我的项目」，也可能改成「Projects」
+ * 另一个词。「当前名字 === 该预设的 zh 名 或 en 名」就是「没被改过」的判据；
+ * 只要有一个字不同，那就是用户的字，永远不碰。
+ *
+ * @returns {{ nodes: Array, changed: number }} changed>0 时调用方才需要写盘。
+ */
+export function localizePresetNames(nodes, lang) {
+  const list = Array.isArray(nodes) ? nodes : []
+  let changed = 0
+  const out = list.map((n) => {
+    if (!n || typeof n !== 'object') return n
+    const g = presetById(n.id)
+    if (!g) return n
+    const cur = String(n.name == null ? '' : n.name)
+    if (cur !== g.name.zh && cur !== g.name.en) return n // 用户改过名，不动
+    const want = presetName(g, lang)
+    if (!want || want === cur) return n
+    changed += 1
+    return { ...n, name: want }
+  })
+  return { nodes: changed ? out : list, changed }
 }
 
 /** 同名判定用的键：同一父级 + 去掉首尾空白 + 不分大小写 */

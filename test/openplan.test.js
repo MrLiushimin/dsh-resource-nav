@@ -13,12 +13,14 @@ import {
   buildOpenPlan,
   defaultOpenerFor,
   expandProgramPath,
+  isSafeCommandText,
   isSafePath,
   isSafeUrl,
   isTerminal,
   planToCommand,
   shellExecArgs,
   terminalArgs,
+  wrapScriptText,
 } from '../src/core/openplan.js'
 
 test('defaultOpenerFor：三平台各自走自己的命令', () => {
@@ -94,11 +96,12 @@ test('指定打开程序时优先用指定的，目标追加在参数后面', ()
 test('文本类型不打开（点一下是复制），命令类型显式允许执行', () => {
   assert.equal(buildOpenPlan({ platform: 'win32', type: 'text', target: '随便一段话' }).ok, false)
   const cmd = buildOpenPlan({ platform: 'win32', type: 'cmd', target: 'npm run dev' })
-  // verbatim：命令文本必须原样到达 shell。不加的话 Node 会在 Windows 上把
-  // 引号转义成 \"，cmd.exe 不认（实测见 openplan.js 里的记录）。
-  assert.deepEqual(cmd, { ok: true, file: 'cmd.exe', args: ['/c', 'npm run dev'], verbatim: true })
-  const sh = buildOpenPlan({ platform: 'linux', type: 'cmd', target: 'npm run dev' })
-  assert.deepEqual(sh, { ok: true, file: '/bin/sh', args: ['-c', 'npm run dev'] })
+  // 命令类型现在产出的是「要落脚本文件 + 需要可见窗口」的计划，
+  // 不再是 `cmd /c <命令>` 那种把文本塞进 argv 的形态（见 buildCommandPlan）。
+  assert.equal(cmd.ok, true)
+  assert.equal(cmd.scriptText, 'npm run dev')
+  assert.equal(cmd.needsConsole, true)
+  assert.deepEqual(cmd.args, [], '命令文本不进 argv')
 })
 
 test('空目标给出人能看懂的报错', () => {
@@ -207,33 +210,54 @@ test('shellExecArgs：三种 shell 各自的前缀', () => {
   assert.equal(shellExecArgs('Code.exe'), null, '编辑器不会执行命令')
 })
 
-test('命令类型：不指定 shell 时按平台默认', () => {
+/* ---------- 命令类型：走「落脚本文件」，不是把命令塞进 argv ----------
+ *
+ * 旧实现把命令文本当最后一个参数递给 shell（`cmd /c "<命令>"`），三个真 bug：
+ *   ① 两层转义后引号变形（`git commit -m "msg"` 必坏）；
+ *   ② 换行被丢（`cmd /c "a\nb"` 只跑 a，b 静默消失）→ 多行命令根本不可能；
+ *   ③ 中文路径在 .cmd 里按 GBK 读坏掉。
+ * 现在改成写一个临时脚本再让 shell 执行它，所以下面这些用例断言的是：
+ *   命令文本**不在** argv 里、而是落在 scriptText 上，并带上要窗口/留窗的标志。
+ */
+
+test('命令类型：不指定 shell 时按本机默认 shell（不是写死 cmd.exe）', () => {
   const win = buildOpenPlan({ platform: 'win32', type: 'cmd', target: 'npm run dev' })
-  assert.deepEqual(win, { ok: true, file: 'cmd.exe', args: ['/c', 'npm run dev'], verbatim: true })
-  const lin = buildOpenPlan({ platform: 'darwin', type: 'cmd', target: 'npm run dev' })
-  // 非 Windows 不加 verbatim：那个标志只对 Windows 的命令行拼装有意义
-  assert.deepEqual(lin, { ok: true, file: '/bin/sh', args: ['-c', 'npm run dev'] })
+  // 默认 shell 取 ComSpec（每台机器可能不同），所以断言「是 cmd 家族的某个绝对路径」，
+  // 而不是写死 'cmd.exe' —— 写死会在换了 shell 的机器上假红。
+  assert.equal(win.ok, true)
+  assert.match(win.file, /cmd\.exe$/i)
+  assert.equal(win.scriptText, 'npm run dev', '命令文本落在 scriptText，不进 argv')
+  assert.equal(win.scriptKind, 'cmd')
+  assert.deepEqual(win.args, [], '命令文本绝不能出现在 args 里')
+  assert.equal(win.needsConsole, true, '不然命令跑在隐藏窗口里，等于点了没反应')
+  assert.equal(win.keepOpen, true, '跑完要留住提示符，否则一秒结束的命令一闪就没')
+
+  const mac = buildOpenPlan({ platform: 'darwin', type: 'cmd', target: 'npm run dev' })
+  assert.match(mac.file, /\/(zsh|bash|sh)$/, 'mac 取 $SHELL，回落 zsh')
+  assert.equal(mac.scriptKind, 'posix')
+  assert.equal(mac.scriptText, 'npm run dev')
 })
 
-test('命令类型：指定 PowerShell 就用 PowerShell 的语法前缀', () => {
+test('命令类型：指定 PowerShell 就按 PowerShell 落盘（ps1 + BOM）', () => {
   const plan = buildOpenPlan({
     platform: 'win32',
     type: 'cmd',
     target: 'Get-ChildItem',
     opener: { label: 'Windows PowerShell', cmd: 'powershell.exe', args: [] },
   })
-  assert.deepEqual(plan, {
-    ok: true,
-    file: 'powershell.exe',
-    args: ['-NoProfile', '-Command', 'Get-ChildItem'],
-    verbatim: true,
-  })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.file, 'powershell.exe')
+  assert.equal(plan.scriptKind, 'powershell')
+  assert.equal(plan.scriptText, 'Get-ChildItem')
+  assert.deepEqual(plan.args, [])
+  // ps1 无 BOM 时 Windows PowerShell 5.1 按 ANSI 读，中文路径直接坏（实测）
+  assert.equal(wrapScriptText('Get-ChildItem', 'powershell').bom, true)
 })
 
-// 这个是实测出来的真 bug：命令里带双引号（`git commit -m "msg"`、
-// `echo x > "D:\a b\f.txt"`）在 cmd.exe 下必坏，除非开 verbatim。
-// 断言「带引号的命令文本原样保留」+「标了 verbatim」，两件缺一不可。
-test('★ 命令里带双引号时原样保留，并要求 verbatim（cmd 不认 Node 的 \\" 转义）', () => {
+// 这条原来是「双引号必须靠 verbatim 原样到达 cmd」的回归锁。改成脚本文件之后
+// 引号**不再经过任何转义层**，所以判据也跟着变：命令文本原样存在 scriptText 里，
+// 且计划明确**不开** verbatim（开了反而只剩害处，见 buildCommandPlan 注释）。
+test('★ 命令里的双引号原样存进脚本，且不再需要 verbatim', () => {
   const target = 'git commit -m "fix: 一个带空格的说明"'
   const plan = buildOpenPlan({
     platform: 'win32',
@@ -242,8 +266,39 @@ test('★ 命令里带双引号时原样保留，并要求 verbatim（cmd 不认
     opener: { label: '命令提示符', cmd: 'C:\\WINDOWS\\System32\\cmd.exe', args: [] },
   })
   assert.equal(plan.ok, true)
-  assert.equal(plan.args[plan.args.length - 1], target, '命令文本必须原样，不能被改写')
-  assert.equal(plan.verbatim, true, '必须标 verbatim，否则 Node 会把引号转义成 \\"')
+  assert.equal(plan.scriptText, target, '命令文本必须一字不改')
+  assert.equal(plan.verbatim, false, '命令进了脚本文件，verbatim 已是负担')
+})
+
+// 多行：用户明确要求「命令类型也要支持换行的多行命令」。
+// 换行在 argv 路线里必丢（实测 `cmd /c "a\nb"` 只跑 a），所以这条钉住
+// 「换行原样留在 scriptText」，且 cmd 落盘时统一成 CRLF。
+test('★ 多行命令：换行原样保留，cmd 落盘统一 CRLF 并加 chcp', () => {
+  const multi = 'cd /d "D:\\a b"\r\necho 一\r\necho 二'
+  const plan = buildOpenPlan({ platform: 'win32', type: 'cmd', target: multi })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.scriptText, multi, '多行必须原样，不能被压成一行')
+
+  const { body, bom } = wrapScriptText(plan.scriptText, 'cmd')
+  assert.equal(bom, false)
+  assert.match(body, /chcp 65001/, '中文 Windows 的 cmd 默认 GBK，不带这行中文路径必坏')
+  assert.match(body, /^@echo off\r\n/, '不然窗口先滚三行回显')
+  assert.ok(body.includes('echo 一\r\necho 二'), '行尾必须是 CRLF')
+  assert.equal(/[^\r]\n/.test(body), false, '不能有裸 LF')
+})
+
+test('命令类型：多行里带 cmd 元字符与中文也照收（脚本文件不过转义层）', () => {
+  const text = 'set "X=1"\r\nif "%X%"=="1" (echo 三)'
+  const plan = buildOpenPlan({ platform: 'win32', type: 'cmd', target: text })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.scriptText, text)
+})
+
+test('命令文本里的不可执行控制字符仍要挡（但 \\t \\n \\r 放行）', () => {
+  assert.equal(isSafeCommandText('echo a\n echo b'), true, '换行必须放行')
+  assert.equal(isSafeCommandText('echo a\techo b'), true, '制表符必须放行')
+  assert.equal(isSafeCommandText('echo a\u0000b'), false, 'NUL 挡掉')
+  assert.equal(isSafeCommandText('echo a\u0007b'), false, 'BEL 挡掉')
 })
 
 test('★ 路径类型不开 verbatim（那样 Node 就不再给带空格的路径加引号）', () => {
