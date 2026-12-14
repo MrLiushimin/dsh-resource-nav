@@ -6987,6 +6987,16 @@ const TERM_PROGRAM_APPS = {
 /** `/Applications/<App>.app` 是否存在（算默认实现，测试里可替换）。 */
 function defaultAppExists(app) {
   try {
+    if (app === 'Terminal') {
+      // 系统自带的 Terminal 在 Catalina 起搬到了 /System/Applications/Utilities，
+      // 和 openers.js 里 macLinuxTerminals 的 roots 保持同一份位置表 ——
+      // 两处各写一遍就会一边找得到一边找不到（表现：默认终端莫名其妙变 Terminal）。
+      return (
+        fs.existsSync('/System/Applications/Utilities/Terminal.app') ||
+        fs.existsSync('/Applications/Utilities/Terminal.app') ||
+        fs.existsSync('/Applications/Terminal.app')
+      )
+    }
     return fs.existsSync(`/Applications/${app}.app`) || fs.existsSync(`${os.homedir()}/Applications/${app}.app`)
   } catch {
     return false
