@@ -48,6 +48,7 @@
     "verify:standard": "node scripts/verify-standard.mjs",
     "live": "node scripts/live-check.mjs",
     "smoke": "node scripts/smoke-ui.mjs",
+    "smoke:window": "node scripts/smoke-window.mjs",
     "smoke:hub": "node scripts/smoke-ui-hub.mjs",
     "smoke:import": "node scripts/smoke-import.mjs",
     "smoke:clip": "node scripts/smoke-clip.mjs",

@@ -341,7 +341,7 @@ GET  /resource-nav/fixture   → {"fixture":true,"empty":true}
 这两层根本用不到浏览器：
 
 ```powershell
-node scripts/dev.mjs          # 全绿约 28 秒：静态契约 + 606 个用例
+node scripts/dev.mjs          # 全绿约 13 秒：静态契约 + 649 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js（含语法与契约检查）
@@ -349,8 +349,14 @@ node scripts/build-host.mjs   # src/**/*.js -> dist/host.js（单文件后端产
 node scripts/verify.mjs       # 只跑静态契约（约 60ms）
 node scripts/test.mjs         # 只跑逻辑测试
 node scripts/smoke-ui.mjs     # 真浏览器点一次独立插件
+node scripts/smoke-window.mjs # 真桌面点一次命令类型，数屏幕上到底有没有窗口
 node scripts/shots.mjs --keep # 拿你库里的真实内容重拍预览图，一个字都不改
 ```
+
+`smoke:window`（`scripts/smoke-window.mjs`）是唯一一条**必须在真桌面上跑**的验证：它按
+「点之前一次可见窗口快照、点之后一次」的前后差判「窗口真的开了」，再用一个标记文件判
+「命令真的跑了」。别的脚本都读不到「窗口可不可见」这件事 —— 这一条前后误红两次、误绿一次，
+判据为什么是现在这样，写在脚本开头，改之前先读。只在 Windows 上跑，非 Windows 直接跳过。
 
 四层，从便宜到贵：纯函数（不起进程）、进程内直调路由 handler（假 `req`/`res`，不监听端口）、
 用迷你 React 在 Node 里测界面**逻辑**、以及只有两个 Playwright 脚本证明面板真能挂载 ——

@@ -395,7 +395,7 @@ The loop is deliberately much faster than the workbench-hub one (191 suites / 48
 wrong", and neither layer needs a browser:
 
 ```powershell
-node scripts/dev.mjs          # everything green in ~28 s: static contracts + 606 cases
+node scripts/dev.mjs          # everything green in ~13 s: static contracts + 649 cases
 node scripts/dev.mjs --watch  # rerun on save
 node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)
@@ -403,8 +403,15 @@ node scripts/build-host.mjs   # src/**/*.js -> dist/host.js (single-file backend
 node scripts/verify.mjs       # static contracts only (~60 ms)
 node scripts/test.mjs         # logic tests only
 node scripts/smoke-ui.mjs     # one real-browser pass on the standalone plugin
+node scripts/smoke-window.mjs # one real-desktop pass on command items: is a window actually there
 node scripts/shots.mjs --keep # regenerate preview images from your real data, touching nothing
 ```
+
+`smoke:window` (`scripts/smoke-window.mjs`) is the only check that has to run on a real desktop:
+it takes a visible-window snapshot before and after the click and treats the *difference* as
+"the window really opened", plus a marker file for "the command really ran". No other script can
+see whether a window is visible; the reasoning behind the current criteria (two false reds and one
+false green) is written at the top of the script — read it before changing it. Windows only.
 
 Four layers, cheapest first: pure functions (no process), route handlers invoked in-process
 with fake `req`/`res` (no port), UI *logic* through a mini React in Node, and exactly two
