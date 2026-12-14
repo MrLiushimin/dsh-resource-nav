@@ -427,6 +427,37 @@ export function scriptLaunchFor(plan, scriptPath, platform = process.platform) {
 }
 
 /**
+ * `TERM_PROGRAM` 的值 → 真实 App 名字的候选。
+ *
+ * mac 上各家终端写进来的值跟 `/Applications` 里的名字经常不一样，
+ * 直接拿去 `open -a` 会开不起来（用户看到的就是「点了没反应」）。
+ * 每个值给的是一串候选（同一个终端不同版本报法不同），按顺序取第一个真装着的。
+ */
+const TERM_PROGRAM_APPS = {
+  'iterm.app': ['iTerm', 'iTerm2'],
+  iterm: ['iTerm', 'iTerm2'],
+  iterm2: ['iTerm2', 'iTerm'],
+  apple_terminal: ['Terminal'],
+  terminal: ['Terminal'],
+  warpterminal: ['Warp'],
+  warp: ['Warp'],
+  alacritty: ['Alacritty'],
+  kitty: ['kitty'],
+  wezterm: ['WezTerm'],
+  hyper: ['Hyper'],
+  ghostty: ['Ghostty'],
+}
+
+/** `/Applications/<App>.app` 是否存在（算默认实现，测试里可替换）。 */
+function defaultAppExists(app) {
+  try {
+    return fs.existsSync(`/Applications/${app}.app`) || fs.existsSync(`${os.homedir()}/Applications/${app}.app`)
+  } catch {
+    return false
+  }
+}
+
+/**
  * 平台默认终端 —— 取系统自己声明的那一个，猜不到才用兜底。
  *
  * 为什么不能写死：mac 上写死 Terminal 就等于「选了 iTerm 也没用」；
@@ -436,12 +467,25 @@ export function scriptLaunchFor(plan, scriptPath, platform = process.platform) {
  * @param {string} platform
  * @param {NodeJS.ProcessEnv} [env]
  */
-export function defaultTerminalApp(platform, env = process.env) {
+export function defaultTerminalApp(platform, env = process.env, exists = null) {
   if (platform === 'darwin') {
     // Apple 官方就把 TERM_PROGRAM 当「当前终端是谁」的公开约定。
     // 取不到时 Terminal 一定在（系统自带），符合「优先电脑自带的」。
-    const t = String(env.TERM_PROGRAM || '').trim()
-    if (t && /^(iTerm2?|Warp|Alacritty|kitty|WezTerm|Hyper|Ghostty|Terminal)$/i.test(t)) return t
+    const t = String(env.TERM_PROGRAM || '').trim().toLowerCase()
+    // ★ 不能把 TERM_PROGRAM 的值直接当 App 名交给 `open -a`：
+    //    · iTerm2 报的是 `iTerm.app`（带后缀），`open -a iTerm.app` 打不开；
+    //    · Terminal.app 报的是 `Apple_Terminal`；
+    //    · Warp 报的是 `WarpTerminal`。
+    // 三个都不是 /Applications 里的真实名字 —— 这正是「选了 iTerm 还是弹
+    // Terminal」在 mac 上的第二种成因（第一种是写死 'Terminal'）。
+    const apps = TERM_PROGRAM_APPS[t]
+    if (!apps) return 'Terminal'
+    // `open -a` 对不存在的 App 会直接报错、什么都不发生（用户看到「点了没反应」），
+    // 所以认出来了也要先确认它真的装着，装不上就安全地退回系统 Terminal。
+    const has = exists || defaultAppExists
+    for (const app of apps) {
+      if (has(app)) return app
+    }
     return 'Terminal'
   }
   if (platform === 'win32') return String(env.ComSpec || 'cmd.exe')

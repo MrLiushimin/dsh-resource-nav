@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { consoleLaunch, launchFor, spawnOptionsFor } from '../src/host.js'
+import { consoleLaunch, defaultTerminalApp, launchFor, scriptLaunchFor, spawnOptionsFor } from '../src/host.js'
 
 /**
  * launchFor 对命令类型会**真的落盘**一个 `rnv-cmd-<pid>-<ts>.<ext>` 脚本，
@@ -346,6 +346,76 @@ test('★ 没选终端时：Windows 走 consoleLaunch（要可见窗口）', () 
   assert.ok(/cmd\.exe$/i.test(l.file), 'consoleLaunch 用的是 cmd.exe：' + l.file)
   assert.equal(l.args[0], '/c')
   assert.ok(/^start/.test(l.args[1]), '必须是 start "" … 才拿得到可见窗口：' + l.args[1])
+})
+
+/**
+ * 下面三条补的是**默认分支**的盲区：`defaultTerminalApp` 在整套测试里
+ * 原来 0 命中，「没选终端」时 mac 的 `open -a <默认终端>` 和 Linux 的
+ * `<$TERMINAL> … /bin/sh` 也没有直接断言 —— 只有真机点一下才知道对不对。
+ * 而这两处的错法都很安静：写死 Terminal 就是「选了 iTerm 没用」，
+ * 写死 x-terminal-emulator 在 Fedora / Arch 上直接「点了没反应」。
+ */
+test('★ 默认终端：mac 认 TERM_PROGRAM，取不到回系统 Terminal', () => {
+  // 装了哪些 App 由这台机器决定，测试里用 exists 桩替掉 ——
+  // 否则「iTerm 装没装」会让断言随机器变化（这正是要用 exists 的原因：
+  // `open -a` 对不存在的 App 什么都不做，用户看到的是「点了没反应」）。
+  const all = () => true
+  const none = () => false
+
+  // TERM_PROGRAM 的值 ≠ /Applications 里的 App 名，必须映射
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'iTerm.app' }, all), 'iTerm', 'iTerm2 报的是 iTerm.app，open -a 要的是 iTerm')
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'Apple_Terminal' }, all), 'Terminal')
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'WarpTerminal' }, all), 'Warp')
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'vscode' }, all), 'Terminal', '不在表里的别拿去 open -a，会开出一个不存在的 App')
+
+  // 认出来了但没装：退回系统 Terminal（Terminal 是系统自带，一定在）
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'iTerm.app' }, none), 'Terminal')
+  // 同一终端不同版本的两种报法，候选里第一个装着的胜出
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'iTerm2' }, (a) => a === 'iTerm2'), 'iTerm2')
+  assert.equal(defaultTerminalApp('darwin', { TERM_PROGRAM: 'iTerm2' }, (a) => a === 'iTerm'), 'iTerm')
+})
+
+test('★ 默认终端：Linux 认 $TERMINAL，Windows 认 %ComSpec%', () => {
+  assert.equal(defaultTerminalApp('linux', { TERMINAL: 'kitty' }), 'kitty')
+  assert.equal(defaultTerminalApp('linux', {}), 'x-terminal-emulator')
+  assert.equal(defaultTerminalApp('win32', { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }), 'C:\\Windows\\System32\\cmd.exe')
+  assert.equal(defaultTerminalApp('win32', {}), 'cmd.exe')
+})
+
+test('★ 没选终端时：mac / Linux 的默认分支必须把「默认终端」当外层', () => {
+  const plan = {
+    ok: true,
+    file: 'C:\\x\\bash.exe',
+    args: [],
+    scriptText: 'echo hi',
+    scriptKind: 'posix',
+    terminal: null,
+  }
+  const scriptPath = path.join(os.tmpdir(), 'rnv-cmd-test.command')
+
+  const mac = scriptLaunchFor(plan, scriptPath, 'darwin')
+  assert.equal(mac.file, 'open', 'mac 上起 .app 只能经 open：' + mac.file)
+  assert.deepEqual(mac.args, ['-a', 'Terminal', scriptPath], '默认终端取不到就该是系统 Terminal：' + JSON.stringify(mac.args))
+
+  const lin = scriptLaunchFor(plan, scriptPath, 'linux')
+  assert.equal(lin.file, 'x-terminal-emulator', 'Linux 没 $TERMINAL 时退 Debian 的 alternatives 名：' + lin.file)
+  assert.deepEqual(lin.args, ['-e', '/bin/sh', scriptPath], '认不出的终端退回 -e + /bin/sh：' + JSON.stringify(lin.args))
+})
+
+test('★ 没选终端时：Win 的默认分支要标 needsConsole（否则窗口不可见）', () => {
+  const plan = {
+    ok: true,
+    file: 'C:\\Windows\\System32\\cmd.exe',
+    args: [],
+    scriptText: 'echo hi',
+    scriptKind: 'cmd',
+    terminal: null,
+  }
+  const path_ = path.join(os.tmpdir(), 'rnv-cmd-test.cmd')
+  const win = scriptLaunchFor(plan, path_, 'win32')
+  assert.equal(win.needsConsole, true, 'Windows 没有终端时只有 cmd /c start 拿得到可见窗口')
+  assert.equal(win.file, 'C:\\Windows\\System32\\cmd.exe')
+  assert.deepEqual(win.args, ['/k', path_], 'cmd 要 /k 才留窗口：' + JSON.stringify(win.args))
 })
 
 test('★ 终端接法表：认不出来就返回 null，让调用方退回 shell 直跑', () => {
