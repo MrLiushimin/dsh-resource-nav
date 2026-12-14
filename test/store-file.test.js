@@ -21,9 +21,22 @@ import path from 'node:path'
 
 import { readJson, writeJsonAtomic } from '../src/host/store-file.js'
 
+// 造出来的临时目录必须自己收走：mkdtemp 不会自动清，一次测试跑完在 %TEMP%
+// 里留 6 个 rnv-store-* 目录，攒到几十个之后「哪个是这次的残留」就说不清了
+// —— 真机上已经攒过 24 个，排查时反而多一层噪音。
+const madeDirs = []
+
 function tmpDir(tag) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'rnv-store-' + tag + '-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rnv-store-' + tag + '-'))
+  madeDirs.push(dir)
+  return dir
 }
+
+test.after(() => {
+  for (const dir of madeDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+  }
+})
 
 test('写入后读回一致，且目录里不留中间文件', () => {
   const dir = tmpDir('basic')

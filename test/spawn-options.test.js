@@ -15,8 +15,28 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 import { consoleLaunch, launchFor, spawnOptionsFor } from '../src/host.js'
+
+/**
+ * launchFor 对命令类型会**真的落盘**一个 `rnv-cmd-<pid>-<ts>.<ext>` 脚本，
+ * 产品代码按 10 分钟 TTL 才删（给异步起来的 shell 留读取时间）。测试里进程
+ * 早就退了，不收的话每跑一轮 %TEMP% 就多几个 —— 攒几次之后「哪些是真残留」
+ * 说不清，排查时反而多一层噪音。这里只按**本进程 pid** 收自己的，
+ * 碰不到用户正在跑的 DSH 留下的那些。
+ */
+test.after(() => {
+  const prefix = `rnv-cmd-${process.pid}-`
+  let names = []
+  try { names = fs.readdirSync(os.tmpdir()) } catch { return }
+  for (const n of names) {
+    if (!n.startsWith(prefix)) continue
+    try { fs.unlinkSync(path.join(os.tmpdir(), n)) } catch {}
+  }
+})
 import { buildOpenPlan, terminalRunArgs } from '../src/core/openplan.js'
 import { isHostOnlyEnv, minimalChildEnv, userProgramEnv } from '../src/host/spawn-env.js'
 

@@ -117,7 +117,14 @@ function execCommandInPlace(plan, waitMs = 15_000) {
   })
 
   // 原地跑就不再需要窗口：detached:false + pipe 才拿得到退出码
+  //
+  // 跑完把这轮落盘的脚本收掉：产品代码的 10 分钟 TTL 是给「shell 异步读脚本」留的，
+  // 测试里进程已经退出了，再留着只会在 %TEMP% 里堆一堆 rnv-cmd-*（实测一轮 10 个，
+  // 攒几次之后「哪些是真残留」就说不清了）。
   return execPlan({ ok: true, file, args, verbatim: false, needsConsole: false }, waitMs)
+    .finally(() => {
+      try { if (plan._scriptPath) fs.unlinkSync(plan._scriptPath) } catch {}
+    })
 }
 
 function tmpDir(tag) {
