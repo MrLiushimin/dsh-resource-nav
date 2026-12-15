@@ -134,6 +134,24 @@ export function requestRejection(ctx, req) {
   return connection.requestRejection({ headers: req.headers })
 }
 
+/**
+ * 新宿主（DSH >= 0.3）的鉴权约定与旧版不同：
+ *   · `connection.requestRejection` 已经移除（官方 upgrade-guide 明说改走 WebServer 路由的
+ *     `auth` 声明）；路由默认 `required`，应用前由宿主自己验 cookie / Host-Origin；
+ *     有 `auth` 函数时宿主问它每个请求要 `anonymous` 还是 `required`；
+ *   · 放行后 handler 的第三个参数 `peer` 就是已认证身份（匿名路由可能没有）。
+ *
+ * 旧宿主（0.2.x 及更早）的 register 不认识 `auth` 字段，多传会被忽略，
+ * 所以这里只在「没有 requestRejection 的新宿主」上切换到新契约。
+ */
+function hasLegacyAuth(ctx) {
+  try {
+    return typeof ctx.get('connection')?.requestRejection === 'function'
+  } catch {
+    return false
+  }
+}
+
 /* ---------------- 打开 ---------------- */
 
 /**
@@ -681,7 +699,7 @@ export default {
       fixture: () => ({ fixture: true, empty: true }),
     })
 
-    const handler = async (req, res) => {
+    const handler = async (req, res, peer) => {
       const url = new URL(req.url, 'http://placeholder')
       const route = routeNameOf(url)
       const q = url.searchParams
@@ -703,7 +721,12 @@ export default {
         return sendJson(res, 200, smoke())
       }
 
-      const rejection = requestRejection(ctx, req)
+      // 旧宿主：照旧走 connection.requestRejection；
+      // 新宿主：宿主已按 `auth` 契约先鉴权并把 peer 作为第三参传进来，
+      // 这里再兜一层 —— 没有 peer 一律拒绝（即使宿主将来不再鉴权也不放行）。
+      const rejection = legacyAuth
+        ? requestRejection(ctx, req)
+        : peer ? undefined : 403
       if (rejection) {
         // 这一条在 LANG 算出来之前就要回，所以自己算一遍。
         //
@@ -1839,8 +1862,23 @@ export default {
       }
     }
 
+    // 新宿主：给宿主一个 auth 选择器，让四个冒烟常量名走 anonymous（探针拿不到登录 cookie），
+    // 其余全部 required；旧宿主不认识这个字段，不传。
+    const legacyAuth = hasLegacyAuth(ctx)
+    const smokeAuth = (request) => {
+      try {
+        const method = String(request?.method || 'GET').toUpperCase()
+        if (method === 'GET' || method === 'HEAD') {
+          const routeName = routeNameOf(request.url)
+          if (Object.hasOwn(SMOKE, routeName.toLowerCase())) return 'anonymous'
+        }
+      } catch { /* 认不出来就按需鉴权处理 */ }
+      return 'required'
+    }
+    const registeredRoute = { kind: 'prefix', path: ROUTE, handler }
+    if (!legacyAuth) registeredRoute.auth = smokeAuth
     // ctx.effect 会在插件卸载/热重载时自动摘掉路由
-    ctx.effect(() => ctx.webServer.register({ kind: 'prefix', path: ROUTE, handler }), 'dsh-resource-nav: ' + ROUTE)
+    ctx.effect(() => ctx.webServer.register(registeredRoute), 'dsh-resource-nav: ' + ROUTE)
 
     /**
      * 自己兜住自己的异步错误。

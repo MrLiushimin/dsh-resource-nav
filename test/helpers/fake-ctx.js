@@ -81,10 +81,11 @@ export function makeRes() {
  * @param {object} opt
  * @param {string} opt.dshHome  临时 DSH_HOME（每个用例用独立目录，避免互相污染）
  * @param {object} [opt.connection] 覆盖 connection（默认放行）
+ * @param {object} [opt.peer] 新宿主鉴权通过后 handler 第三参（未传 = 没有 peer）
  * @param {object} [opt.DSH]  env 覆盖
  */
 export async function mountPlugin(opt = {}) {
-  const { dshHome: home, connection } = opt
+  const { dshHome: home, connection, peer } = opt
   const prev = process.env.DSH_HOME
   if (home) process.env.DSH_HOME = home
 
@@ -140,10 +141,11 @@ export async function mountPlugin(opt = {}) {
   /**
    * 调一个子路由。path 是**去掉前缀之后**的路径，和 DSH 实际传进来的形态一致。
    */
-  async function call(path, { method = 'GET', body = null, headers = {} } = {}) {
+  async function call(path, { method = 'GET', body = null, headers = {}, peer: callPeer } = {}) {
     const req = makeReq({ method, url: path, body, headers })
     const res = makeRes()
-    await route.handler(req, res)
+    // 旧宿主 handler 只有 (req, res)；新宿主会传第三参 peer。多传 undefined 对旧宿主无影响。
+    await route.handler(req, res, callPeer === undefined ? peer : callPeer)
     await res.done
     let json = null
     try {

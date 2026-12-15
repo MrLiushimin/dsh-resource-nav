@@ -55,8 +55,8 @@ restart** — quit DSH completely (closing the window is not enough, the old pro
 port) and open it again.
 
 **Supported DSH versions**: `>=0.2.1-rc.5 <0.4.0`. 0.2.1 / 0.2.2 are the long-lived ones;
-0.3.0-alpha.1 was installed and exercised for real — panel, Host routes and the client bundle
-all worked (`docs/CHANGELOG.md` has the measurements).
+0.3.0-alpha.1 and 0.3.0-rc.2 were installed and exercised for real — panel, Host routes and the
+client bundle all worked (`docs/CHANGELOG.md` has the measurements).
 
 ### Step 2 (optional) — add the community markets as index sources
 

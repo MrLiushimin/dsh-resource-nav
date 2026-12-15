@@ -2,6 +2,23 @@
 
 版本号是 `MAJOR.MINOR.PATCH`。这里只写**用户能感知到的变化**，不写内部重构。
 
+## 1.0.10 — 2026-12-15
+
+修的是 **DSH 0.3 的一次宿主接口变更**：`connection.requestRejection` 被移除，插件路由的鉴权改由
+WebServer 自己按 `auth` 契约做（路由默认 `required`，放行后把已认证的 `peer` 作为 handler
+第三参传进来）。原来插件一装到 0.3 上，路由注册时找不到 `connection`、每个请求都回 403，
+面板里什么都读不出来 —— 用户看到的就是「更新 DSH 之后我的插件报错/打不开」。
+
+### 新旧宿主都按对方认识的方式说话
+
+- **旧宿主（0.2.x 及更早）**：`connection.requestRejection` 还在，照旧走它；注册参数不带 `auth`。
+- **新宿主（0.3+）**：注册时带一个 `auth` 选择器 —— 四个冒烟常量（`ping` / `health` /
+  `metadata` / `fixture` 的 GET/HEAD）走 `anonymous`，其余全部 `required`；handler 里没有
+  `peer` 一律 403（宿主就算将来不再鉴权也不放行）。
+- 运行时能力探测决定走哪条：`typeof ctx.get('connection')?.requestRejection === 'function'`。
+  不写死版本号比较 —— 版本号只表达兼容范围，行为看宿主实际给了什么。
+- `engines.dsh` 仍是 `>=0.2.1-rc.5 <0.4.0`，兼容列表补上 `0.3.0-rc.2`（当前实装跑过的版本）。
+
 ## 1.0.9 — 2026-12-15
 
 1.0.8 发出去之后又修了几处**只有真机上点一次才看得见**的问题。这一版没有新类型、

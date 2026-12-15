@@ -24,7 +24,7 @@ const yml = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'publish.yml
 
 const PKG = {
   name: 'dsh-resource-nav',
-  version: '1.0.9',
+  version: '1.0.10',
   description: 'Sidebar resource navigator for DeepSeek Harness',
   license: 'MIT',
   repository: { type: 'git', url: 'git+https://github.com/MrLiushimin/dsh-resource-nav.git' },
@@ -71,21 +71,21 @@ test('updateTjsdyyBody 把版本链接换到当前版本，且重复调用幂等
     '- 版本 [v1.0.8 — 旧的说明](https://github.com/MrLiushimin/dsh-resource-nav/releases/tag/v1.0.8) · [MIT](https://github.com/MrLiushimin/dsh-resource-nav/blob/main/LICENSE)',
   ].join('\n')
   const once = updateTjsdyyBody(body, {
-    version: '1.0.9',
+    version: '1.0.10',
     repoUrl: 'https://github.com/MrLiushimin/dsh-resource-nav',
   })
-  assert.match(once, /\[v1\.0\.9 — 旧的说明\]\(https:\/\/github\.com\/MrLiushimin\/dsh-resource-nav\/releases\/tag\/v1\.0\.9\)/)
+  assert.match(once, /\[v1\.0\.10 — 旧的说明\]\(https:\/\/github\.com\/MrLiushimin\/dsh-resource-nav\/releases\/tag\/v1\.0\.10\)/)
   assert.ok(!/v1\.0\.8/.test(once))
   // 已经是当前版本时不变
   assert.equal(
-    updateTjsdyyBody(once, { version: '1.0.9', repoUrl: 'https://github.com/MrLiushimin/dsh-resource-nav' }),
+    updateTjsdyyBody(once, { version: '1.0.10', repoUrl: 'https://github.com/MrLiushimin/dsh-resource-nav' }),
     once,
   )
 })
 
 test('updateTjsdyyBody 找不到版本链接时抛错（不静默返回旧正文）', () => {
   assert.throws(
-    () => updateTjsdyyBody('没有任何版本链接的正文', { version: '1.0.9', repoUrl: 'https://github.com/a/b' }),
+    () => updateTjsdyyBody('没有任何版本链接的正文', { version: '1.0.10', repoUrl: 'https://github.com/a/b' }),
     /找不到版本链接/,
   )
 })
@@ -105,7 +105,7 @@ test('updateOmdshBody 更新 release.version / ref / changelog / packageManifest
   }
   const body = '### Author Studio manifest\n\n```json\n' + JSON.stringify(manifest, null, 2) + '\n```\n\n### Submission boundary\n'
   const next = updateOmdshBody(body, {
-    version: '1.0.9',
+    version: '1.0.10',
     sha: 'newsha',
     now: '2026-12-15T08:00:00Z',
     packageManifest: { schema: 'omdsh-workshop-package/v1' },
@@ -113,7 +113,7 @@ test('updateOmdshBody 更新 release.version / ref / changelog / packageManifest
   })
   const m = next.match(/```json\s*\n([\s\S]*?)\n```/)
   const out = JSON.parse(m[1])
-  assert.equal(out.release.version, '1.0.9')
+  assert.equal(out.release.version, '1.0.10')
   assert.equal(out.release.ref, 'newsha')
   assert.equal(out.release.updatedAt, '2026-12-15T08:00:00Z')
   assert.equal(out.release.changelog, '命令类型修复')
@@ -127,29 +127,29 @@ test('updateOmdshBody 更新 release.version / ref / changelog / packageManifest
 
 test('updateOmdshBody 要求 omdsh-workshop-submission schema，找不到 JSON 块就抛错', () => {
   assert.throws(
-    () => updateOmdshBody('没有代码块', { version: '1.0.9', sha: 'x' }),
+    () => updateOmdshBody('没有代码块', { version: '1.0.10', sha: 'x' }),
     /找不到 json manifest/,
   )
   const wrong = '```json\n{"schema":"something-else"}\n```'
-  assert.throws(() => updateOmdshBody(wrong, { version: '1.0.9', sha: 'x' }), /不是 omdsh-workshop/)
+  assert.throws(() => updateOmdshBody(wrong, { version: '1.0.10', sha: 'x' }), /不是 omdsh-workshop/)
 })
 
 test('omdshTitle 是 [Submission] <name>@<version>', () => {
-  assert.equal(omdshTitle('dsh-resource-nav', '1.0.9'), '[Submission] dsh-resource-nav@1.0.9')
+  assert.equal(omdshTitle('dsh-resource-nav', '1.0.10'), '[Submission] dsh-resource-nav@1.0.10')
 })
 
 test('changelogHeadingFor 取 docs/CHANGELOG.md 当前版本标题破折号后的说明', () => {
-  const h = changelogHeadingFor('1.0.9')
-  assert.ok(h && h.length > 0, '1.0.9 标题说明不应为空')
+  const h = changelogHeadingFor('1.0.10')
+  assert.ok(h && h.length > 0, '1.0.10 标题说明不应为空')
 })
 
 test('release-notes 能取出当前版本的完整段落与标题', () => {
   const text = fs.readFileSync(path.join(ROOT, 'docs', 'CHANGELOG.md'), 'utf8')
-  const sec = changelogSectionFor(text, '1.0.9')
-  assert.ok(sec, '应能找到 1.0.9 段落')
-  assert.match(sec, /^## 1\.0\.9 /)
-  assert.ok(sec.includes('Git Bash'), '1.0.9 段落应包含 Git Bash 说明')
-  const title = changelogTitleFor(text, '1.0.9')
+  const sec = changelogSectionFor(text, '1.0.10')
+  assert.ok(sec, '应能找到 1.0.10 段落')
+  assert.match(sec, /^## 1\.0\.10 /)
+  assert.ok(sec.includes('requestRejection'), '1.0.10 段落应说明鉴权契约变更')
+  const title = changelogTitleFor(text, '1.0.10')
   assert.ok(title && title.length > 0)
   assert.equal(changelogSectionFor(text, '9.9.9'), null)
 })

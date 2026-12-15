@@ -317,6 +317,61 @@ test('鉴权：connection 不存在（缺服务）时给 403 而不是放行', a
   assert.equal(r.status, 403)
 })
 
+/* ##modern-auth
+ *
+ * DSH 0.3 起 `connection.requestRejection` 被移除，改为 WebServer 路由自带的
+ * `auth` 契约：注册时声明 `auth`（固定值或 `(request) => policy` 选择器），
+ * 默认 `required`。放行后 handler 第三个参数是已认证的 `peer`。
+ * 旧宿主（0.2.x）不认识 `auth` 字段，所以只在识别到新宿主时才挂上。
+ */
+
+test('新宿主：路由带 auth 选择器，冒烟四个词 GET/HEAD 走 anonymous，其余 required', async () => {
+  const { route } = await fresh({ connection: {} })
+  assert.equal(typeof route.auth, 'function', '新宿主必须挂上 auth 选择器')
+  const req = (method, pathname) => ({
+    headers: {},
+    method,
+    url: new URL('http://127.0.0.1:62240' + pathname),
+    transport: 'http',
+  })
+  for (const p of ['ping', 'health', 'metadata', 'fixture']) {
+    assert.equal(route.auth(req('GET', '/resource-nav/' + p)), 'anonymous', p + ' GET 应匿名')
+    assert.equal(route.auth(req('HEAD', '/resource-nav/' + p)), 'anonymous', p + ' HEAD 应匿名')
+    assert.equal(route.auth(req('GET', '/resource-nav/' + p.toUpperCase())), 'anonymous', p + ' 大写应匿名')
+    assert.equal(route.auth(req('POST', '/resource-nav/' + p)), 'required', p + ' POST 仍需鉴权')
+  }
+  for (const p of ['state', 'item', 'open', 'node']) {
+    assert.equal(route.auth(req('GET', '/resource-nav/' + p)), 'required', p + ' 必须 required')
+  }
+  assert.equal(route.auth(req('GET', '/resource-nav/constructor')), 'required', '原型链名字不能匿名')
+})
+
+test('旧宿主：不带 auth 字段，仍走 connection.requestRejection', async () => {
+  const { route } = await fresh({ connection: { requestRejection: () => 401 } })
+  assert.equal(route.auth, undefined, '旧宿主不能传它不认识的 auth 字段')
+})
+
+test('新宿主：带 peer 放行 state，没有 peer 一律 403（不泄露数据）', async () => {
+  const peer = { id: 'test-peer' }
+  const { call } = await fresh({ connection: {}, peer })
+  const ok = await call('state')
+  assert.equal(ok.status, 200)
+  assert.ok(ok.json.nodes.length > 0)
+
+  const { call: noPeer } = await fresh({ connection: {} })
+  const denied = await noPeer('state')
+  assert.equal(denied.status, 403)
+  assert.equal(denied.json.items, undefined, '没有 peer 时绝不能泄露数据')
+})
+
+test('新宿主：冒烟动作匿名可用，不依赖 peer', async () => {
+  const { call } = await fresh({ connection: {} })
+  for (const p of ['ping', 'health', 'metadata', 'fixture']) {
+    const r = await call(p)
+    assert.equal(r.status, 200, p + ' 匿名应 200')
+  }
+})
+
 /* ##smoke-actions
  *
  * dsh 生态的安装验证（dsh.so 的 L5「安装已验证」）会加载插件并执行
