@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import {
   buildOpenPlan,
   defaultOpenerFor,
+  defaultShellFor,
   expandProgramPath,
   fixPowerShellBarePaths,
   isSafeCommandText,
@@ -239,6 +240,22 @@ test('命令类型：不指定 shell 时按本机默认 shell（不是写死 cmd
   assert.match(mac.file, /\/(zsh|bash|sh)$/, 'mac 取 $SHELL，回落 zsh')
   assert.equal(mac.scriptKind, 'posix')
   assert.equal(mac.scriptText, 'npm run dev')
+})
+
+test('★ 默认 shell 永远返回绝对路径，不吐裸 cmd.exe', () => {
+  // CI 跑在 Linux 上，没有 ComSpec：以前这里会漏出裸 'cmd.exe'，
+  // 本地（Windows）看不出来，publish 工作流在 test 阶段挂掉（m50016）。
+  const bare = defaultShellFor('win32', {})
+  assert.match(bare, /^[A-Za-z]:[\\/].*cmd\.exe$/i, '没有 ComSpec 时必须回落 System32 绝对路径：' + bare)
+  const sys = defaultShellFor('win32', { SystemRoot: 'D:\\Windows' })
+  assert.match(sys, /^D:\\Windows\\System32\\cmd\.exe$/i, '要跟 SystemRoot 走：' + sys)
+  // ComSpec 是绝对路径时照用
+  assert.equal(
+    defaultShellFor('win32', { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }),
+    'C:\\Windows\\System32\\cmd.exe',
+  )
+  // ComSpec 只有裸名字时不可信，退回绝对路径
+  assert.match(defaultShellFor('win32', { ComSpec: 'cmd.exe' }), /^[A-Za-z]:[\\/].*cmd\.exe$/i)
 })
 
 test('命令类型：指定 PowerShell 就按 PowerShell 落盘（ps1 + BOM）', () => {

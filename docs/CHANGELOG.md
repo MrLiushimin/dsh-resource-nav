@@ -31,7 +31,7 @@ Warp / kitty / konsole / gnome-terminal / xfce4-terminal 各按自己的参数�
 
 ### 默认终端和默认 shell 跟随系统
 
-- **默认 shell**：Windows 取 `%ComSpec%`（拿不到才退回 `System32\cmd.exe`），
+- **默认 shell**：Windows 取 `%ComSpec%`（拿不到才退回 `System32\cmd.exe`，且永远返回绝对路径 —— 裸 `cmd.exe` 在 PATH 被裁过的环境里找不到），
   macOS / Linux 取 `$SHELL`。不再写死 `/bin/sh`。
 - **默认终端**：macOS 认 `TERM_PROGRAM`（iTerm2 / Warp / Alacritty / kitty / WezTerm /
   Hyper / Ghostty），取不到才回系统 Terminal；Linux 认 `$TERMINAL`，

@@ -264,7 +264,15 @@ export function shellKeepArgs(cmd) {
  * 同理：`ComSpec` 是系统告诉我们的「这台机器的 cmd.exe 在哪」。
  */
 export function defaultShellFor(platform, env = process.env) {
-  if (platform === 'win32') return String(env.ComSpec || env.COMSPEC || 'cmd.exe')
+  if (platform === 'win32') {
+    const comspec = String(env.ComSpec || env.COMSPEC || '').trim()
+    // 必须有绝对路径：裸 `cmd.exe` 在 PATH 被裁过的环境里找不到，
+    // 而且测试按「shell 的绝对路径」断言（CI 跑在 Linux 上没有 ComSpec，
+    // 曾经因此漏出裸名字、publish 工作流在 test 阶段挂掉）。
+    if (comspec && /^[A-Za-z]:[\\/]|^\\\\/.test(comspec)) return comspec
+    const root = String(env.SystemRoot || env.windir || 'C:\\Windows').trim()
+    return root.replace(/[\\/]+$/, '') + '\\System32\\cmd.exe'
+  }
   const sh = String(env.SHELL || '').trim()
   if (sh) return sh
   return platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
