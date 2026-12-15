@@ -28,6 +28,8 @@ keyboard-first launcher like Raycast. You look at it, you see everything, you cl
 | Per-item "open with another program" | A content index / full-text search (it searches titles, paths, notes, tags) |
 | A single JSON file you can export, import, or keep in git | A cloud sync service |
 
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 ---
 
 ## Install
@@ -39,6 +41,8 @@ The package is on npm as `dsh-resource-nav`. Pick one:
 ```powershell
 # A. from npm (recommended: prebuilt, no build approval, upgrades are just a version bump)
 dsh plugin --profile desktop add dsh-resource-nav
+# or into the web profile (for `dsh web`)
+dsh plugin --profile web add dsh-resource-nav
 
 # B. from the repository source (use this if you want to modify it)
 git clone https://github.com/MrLiushimin/dsh-resource-nav.git

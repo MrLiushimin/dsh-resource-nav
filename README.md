@@ -27,6 +27,8 @@
 | 每条资源可选「用别的程序打开」 | 内容索引 / 全文搜索（这里只搜标题、路径、备注、标签） |
 | 单文件 JSON，可以整体导出、导入、放 git | 云同步服务 |
 
+> 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 ---
 
 ## 安装
@@ -38,6 +40,8 @@
 ```powershell
 # A. 从 npm 装（推荐，免构建授权，升级就是换版本号）
 dsh plugin --profile desktop add dsh-resource-nav
+# 或者装到 web profile（dsh web 用这个）
+dsh plugin --profile web add dsh-resource-nav
 
 # B. 从仓库源码装（想跟着改代码就用这个）
 git clone https://github.com/MrLiushimin/dsh-resource-nav.git
