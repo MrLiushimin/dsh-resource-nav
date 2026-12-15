@@ -33,13 +33,16 @@ on:
 
 permissions:
   id-token: write # OIDC 换发布凭据必需，缺这一行会 ENEEDAUTH
-  contents: read
+  contents: write # 建 GitHub Release 并上传 tgz 需要（默认只读）
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # `gh release` 要用到 tag / commit 信息
+          fetch-depth: 0
 
       # 发布构建绝不用缓存：缓存命中会让「装了什么」变得不可复现。
       # 别写 package-manager-cache（setup-node 没这个输入，会报 Unexpected input），
@@ -111,3 +114,40 @@ jobs:
             echo "::error title=npm 上没有 $V::等满 10 分钟后 registry 上的 latest 仍是 $NOW。若 $NOW 与要发的版本不同，说明这次 publish 根本没落地（最常见原因：npmjs.com → Trusted Publisher 的 Allowed actions 只勾了 npm stage publish，导致 npm publish 被静默降级成暂存，退出码仍是 0）；若 $NOW 已经是 $V，那是自检脚本自己的问题。勾上 npm publish 后重跑本 workflow 即可，同一 tag 不必重推。"
             exit 1
           fi
+
+      # 打 tag 触发时，给这个 tag 建一条带**完整安装包**的 GitHub Release。
+      # 以前只上传过说明文件（notes.md），用户下载不到可安装的包 —— Release 资产
+      # 必须是 `npm pack` 产出的 tgz。手动触发（workflow_dispatch）没有 tag，跳过。
+      - name: 建 GitHub Release 并上传安装包
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          V="$(node -p "require('./package.json').version")"
+          TAG="v$V"
+          TITLE="$(node scripts/release-notes.mjs "$V" --title)"
+          NOTES="$(mktemp)"
+          node scripts/release-notes.mjs "$V" > "$NOTES"
+          # 重新打包，保证资产就是当前 tag 构建出的完整调用包
+          TARBALL="$(npm pack --silent | tail -n1)"
+          echo "tarball=$TARBALL"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG — $TITLE" --notes-file "$NOTES"
+            gh release upload "$TAG" "$TARBALL" --clobber
+          else
+            gh release create "$TAG" "$TARBALL" --title "$TAG — $TITLE" --notes-file "$NOTES"
+          fi
+          # 资产必须真的在 Release 上（之前出过只有 notes.md 的情况）
+          gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx "$TARBALL"
+          echo "✔ Release $TAG 已带 $TARBALL"
+
+      # 记录里那句话：推送 GitHub 打标签之后，默认就推送到各个插件中心。
+      # 三家需要动作：dsh.so（公开 API）、tjsdyy/dshplugin #69、omdsh-dev/dsh-hub-workshop #190。
+      # GitHub 两家需要跨仓库写权限的 token（secret PLUGIN_CENTERS_TOKEN）；没配时
+      # push-centers.mjs 会打 warning 跳过它们，dsh.so 照常提交，不让整条发布红。
+      - name: 推送到各插件中心
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          PLUGIN_CENTERS_TOKEN: ${{ secrets.PLUGIN_CENTERS_TOKEN }}
+        run: node scripts/push-centers.mjs

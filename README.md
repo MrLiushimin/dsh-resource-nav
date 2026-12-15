@@ -345,7 +345,7 @@ GET  /resource-nav/fixture   → {"fixture":true,"empty":true}
 这两层根本用不到浏览器：
 
 ```powershell
-node scripts/dev.mjs          # 全绿约 13 秒：静态契约 + 653 个用例
+node scripts/dev.mjs          # 全绿约 13 秒：静态契约 + 665 个用例
 node scripts/dev.mjs --watch  # 改文件自动重跑
 node scripts/dev.mjs --live   # 加上打真 DSH 的 HTTP 探测
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js（含语法与契约检查）

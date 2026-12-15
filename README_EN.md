@@ -399,7 +399,7 @@ The loop is deliberately much faster than the workbench-hub one (191 suites / 48
 wrong", and neither layer needs a browser:
 
 ```powershell
-node scripts/dev.mjs          # everything green in ~13 s: static contracts + 653 cases
+node scripts/dev.mjs          # everything green in ~13 s: static contracts + 665 cases
 node scripts/dev.mjs --watch  # rerun on save
 node scripts/dev.mjs --live   # also probe a real running DSH over HTTP
 node scripts/build-client.mjs # dist/client.src.js -> dist/client.js (syntax + contract checks)

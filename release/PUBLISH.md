@@ -7,40 +7,35 @@
 
 ---
 
-## 0. 现状（2026-12-12）
+## 0. 现状（2026-12-15）
+
+> 发布流程自动化：打 tag 后 `publish.yml` 会自动建带完整 `.tgz` 的 GitHub Release，并推各插件中心。
 
 | 项目 | 状态 |
 | --- | --- |
-| npm 包 `dsh-resource-nav` | **已发布 `1.0.4`**（`latest`），带完整 `dshWorkshop` 清单 |
-| GitHub Release | `v1.0.0` / `v1.0.1` / `v1.0.2` / `v1.0.3` / `v1.0.4` 五条都在，各附一个 `.tgz` |
+| npm 包 `dsh-resource-nav` | **已发布 `1.0.9`**（`latest`），带完整 `dshWorkshop` 清单 |
+| GitHub Release | `v1.0.0` … `v1.0.9` 都在；**1.0.9 起资产是完整安装包 `.tgz`**（v1.0.9 的 `dsh-resource-nav-1.0.9.tgz`，`notes.md` 已删） |
 | GitHub 仓库 | <https://github.com/MrLiushimin/dsh-resource-nav>，公开，topics 含 `dsh-plugin` |
-| awesome-dsh-plugin | **PR #21974** 已提，open；`Submission gate` 已 **success**（2026-12-10），等合并 |
-| dsh-plugin-index（dshopen） | **Issue #1050** 已提，open，等人工复核 |
-| OMDSH Hub | **Issue #190** 已提，open，等人工复核 |
-| dsh.so | 归档里有记录，但 `installTest.state = stale`：实测的是 **v1.0.0 @ dsh 0.2.3-alpha.4**，结论 `L5 failed`。**1.0.4 起补了白名单冒烟动作（见下）**，等它按新版重测 |
-| plugin.dshx.dev | **整站数据停在 2026-11-18**，比本仓库的 `created_at`（2026-12-08）还早，所以搜不到。按 GitHub topic 自动采集，等下一轮 |
-| dshplugin.store | 首页写 `synced 2026-12-05` / 35426 仓库，同样早于建仓。它按 **GitHub `dsh-plugin` topic** 同步，等下一轮 |
+| dsh.so | `POST /api/submit` 已提交 1.0.9，回执 `ihuajiu/dsh-plugin-submissions#1049`；页面合并有滞后，仍可能显示 1.0.7。L4 已过，L5 是 `v1.0.0 @ 0.2.3-alpha.4` 的旧判定，等阶梯扫描重测 |
+| tjsdyy/dshplugin #69 | 正文已更新到 `v1.0.9` |
+| omdsh-dev/dsh-hub-workshop #190 | 正文 + 标题都已更新到 `1.0.9`（`[Submission] dsh-resource-nav@1.0.9`） |
+| dshopen.org（原 Issue #1050） | 已关闭；无需再投 |
+| awesome-dsh-plugin（PR #21974） | 已合并；无需再投 |
+| plugin.dshx.dev | 按 GitHub topic 自动采集；整站数据停在 2026-11-18，等下一轮 |
+| dshplugin.store | 按 GitHub `dsh-plugin` topic 同步，等下一轮 |
+| dsh-plugin.com / cj.codexve.cn | 自动抓取（topic / npm `dsh.bundle.patch`），不用投 |
 
-### 1.0.4 为什么值得发：L5 的接口名
+### 打 tag 之后现在会发生什么
 
-dsh.so 的「L5 安装已验证」口径原文是：沙盒里真启动 dsh，
-「执行**白名单内的受限冒烟动作（`ping` / `health` / `metadata` / `fixture`）**、
-web 启动就绪、HTTP 可访问、插件清单 active」。
+`.github/workflows/publish.yml` 在 `v*` tag 上依次：装依赖 → 类型检查 → 构建 → 测试 → 静态契约 →
+版本校验 → `npm publish` → 等 registry 确认 → **建 GitHub Release 并上传 `npm pack` 产出的
+`.tgz`** → **`node scripts/push-centers.mjs` 推各插件中心**。
 
-这四个名字我们原来**一个都没接** —— 探针打过来全是 `404 没有这个接口：ping`。
-插件本身是好的，是没接这个话。1.0.4 接了，并且：
+推插件中心这一步需要 secret **`PLUGIN_CENTERS_TOKEN`**（带 `repo` 权限的 PAT，能写别的仓库的
+issue）。没配时脚本会给 `::warning::` 并跳过 tjsdyy/omdsh 两家的 issue 更新，dsh.so 照常提交 ——
+所以如果 CI 里出现这条 warning，说明 secret 还没配，需要补上（`gh secret set PLUGIN_CENTERS_TOKEN --repo MrLiushimin/dsh-resource-nav`）。
 
-- 四条都在**鉴权之前**应答（沙盒探针是裸 HTTP，没有会话 cookie）；
-- 回的只有常量身份卡：不读存档、不列目录、不写文件；
-- `fixture` **不造测试数据**（否则一次验证会往用户库里塞脏数据）；
-- 其余路由鉴权一个字节没放宽。
-
-对应测试在 `test/host.routes.test.js` 的 `##smoke-actions` 一节。
-
-
-发布方式已改成 GitHub Actions + npm Trusted Publishing（OIDC），**不需要任何长期 token**。
-
----
+`push-centers.mjs` 可单独重跑（幂等：已是当前版本就跳过）：`node scripts/push-centers.mjs --dry-run` 只打印。
 
 ## 1. 发一个新版本
 
@@ -94,24 +89,25 @@ API 侧（建 issue、读 check-runs、改 fork 文件）用 `gh api`；
 
 ### awesome-dsh-plugin（PR #21974）
 
-- 提交方式：改 `data/plugins/<owner>__<repo>.yml` 提 PR（`release/` 里留了一份底稿）
-- **当前只差一条**：`repository is 0.8 days old (needs 1)`
-- 它由 `regate.yml`（`cron '19 */6 * * *'`）自动重跑，`aged` 规则要求**距上次 gate 判定满 24 小时**
-- ⚠️ **不要重提、不要 push、不要关了重开** —— 那只会把时钟重置，重新开始等一天
+- 已合并，无需再投。
 
-### dshopen.org（Issue #1050）
+### dshopen.org（原 Issue #1050）
 
-- 提交方式：开 issue，正文按模板填清单
-- 现状：open、无 label、0 评论，**纯人工复核**，只能等
+- 已关闭，无需再投。
 
 ### OMDSH Hub（Issue #190）
 
-- 提交方式：开 issue，正文放 `omdsh-workshop-submission/v2` JSON
-- 现状：open、无 label、0 评论，**纯人工复核**，只能等
+- 提交方式：开 issue，正文放 `omdsh-workshop-submission/v2` JSON；标题 `[Submission] dsh-resource-nav@<version>`
+- 现状：open、已更新到 `1.0.9`（标题与正文都由 `scripts/push-centers.mjs` 维护，打 tag 后自动更新）
 - 清单契约（`scripts/workshop-manifest-lib.mjs`）有三条硬规则，写错了投稿会被拒：
   1. `adapter` 必须是 `third-party`（写 `harness-cordis` 会被拒）
   2. 非静态协议必须声明 `capability{id,kind,invocation,expected}`
   3. `install.mode === 'guided'` 时必须 `failurePolicy: 'manual'`
+
+### tjsdyy/dshplugin（Issue #69）
+
+- 提交方式：issue 正文按模板填清单
+- 现状：open、正文已更新到 `v1.0.9`，由 `scripts/push-centers.mjs` 在打 tag 后自动更新版本链接
 
 ---
 
